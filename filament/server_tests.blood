@@ -9,10 +9,10 @@ priv fn exchange(state: std.sync.Mutex<Runtime>, method: str, target: str, cooki
     exchange_with(state, questions, method, target, cookie, form, referer)
 }
 
-priv fn exchange_with(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>, method: str, target: str, cookie: str, form: str, referer: str = "")
+priv fn exchange_with(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>, method: str, target: str, cookie: str, form: str, referer: str = "", kind: str = "application/x-www-form-urlencoded")
     -> Reply needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
     let req = if method == "GET" { http.TestReq.get(target) } else {
-        http.TestReq.post(target).header("Content-Type", "application/x-www-form-urlencoded").body_text(form)
+        http.TestReq.post(target).header("Content-Type", kind).body_text(form)
     }
     req = req.host("127.0.0.1:9000").header("Cookie", cookie)
     if !referer.is_empty() { req = req.header("Referer", referer) }
@@ -104,6 +104,18 @@ test "theme choice is validated, remembered and returns to a readable page" {
         assert exchange(state, "GET", "/admin", "$me; $chosen", "").body.contains("class=\"fi dark\" data-theme=\"dark\"")
         assert exchange(state, "GET", "/login", chosen, "").body.contains("class=\"fi dark\" data-theme=\"dark\"")
         assert exchange(state, "GET", "/login", "filament_theme_9000=x\"><b>", "").body.contains("data-theme=\"system\"")
+    }
+}
+
+test "a form is known by its content type, however that is written" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        let questions = std.sync.Channel.new<AssistantJob>(0)
+        defer questions.release()
+        for (kind, status) in [("application/x-www-form-urlencoded", 303u16), ("Application/X-WWW-Form-Urlencoded ; charset=UTF-8", 303), ("text/plain", 415), ("", 415)] {
+            assert exchange_with(state, questions, "POST", "/login", "", "email=administrator%40example.com&password=correct+horse+battery", "", kind).status == status
+        }
     }
 }
 

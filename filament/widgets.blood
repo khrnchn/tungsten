@@ -147,45 +147,20 @@ priv fn widget_stat(w: Widget, symbol: str, rows: Vec<marrow.Record>, value: str
     "$html${trend_html(w, rows)}</div>"
 }
 
-priv struct WidgetGroup {
-    label: str
-    count: u64
-}
-
-// Sort before grouping so category strings from records never act as hash
-// keys. Equal counts keep natural label order.
-priv fn widget_groups(w: Widget, rows: Vec<marrow.Record>) -> Vec<WidgetGroup> {
-    let labels: Vec<str> = []
-    for row in rows {
-        labels.push(shown_value(row, w.key))
-    }
-    labels.sort()
-    let groups: Vec<WidgetGroup> = []
-    let start: u64 = 0
-    while start < labels.len() {
-        let end = start + 1
-        while end < labels.len() && labels[start] == labels[end] { end += 1 }
-        groups.push(WidgetGroup { label: labels[start].clone(), count: end - start })
-        start = end
-    }
-    groups.sort_by_key { g => std.Reverse.new(g.count) }
-    groups
-}
-
 priv fn widget_none(text: str) -> str {
     "<div class=\"fi-empty-state fi-empty-state-not-contained\"><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-x-mark", "lg")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">${esc(text)}</h2></div></div></div>"
 }
 
 priv fn widget_chart(w: Widget, rows: Vec<marrow.Record>) -> str {
-    let groups = widget_groups(w, rows)
-    if groups.is_empty() { return widget_none("No records yet") }
-    let largest = groups[0].count
+    let data = category_points(w, rows)
+    if !data.problem.is_empty() { return widget_none(data.problem) }
+    if data.points.is_empty() { return widget_none("No records yet") }
+    data.points.sort_by { a, b => b.value.cmp(a.value) }
+    let largest = data.points[0].value.to_f64()
     let bars = "<dl class=\"chart-list fi-color fi-color-primary\">"
-    for group in groups {
-        let name = if group.label.is_empty() { "Unspecified" } else { esc(group.label) }
-        let tenths = group.count * 1000 / largest
-        let width = "${tenths / 10}.${tenths % 10}%"
-        bars.push("<div><dt>$name</dt><dd>${group.count}<span class=\"chart-track\" aria-hidden=\"true\"><span class=\"fi-wi-chart-border-color\" style=\"width:$width\"></span></span></dd></div>")
+    for p in data.points {
+        let share = if largest > 0.0 { std.f64.max(p.value.to_f64() / largest * 100.0, 0.0) } else { 0.0 }
+        bars.push("<div><dt>${esc(p.label)}</dt><dd>${esc(widget_number(w, p.value))}<span class=\"chart-track\" aria-hidden=\"true\"><span class=\"fi-wi-chart-border-color\" style=\"width:${tenths(share)}%\"></span></span></dd></div>")
     }
     bars.push("</dl>")
     bars

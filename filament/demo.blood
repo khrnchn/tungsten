@@ -27,7 +27,7 @@ priv fn project_resource() -> Resource {
             field("channels", "Channels", "checkboxes").options(["Web", "Print", "Social"]),
             field("tags", "Tags", "tags").limit(24).items(0, 8).hint("Separate tags with commas."),
 
-            field("milestones", "Milestones", "repeater").tab("Delivery").placeholder("Add milestone").schema([
+            field("milestones", "Milestones", "repeater").tab("Delivery").placeholder("Add milestone").titled_by("title").cloneable().repeat_grid(2).schema([
                 field("title", "Title", "text").required().limit(80),
                 field("due", "Due", "date"),
                 field("status", "Status", "select").options(["Open", "Blocked", "Done"]).default_value("Open").required(),
@@ -74,7 +74,7 @@ priv fn client_resource() -> Resource {
             field("color", "Brand color", "color"),
             field("logo", "Logo", "image"),
             field("documents", "Documents", "file").accept(["application/pdf", "text/plain"]).items(0, 3).full(),
-            field("import_id", "CRM number", "text").readonly().prefix("#").section("Internal").description("Set when a client comes from another system.").aside().collapsed().persist_collapsed(),
+            field("import_id", "CRM number", "text").readonly().prefix("#").section("Internal").description("Set when a client comes from another system.").collapsed().persist_collapsed(),
         ],
         columns: [
             column("name", "Client").searchable().sortable(),

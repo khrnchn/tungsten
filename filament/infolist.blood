@@ -118,5 +118,5 @@ pub fn infolist(fields: Vec<Field>, values: Map<str, str>, key: str = "") -> str
         let value = if values.contains(f.name) { field_value(f, values, false) } else { "" }
         cells.push(grid_cell(entry(f.label, entry_text(f, value)), f.wide, "", f.span))
     }
-    "<div $GRID>${arrange(fields, cells, [], [], key)}</div>"
+    "<div ${grid()}>${arrange(fields, cells, [], [], key)}</div>"
 }

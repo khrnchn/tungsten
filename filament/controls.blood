@@ -11,6 +11,10 @@ summary{list-style:none}summary::-webkit-details-marker{display:none}
 
 /* Forms, details and dialogs: what Filament does with its own script. */
 details:not([open])>summary>.fi-section-collapse-btn{rotate:180deg}
+[data-item]:has(>.fi-fo-repeater-item-header [data-fold]:checked)>.fi-fo-repeater-item-content{display:none}
+[data-item]:has(>.fi-fo-repeater-item-header [data-fold]:checked) .fi-fo-repeater-item-header-collapsible-actions{rotate:180deg}
+.fi-fo-repeater-item-header-collapsible-actions>label:has(:focus-visible){outline:2px solid var(--primary-600)}
+.fi-fo-repeater-item-header-label>label{display:block;cursor:pointer;overflow:hidden;text-overflow:ellipsis}
 .fi-tabs-item{position:relative;cursor:pointer}
 .fi-tabs-item:has(:checked){background:var(--gray-50)}.dark .fi-tabs-item:has(:checked){background:#ffffff0d}
 .fi-tabs-item:has(:checked) .fi-tabs-item-label{color:var(--primary-700)}.dark .fi-tabs-item:has(:checked) .fi-tabs-item-label{color:var(--primary-400)}

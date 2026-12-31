@@ -1,7 +1,9 @@
 namespace filament
 
-// Filament's two column schema grid, which is one column on a phone or tablet.
-const GRID: str = "class=\"fi-sc fi-sc-has-gap fi-grid lg:fi-grid-cols\" style=\"--cols-default: repeat(1, minmax(0, 1fr)); --cols-lg: repeat(2, minmax(0, 1fr))\""
+// Filament's schema grid, which is one column on a phone or tablet.
+priv fn grid(columns: u64 = 2) -> str {
+    "class=\"fi-sc fi-sc-has-gap fi-grid lg:fi-grid-cols\" style=\"--cols-default: repeat(1, minmax(0, 1fr)); --cols-lg: repeat($columns, minmax(0, 1fr))\""
+}
 
 // The same grid with one column at every width.
 const STACK: str = "class=\"fi-sc fi-sc-has-gap fi-grid\" style=\"--cols-default: repeat(1, minmax(0, 1fr))\""
@@ -53,6 +55,8 @@ pub struct Field {
     priv related_path: str = ""
     pub copy_text: bool = false
     pub row_columns: u64 = 0
+    pub row_title: str = ""
+    pub cloned: bool = false
     pub display: Column = Column { name: "", label: "" }
 }
 
@@ -176,6 +180,16 @@ pub fn Field.items(move f: Field, min: u64, max: u64) -> Field {
     Field { fewest: min, most: max, ..f }
 }
 
+/// Name every row of a repeater after one of its fields, and let people fold rows down to that name.
+pub fn Field.titled_by(move f: Field, child: str) -> Field {
+    Field { row_title: child.clone(), ..f }
+}
+
+/// Offer a copy of every row of a repeater.
+pub fn Field.cloneable(move f: Field) -> Field {
+    Field { cloned: true, ..f }
+}
+
 pub fn Field.min_length(move f: Field, n: u64) -> Field {
     Field { min_chars: n, ..f }
 }
@@ -286,17 +300,20 @@ priv fn form_input(fields: Vec<Field>, params: Map<str, str>, prefix: str) -> Ma
         if !f.children.is_empty() {
             let data: Vec<Map<str, str>> = []
             while params.contains("${name}.${data.len()}") {
-                data.push(form_input(f.children, params, "${name}.${data.len()}."))
+                let at = "${name}.${data.len()}"
+                let row = form_input(f.children, params, "$at.")
+                if params.contains("$at.@closed") { row.insert("@closed", "1") }
+                data.push(row)
             }
             value = if data.is_empty() { "" } else { std.json.encode(data) }
         }
         out.insert(f.name.clone(), move value)
     }
-    if params.lookup("@tab") is .Some(tab) { out.insert("@tab", tab) }
+    if prefix.is_empty() && params.lookup("@tab") is .Some(tab) { out.insert("@tab", tab) }
     out
 }
 
-/// Apply an add, remove or up button to decoded input without saving anything.
+/// Apply an add, clone, remove, up or down button to decoded input without saving anything.
 priv fn change_rows(fields: Vec<Field>, input: Map<str, str>, command: str) -> Map<str, str> {
     let out = input.clone()
     let parts = command.split(" ")
@@ -305,10 +322,18 @@ priv fn change_rows(fields: Vec<Field>, input: Map<str, str>, command: str) -> M
     for f in fields {
         if f.name != parts[1] || f.locked || f.children.is_empty() { continue }
         let data = rows_of(input.get(f.name) ?? "")
-        if parts[0] == "add" && (f.most == 0 || data.len() < f.most) { data.push([]) }
-        if at < data.len() {
-            if parts[0] == "remove" { let _ = data.try_remove(at) }
-            if parts[0] == "up" && at > 0 { data.swap(at - 1, at) }
+        let room = f.most == 0 || data.len() < f.most
+        match parts[0] {
+            "add" => if room { data.push([]) },
+            "clone" => if room && at < data.len() {
+                let copy = data[at].clone()
+                let _ = copy.remove("@closed")
+                data.insert(at + 1, copy) catch { NotFound {} => () }
+            },
+            "remove" => { let _ = data.try_remove(at) },
+            "up" => if at > 0 && at < data.len() { data.swap(at - 1, at) },
+            "down" => if data.len() > 1 && at < data.len() - 1 { data.swap(at, at + 1) },
+            _ => (),
         }
         out.insert(f.name.clone(), if data.is_empty() { "" } else { std.json.encode(data) })
         out.insert("@rows", f.name.clone())
@@ -577,14 +602,21 @@ priv fn render_cells(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
             control = entry_text(f, value)
         } else if !f.children.is_empty() {
             let data = rows_of(value)
+            // A list that needs rows starts with them.
+            if initial && f.mandatory && !input.contains(f.name) {
+                while data.len() < std.num.max(f.fewest, 1) { data.push([]) }
+            }
+            let room = f.most == 0 || data.len() < f.most
             let rows = ""
             for k in 0..data.len() {
                 let number = k + 1
                 let marker = "<input type=\"hidden\" name=\"$name.$k\" value=\"1\">"
+                let tool = "class=\"fi-icon-btn fi-size-sm fi-ac-icon-btn-action\" name=\"@rows\""
                 let up = if k == 0 { "" } else {
-                    "<button class=\"fi-icon-btn fi-size-sm fi-ac-icon-btn-action\" name=\"@rows\" value=\"up $name $k\" formaction=\"#$id.${k - 1}\" title=\"Move up\" aria-label=\"Move row $number up\">${icon("m-arrow-up")}</button>"
+                    "<button $tool value=\"up $name $k\" formaction=\"#$id.${k - 1}\" title=\"Move up\" aria-label=\"Move row $number up\">${icon("m-arrow-up")}</button>"
                 }
-                let remove = "<button class=\"fi-icon-btn fi-size-sm fi-ac-icon-btn-action fi-color fi-color-danger fi-text-color-600 hover:fi-text-color-500 dark:fi-text-color-400 dark:hover:fi-text-color-300\" name=\"@rows\" value=\"remove $name $k\" formaction=\"#$id\" title=\"Delete\" aria-label=\"Remove row $number\">${icon("m-trash")}</button>"
+                let remove = if f.mandatory && data.len() <= std.num.max(f.fewest, 1) { "" } else { "<button class=\"fi-icon-btn fi-size-sm fi-ac-icon-btn-action fi-color fi-color-danger fi-text-color-600 hover:fi-text-color-500 dark:fi-text-color-400 dark:hover:fi-text-color-300\" name=\"@rows\" value=\"remove $name $k\" formaction=\"#$id\" title=\"Delete\" aria-label=\"Remove row $number\">${icon("m-trash")}</button>"
+                }
                 if f.kind == "keyvalue" {
                     rows.push("<tr id=\"$id.$k\" data-item><td class=\"fi-has-action\">$marker$up</td>")
                     for child in f.children {
@@ -601,11 +633,31 @@ priv fn render_cells(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
                     rows.push("<td class=\"fi-has-action\">$remove</td></tr>")
                 } else {
                     let inner = render_cells(f.children, data[k], errors, "$prefix${f.name}.$k.", "$scope-$i", mut styles, mut reported)
-                    rows.push("<li id=\"$id.$k\" data-item role=\"group\" aria-label=\"${esc(f.label)} $number\" class=\"fi-fo-repeater-item fi-fo-repeater-item-has-header\">$marker<div class=\"fi-fo-repeater-item-header\"><ul class=\"fi-fo-repeater-item-header-start-actions\"><li>$up</li></ul><ul class=\"fi-fo-repeater-item-header-end-actions\"><li>$remove</li></ul></div>")
-                    rows.push("<div class=\"fi-fo-repeater-item-content\"><div $GRID data-grid=\"$scope-$i\">${std.text.join(inner, "")}</div></div></li>")
+                    let down = if k == data.len() - 1 { "" } else {
+                        "<button $tool value=\"down $name $k\" formaction=\"#$id.${k + 1}\" title=\"Move down\" aria-label=\"Move row $number down\">${icon("m-arrow-down")}</button>"
+                    }
+                    let copy = if !f.cloned || !room { "" } else {
+                        "<li><button $tool value=\"clone $name $k\" formaction=\"#$id.${k + 1}\" title=\"Clone\" aria-label=\"Clone row $number\">${icon("m-square-2-stack")}</button></li>"
+                    }
+                    let title = ""
+                    let fold = ""
+                    if !f.row_title.is_empty() {
+                        for child in f.children {
+                            if child.name != f.row_title { continue }
+                            title = field_value(child, data[k], initial)
+                            if child.choices.find_index({ value => value == title }) is .Some(chosen) { title = child.option_label(chosen) }
+                        }
+                        // A row with an error opens, so that the message shows.
+                        let wrong = errors.keys_view().any { key => key.starts_with("$prefix${f.name}.$k.") }
+                        let folded = if data[k].contains("@closed") && !wrong { " checked" } else { "" }
+                        title = "<h4 class=\"fi-fo-repeater-item-header-label fi-truncated\"><label for=\"$id.$k.fold\" data-title=\"$name.$k.${esc(f.row_title)}\">${esc(if title.is_empty() { "Row $number" } else { title })}</label></h4>"
+                        fold = "<li class=\"fi-fo-repeater-item-header-collapsible-actions\"><label class=\"fi-icon-btn fi-size-sm\" title=\"Collapse\"><input type=\"checkbox\" class=\"fi-sr-only\" data-fold id=\"$id.$k.fold\" name=\"$name.$k.@closed\" value=\"1\" aria-label=\"Collapse row $number\"$folded>${icon("m-chevron-up")}</label></li>"
+                    }
+                    rows.push("<li id=\"$id.$k\" data-item role=\"group\" aria-label=\"${esc(f.label)} $number\" class=\"fi-fo-repeater-item fi-fo-repeater-item-has-header\">$marker<div class=\"fi-fo-repeater-item-header\"><ul class=\"fi-fo-repeater-item-header-start-actions\"><li>$up</li><li>$down</li></ul>$title<ul class=\"fi-fo-repeater-item-header-end-actions\">$copy<li>$remove</li>$fold</ul></div>")
+                    rows.push("<div class=\"fi-fo-repeater-item-content\"><div ${grid()} data-grid=\"$scope-$i\">${std.text.join(inner, "")}</div></div></li>")
                 }
             }
-            let add = if f.most > 0 && data.len() >= f.most { "" } else {
+            let add = if !room { "" } else {
                 let look = if f.kind == "keyvalue" { "fi-link fi-size-md fi-ac-link-action" } else { "fi-btn fi-size-sm fi-ac-btn-action" }
                 "<button class=\"$look\" name=\"@rows\" value=\"add $name 0\" formaction=\"#$id.${data.len()}\">${if f.prompt.is_empty() { "Add row" } else { esc(f.prompt) }}</button>"
             }
@@ -687,9 +739,7 @@ priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, error
                 if name == f.name || name.starts_with("${f.name}.") { wrong = true }
             }
         }
-        let grid = if first.grid_columns == 0 { GRID.clone() } else {
-            GRID.replace("repeat(2,", "repeat(${first.grid_columns},")
-        }
+        let grid = grid(if first.grid_columns == 0 { 2 } else { first.grid_columns })
         let marker = if together { " data-cell=\"-$start\"" } else { "" }
         if !content.is_empty() && first.container == "fieldset" {
             content = grid_cell("<fieldset class=\"fi-sc-fieldset fi-fieldset\"><legend>${esc(first.heading)}</legend><div $grid>$content</div></fieldset>", true, marker)
@@ -740,7 +790,7 @@ priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, error
         items.push("<label class=\"fi-tabs-item\"><input type=\"radio\" class=\"fi-sr-only\" data-tab=\"$at\" name=\"@tab$key\" value=\"$at\"$checked><span class=\"fi-tabs-item-label\">${esc(fields[at].page)}</span>$mark</label>")
         // Every panel has Filament's active class, and this hides all but one of them.
         styles.push(".fi-sc-tabs:has([data-tab='$at']:checked)>.fi-sc-tabs-tab:not([data-panel='$at']){display:none}")
-        bodies.push("<div class=\"fi-sc-tabs-tab fi-active\" data-panel=\"$at\"><div $GRID>${panels[i]}</div></div>")
+        bodies.push("<div class=\"fi-sc-tabs-tab fi-active\" data-panel=\"$at\"><div ${grid()}>${panels[i]}</div></div>")
     }
     result.push(grid_cell("<div class=\"fi-sc-tabs fi-contained\"><div class=\"fi-tabs fi-contained\"><div class=\"fi-sc-tabs-tablist\" role=\"radiogroup\" aria-label=\"Tabs\">$items</div></div>$bodies</div><style>$styles</style>", true, ""))
     result
@@ -752,7 +802,7 @@ pub fn render_fields(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
     let styles: Set<str> = Set.new()
     let reported: Set<str> = Set.new()
     let cells = render_cells(fields, input, errors, "", "", mut styles, mut reported)
-    let result = "<div $GRID data-grid=\"\" data-fields>"
+    let result = "<div ${grid()} data-grid=\"\" data-fields>"
     for f in fields {
         if f.children.is_empty() { continue }
         // Enter activates the first submit button in a form. It must save, not edit rows.

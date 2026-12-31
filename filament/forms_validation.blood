@@ -7,12 +7,14 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
         if !f.heading.is_empty() || !f.page.is_empty() || !f.notice.is_empty() { columns = 2 }
         if f.grid_columns > 0 { columns = f.grid_columns }
         if columns > 12 || f.span == 0 || f.span > columns { return false }
-        if f.container == "fieldset" && !f.folding.is_empty() { return false }
+        // Neither a fieldset nor a section with its title at the side can fold.
+        if !f.container.is_empty() && !f.folding.is_empty() { return false }
         if !f.container.is_empty() && f.heading.is_empty() { return false }
         if f.remember && (f.heading.is_empty() || f.folding.is_empty()) { return false }
         if f.upload() && !upload_valid(f) { return false }
         if !(f.charset is "" | "alpha" | "alphanumeric" | "slug" | "digits" | "lowercase" | "uppercase") { return false }
-        if f.row_columns > 12 || (f.row_columns > 0 && f.kind != "repeater") { return false }
+        if f.row_columns > 12 || (f.kind != "repeater" && (f.row_columns > 0 || f.cloned || !f.row_title.is_empty())) { return false }
+        if !f.row_title.is_empty() && !f.children.any({ child => child.name == f.row_title }) { return false }
         for key in f.display.icons.keys_view() {
             if icon_shape(f.display.icons.get(key) ?? "").is_empty() { return false }
         }

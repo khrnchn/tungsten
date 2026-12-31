@@ -283,6 +283,36 @@ test "row buttons keep typed values and respect limits" {
     assert (form.find("<button") ?? 1) == (form.find("<button class=\"fi-sr-only\" tabindex=\"-1\"") ?? 0)
 }
 
+test "rows clone, move down, fold under a title and keep their minimum" {
+    let lines = row_fields()[0].clone().items(2, 4).required().titled_by("item").cloneable()
+    let fields: Vec<Field> = [lines.clone()]
+    assert fields_valid(fields)
+    let start = render_fields(fields, [], [])
+    assert start.contains("name=\"lines.1\"") && !start.contains("name=\"lines.2\"") && !start.contains("value=\"remove lines")
+    let input = form_input(fields, panel_values("lines.0=1&lines.0.item=%3CA%3E&lines.0.kind=other&lines.0.@closed=1&lines.1=1&lines.1.item=B&lines.1.kind=goods&lines.2=1"), "")
+    let form = render_fields(fields, input, [])
+    assert form.contains("data-title=\"lines.0.item\">&lt;A&gt;</label>") && form.contains("data-title=\"lines.2.item\">Row 3</label>")
+    assert form.contains("name=\"lines.0.@closed\" value=\"1\" aria-label=\"Collapse row 1\" checked>")
+    assert !form.contains("aria-label=\"Collapse row 2\" checked") && form.contains("value=\"remove lines 2\"")
+    assert form.contains("value=\"down lines 1\"") && !form.contains("value=\"down lines 2\"")
+    // An error in a folded row must show, and folding is never stored.
+    let errors = validate(fields, input)
+    assert errors.contains("lines.0.reason") && !render_fields(fields, input, errors).contains("Collapse row 1\" checked")
+    assert !(clean(fields, input).get("lines")?).contains("@closed")
+    let copied = change_rows(fields, input, "clone lines 0")
+    let names: Vec<str> = []
+    for row in rows_of(copied.get("lines")?) { names.push(row.get("item")?) }
+    assert names == ["<A>", "<A>", "B", ""] && !rows_of(copied.get("lines")?)[1].contains("@closed")
+    assert !render_fields(fields, copied, []).contains("value=\"clone lines")
+    assert change_rows(fields, copied, "clone lines 0").get("lines")? == copied.get("lines")?
+    let moved = rows_of(change_rows(fields, input, "down lines 0").get("lines")?)
+    assert moved[0].get("item")? == "B" && moved[1].contains("@closed")
+    for command in ["down lines 2", "down lines 9", "clone lines 9"] {
+        assert change_rows(fields, input, command).get("lines")? == input.get("lines")?
+    }
+    assert !fields_valid([lines.clone().titled_by("other")]) && !fields_valid([field("x", "X", "text").cloneable()])
+}
+
 test "text rules and comparisons between fields" {
     let fields: Vec<Field> = [
         field("code", "Code", "text").min_length(3).format("uppercase").starting_with(["MY", "SG"]),
@@ -506,7 +536,7 @@ test "layout groups share spans, fieldsets, notices and persistent sections" {
     let fields: Vec<Field> = [
         field("street","Street","text").fieldset("Address & area").columns(3).column_span(2).callout("Check <post>", "No <markup>"),
         field("zip","Postcode","text"),
-        field("more","More","text").section("Delivery").aside().collapsed().persist_collapsed().required(),
+        field("more","More","text").section("Delivery").collapsed().persist_collapsed().required(),
     ]
     assert fields_valid(fields)
     let values = panel_values("street=Main&zip=123")
@@ -514,10 +544,12 @@ test "layout groups share spans, fieldsets, notices and persistent sections" {
         assert html.contains("fi-sc-fieldset fi-fieldset\"><legend>Address &amp; area</legend>")
         assert html.contains("--cols-lg: repeat(3,") && html.contains("--col-span-lg: span 2 / span 2")
         assert html.contains("fi-callout-heading\">Check &lt;post&gt;") && html.contains("No &lt;markup&gt;")
-        assert html.contains("fi-aside fi-collapsible\" data-collapse=\"more\"")
+        assert html.contains("fi-section-has-header fi-collapsible\" data-collapse=\"more\"")
     }
     let failed = render_fields(fields, values, validate(fields,values))
     assert failed.contains("fi-collapsible\" open>") && !failed.contains("data-collapse=")
+    assert render_fields([field("x","X","text").section("Side").aside()], [], []).contains("fi-section-has-header fi-aside\"><header")
     assert !fields_valid([field("x","X","text").columns(3).column_span(4)])
+    assert !fields_valid([field("x","X","text").section("Side").aside().collapsible()])
     assert panel_script().contains("filament:section:collapsed:")
 }

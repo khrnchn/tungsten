@@ -1107,10 +1107,10 @@ async function changeRows(form, submitter) {
     field.replaceWith(document.adoptNode(next));
     upgrade(next);
     const rows = all(next, '[data-item]').filter(row => /^\d+$/.test(row.id.slice(next.id.length + 1)));
-    const row = rows[command === 'add' ? rows.length - 1 : command === 'up' ? at - 1 : Math.min(at, rows.length - 1)];
-    const moved = command === 'up' && row.querySelector('button[value^="up "]');
-    (moved || row && firstControl(row) || next.querySelector('button[value^="add "]'))?.focus();
-    say({ add: 'Row added', up: 'Row moved up', remove: 'Row removed' }[command]);
+    const row = rows[command === 'add' ? rows.length - 1 : command === 'up' ? at - 1 : Math.min(command === 'remove' ? at : +at + 1, rows.length - 1)];
+    const moved = ['up', 'down'].includes(command) && (row.querySelector(`button[value^="${command} "]`) || row.querySelector('button[name="@rows"]'));
+    (moved || row && firstControl(row.querySelector('.fi-fo-repeater-item-content') || row) || next.querySelector('button[value^="add "]'))?.focus();
+    say({ add: 'Row added', clone: 'Row cloned', up: 'Row moved up', down: 'Row moved down', remove: 'Row removed' }[command]);
   } catch {
     // Row changes never save anything, so the browser can safely repeat this one.
     field.inert = false;
@@ -1261,6 +1261,9 @@ document.addEventListener('submit', event => {
 addEventListener('pageshow', () => all(document, 'form').forEach(form => { form.sent = false; }));
 
 document.addEventListener('input', ({ target }) => {
+  // A folded row goes by the value of this control.
+  const title = target.name && target.closest('[data-item]')?.querySelector(`[data-title="${CSS.escape(target.name)}"]`);
+  if (title) title.textContent = (target.selectedOptions ? target.selectedOptions[0].text : target.value).trim() || title.closest('[data-item]').getAttribute('aria-label');
   if (target.closest('.fi-global-search')) searchAll(target);
   if (target.type !== 'search' || !target.form?.matches('[data-tools]')) return;
   clearTimeout(pause);
@@ -1315,7 +1318,8 @@ function upgrade(scope) {
     });
   });
   fresh('details[data-collapse]').forEach(section => {
-    const key = 'filament:section:collapsed:' + location.pathname + ':' + section.dataset.collapse;
+    // Every record of a resource shares the state of its sections.
+    const key = 'filament:section:collapsed:' + location.pathname.replace(/\/\d+/, '') + ':' + section.dataset.collapse;
     try {
       const saved = localStorage.getItem(key);
       if (saved !== null) section.open = saved !== 'true';

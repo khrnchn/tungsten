@@ -3,3 +3,4 @@
 .blood/
 *.sqlite*
 .DS_Store
+.claude/

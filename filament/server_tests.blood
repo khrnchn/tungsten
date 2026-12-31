@@ -11,7 +11,7 @@ priv fn exchange(state: std.sync.Mutex<Runtime>, method: str, target: str, cooki
     if !referer.is_empty() { req = req.header("Referer", referer) }
     let questions = std.sync.Channel.new<AssistantJob>(0)
     defer questions.release()
-    let res = provide { PanelServer(state, questions) } { http.call_exchange(req) }
+    let res = provide { http.SseHub.None, PanelServer(state, questions) } { http.call_exchange(req) }
     let location = if res.header("Location") is .Some(v) { v.to_owned() } else { "" }
     Reply { status: res.status, body: res.body_text() ?? "", location, cookies: res.headers_all("Set-Cookie") }
 }

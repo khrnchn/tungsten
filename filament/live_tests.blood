@@ -1,0 +1,154 @@
+namespace filament
+
+// Like exchange, but with the hub of the test and the header of a request nobody may see.
+priv fn live_call(state: std.sync.Mutex<Runtime>, target: str, cookie: str, form: str = "", unseen: bool = false, host: str = "127.0.0.1:9000") -> http.TestRes
+    needs { std.sys.Clock, sql.Db, std.sys.Random, http.SseHub } {
+    let req = if form.is_empty() { http.TestReq.get(target) } else {
+        http.TestReq.post(target).header("Content-Type", "application/x-www-form-urlencoded").body_text(form)
+    }
+    if unseen { req = req.header("X-Background", "1") }
+    let questions = std.sync.Channel.new<AssistantJob>(0)
+    defer questions.release()
+    provide { PanelServer(state, questions) } { http.call_exchange(req.host(host).header("Cookie", cookie)) }
+}
+
+priv fn live_sign_in(state: std.sync.Mutex<Runtime>, role: str) -> str needs { std.sys.Clock, sql.Db, std.sys.Random, http.SseHub } {
+    let res = live_call(state, "/login", "", "email=$role%40example.com&password=correct+horse+battery")
+    for line in res.headers_all("Set-Cookie") { if line.starts_with("filament_9000=") { return line.split(";")[0].clone() } }
+    ""
+}
+
+// What the open streams were told since the last call, as event:data.
+priv fn told() -> str needs { http.SseHub } {
+    let out: Vec<str> = []
+    for d in http.SseHub.drain_pending() { out.push(if d.frame.data.starts_with("....") { "full" } else { "${d.frame.event}:${d.frame.data}" }) }
+    std.text.join(out, " ")
+}
+
+priv fn ticked(state: std.sync.Mutex<Runtime>) -> str needs { std.sys.Clock, sql.Db, http.SseHub } {
+    let _ = provide { StreamCheck(state) } { http.Ticker.on_tick(0) }
+    told()
+}
+
+test "a stream needs what a page needs, and each session has a few" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, http.SseHub.Memory(http.SseHubConfig {}) } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        assert live_call(state, "/live", "").header("Location") == .Some("/login")
+        assert live_call(state, "/live", "filament_9000=guess").status == 303
+        let me = live_sign_in(state, "viewer")
+        assert live_call(state, "/live", me, "", false, "evil.example").status == 400
+        for _ in 0..STREAMS_PER_SESSION {
+            let res = live_call(state, "/live", me)
+            assert res.status == 200 && (res.header("Content-Type") ?? "").starts_with("text/event-stream")
+        }
+        assert told().starts_with("ready: ready:")
+        assert live_call(state, "/live", me).status == 503
+        let other = live_sign_in(state, "viewer")
+        assert live_call(state, "/live", other).status == 200
+        // The total also counts.
+        let third = live_sign_in(state, "editor")
+        state.with { mut run =>
+            while run.app.live.streams.len() < STREAMS { run.app.live.streams.push(LiveStream { conn: http.ConnId { slot: 9, gen: 9 }, session: 999 }) }
+        }
+        assert live_call(state, "/live", third).status == 503
+    }
+}
+
+test "a stream ends with its session, whatever ends it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, http.SseHub.Memory(http.SseHubConfig {}) } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        let admin = live_sign_in(state, "administrator")
+        let csrf = csrf_of(live_call(state, "/admin", admin).body_text() ?? "")
+        for (act, extra) in [("disable", ""), ("role", "&role=Viewer"), ("password", "&password=temporary+words")] {
+            let me = live_sign_in(state, "editor")
+            assert live_call(state, "/live", me).status == 200 && told() == "ready:"
+            assert live_call(state, "/admin/users/2/$act", admin, "csrf=$csrf$extra").status == 303
+            assert told() == "ended:session full" && http.SseHub.subscriber_count("posts") == 0
+            assert state.with { mut run => run.app.live.streams.len() } == 0
+            assert live_call(state, "/live", me).status == 303
+            state.with { mut run =>
+                run.app.accounts.set_disabled(2, false)?
+                run.app.accounts.set_role(2, "Editor")?
+                let row = run.app.accounts.schema.query("panel_accounts").find(2)? ?? { fail marrow.Error.Conflict }
+                row.values.insert("temporary", "0")
+                row.values.insert("password", run.app.accounts.schema.query("panel_accounts").find(1)?.get()?.values.get("password")?)
+                let _ = run.app.accounts.schema.save("panel_accounts", 2, row.revision, row.values)?
+            }
+        }
+        let me = live_sign_in(state, "viewer")
+        assert live_call(state, "/live", me).status == 200 && told() == "ready:"
+        let own = csrf_of(live_call(state, "/admin", me).body_text() ?? "")
+        assert live_call(state, "/logout", me, "csrf=$own").status == 303 && told() == "ended:session full"
+        // Nobody sends anything when a session runs out.
+        let last = live_sign_in(state, "viewer")
+        assert live_call(state, "/live", last).status == 200 && told() == "ready:"
+        assert ticked(state) == ""
+        std.sys.Clock.Test.advance(std.time.seconds(SESSION_AGE))
+        assert ticked(state) == "ended:session full"
+    }
+}
+
+test "a change names its resource to those who may list it, and nothing else" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, http.SseHub.Memory(http.SseHubConfig {}) } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        let editor = live_sign_in(state, "editor")
+        let csrf = csrf_of(live_call(state, "/admin", editor).body_text() ?? "")
+        let viewer = live_sign_in(state, "viewer")
+        assert live_call(state, "/live", viewer).status == 200 && told() == "ready:"
+        // Only administrators may list the log and the users.
+        assert http.SseHub.subscriber_count("posts") == 1 && http.SseHub.subscriber_count("boards") == 1
+        assert http.SseHub.subscriber_count("log") == 0 && http.SseHub.subscriber_count("users") == 0
+        let form = "csrf=$csrf&title=Quiet+words&board=1&team=Open&state=Draft"
+        assert live_call(state, "/admin/posts/create", editor, form).status == 303 && told() == "change:posts"
+        assert live_call(state, "/admin/posts/create", editor, form.replace("Quiet+words", "")).status == 422 && told() == ""
+        assert live_call(state, "/admin/posts/4/edit", editor, "$form&revision=9").status == 409 && told() == ""
+        assert live_call(state, "/admin/posts/4/action/publish", editor, "csrf=$csrf&revision=1").status == 303 && told() == "change:posts"
+        assert live_call(state, "/admin/posts", editor).status == 200 && told() == ""
+        // The own messages and the list of users have their own listeners.
+        assert live_call(state, "/live", editor).status == 200 && told() == "ready:"
+        assert live_call(state, "/admin/notifications/read", editor, "csrf=$csrf&through=99").status == 303 && told() == "change:notifications"
+        let admin = live_sign_in(state, "administrator")
+        assert live_call(state, "/live", admin).status == 200 && told() == "ready:"
+        assert http.SseHub.subscriber_count("log") == 1
+        assert live_call(state, "/admin/profile", editor, "csrf=$csrf&name=Eve&email=editor%40example.com").status == 303
+        assert told() == "change:notifications change:users"
+    }
+}
+
+test "attaching names both sides, and so does the assistant for its record" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = relation_fixture()?
+        assert served(mut app, panel_actor("Editor"), "/admin/people/2/detach/cards.owner", true, panel_values("row_1=1")).status != 303 && app.changed.is_empty()
+        assert served(mut app, panel_actor("Editor"), "/admin/people/1/detach/cards.owner", true, panel_values("row_1=1")).status == 303
+        assert app.changed == ["cards", "people"]
+        let helped = assistant_app()?
+        let a = awake()
+        let s = asker("Editor")
+        let _ = sent(mut a, mut helped, s, "do=ask&text=Rename+post+one")
+        let html = answered(mut a, mut helped, s, calls("update_record", "{\"resource\":\"posts\",\"id\":1,\"values\":[{\"field\":\"title\",\"value\":\"Renamed\"}]}"))?
+        assert helped.changed.is_empty()
+        assert sent(mut a, mut helped, s, "do=confirm&id=${proposal_id(html)}").status == 303 && helped.changed == ["posts"]
+    }
+}
+
+test "a background request leaves messages alone, and only pages that can be asked for again carry a number" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, http.SseHub.None } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        state.with { mut run => run.app.live.version = 40 }
+        let me = live_sign_in(state, "editor")
+        let first = live_call(state, "/admin/posts", me).body_text() ?? ""
+        assert first.contains("<div class=\"fi-layout\" data-version=\"40\">")
+        let form = "csrf=${csrf_of(first)}&title=New&board=1&team=Open&state=Draft"
+        assert live_call(state, "/admin/posts/create", me, form).status == 303
+        let unseen = live_call(state, "/admin/posts/4", me, "", true).body_text() ?? ""
+        assert unseen.contains("data-version=\"41\"") && !unseen.contains("Record created.") && unseen.contains("1<span class=\"fi-sr-only\"> unread")
+        assert (live_call(state, "/admin/notifications", me, "", true).body_text() ?? "").contains("1 unread")
+        assert (live_call(state, "/admin/posts/4", me).body_text() ?? "").contains("Record created.")
+        let refused = live_call(state, "/admin/posts/create", me, form.replace("title=New", "title="))
+        assert refused.status == 422 && !(refused.body_text() ?? "").contains("data-version")
+    }
+}

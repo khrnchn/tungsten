@@ -24,6 +24,8 @@ priv struct Session {
     unread: u64 = 0
     // Whether an AI provider is set up.
     assistant: bool = false
+    // The number of changes when this page was made. 0 keeps it from updating itself.
+    version: u64 = 0
 }
 
 priv struct Gate {
@@ -119,8 +121,8 @@ priv fn profile(gate: Gate, app: Application, who: SignedIn, s: Session, path: s
     page(if result.errors.is_empty() { 200 } else { 422 }, document("Profile - ${app.panel.brand}", "", content, s.theme, app.panel.accent))
 }
 
-priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done: Vec<PasswordHash>) -> http.Response
-    needs { std.sys.Random, std.sys.Clock, sql.Db } fails { marrow.Error, HashNeeded } {
+priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn: http.ConnId, done: Vec<PasswordHash>) -> http.Response
+    needs { std.sys.Random, std.sys.Clock, sql.Db, http.SseHub } fails { marrow.Error, HashNeeded } {
     if http.unmatched_response(req) is .Some(res) { return res }
     let host = req.header("Host") ?? ""
     if host != "127.0.0.1:${gate.port}" && host != "localhost:${gate.port}" { return http.Response.status(400) }
@@ -186,11 +188,16 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
         return page(if post { 422 } else { 200 }, document("Choose a password - ${app.panel.brand}", "", new_password_page(app.panel, who, errors), theme_name, app.panel.accent))
     }
     if path == "/" || path == "/admin/password" { return redirect("/admin") }
-    if !path.starts_with("/admin/") && path != "/admin" { return http.Response.status(404) }
+    if !path.starts_with("/admin/") && path != "/admin" && path != "/live" { return http.Response.status(404) }
+    // The script asks for pages that a person may never see, so those must not use up a message.
+    let unseen = req.header("X-Background").is_some()
     let session = Session {
         id: who.id, account: who.account.clone(), csrf: who.csrf.clone(), theme: theme_name.clone(), assistant: app.assistant.config.ready(),
-        now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: app.accounts.flash(who)?,
+        now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: if unseen { [] } else { app.accounts.flash(who)? },
+        // What a POST shows cannot be asked for again.
+        version: if post { 0 } else { app.live.version },
     }
+    if path == "/live" { return open_stream(mut app, session, conn) }
     if post && path == "/admin/theme" {
         let choice = params.get("theme") ?? ""
         if choice != "light" && choice != "dark" && choice != "system" { return http.Response.status(400) }
@@ -221,9 +228,13 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
     }
     // Every HTML answer shows the flash.
     let html = (response.header("Content-Type") ?? "").starts_with("text/html")
-    if html && (post || req.method() == .Get) { app.accounts.clear_flash(who)? }
+    if html && !unseen && (post || req.method() == .Get) { app.accounts.clear_flash(who)? }
     let sent = std.mem.take(mut app.outbox)
     for note in sent { app.accounts.notify(who.account.id, note, now, who.id)? }
+    if post && response.status == 303 {
+        if path == "/admin/profile" || path.starts_with("/admin/users/") { app.changed.push("users") }
+        if !sent.is_empty() || path == "/admin/profile" || path.starts_with("/admin/notifications/") { app.changed.push("notifications/${who.account.id}") }
+    }
     response
 }
 
@@ -232,17 +243,21 @@ priv struct Runtime {
     app: Application
 }
 
-priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request) -> http.Response
-    needs { std.sys.Clock, sql.Db, std.sys.Random } fails { marrow.Error } {
+priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request, conn: http.ConnId) -> http.Response
+    needs { std.sys.Clock, sql.Db, std.sys.Random, http.SseHub } fails { marrow.Error } {
     let done: Vec<PasswordHash> = []
     loop {
         let needed = try {
-            return state.with { mut run =>
-                let response = handle_request(run.gate, mut run.app, req, done)?
+            let (response, news) = state.with { mut run =>
+                let response = handle_request(run.gate, mut run.app, req, conn, done)?
                 // Any POST may have ended sessions, of this account or of others.
                 if req.method() == .Post { forget_ended(mut run.app)? }
-                response
+                let news = take_news(mut run.app, req.method() == .Post)?
+                if response.content_type == "text/event-stream" { news.opened = .Some(conn) }
+                (response, news)
             }
+            tell(news)
+            return response
         } catch {
             HashNeeded { password, against } => HashNeeded { password, against },
             e => fail e,
@@ -252,7 +267,7 @@ priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request) -> http.Respon
     }
 }
 
-priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>): http.Exchange needs { std.sys.Clock, sql.Db, std.sys.Random } {
+priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>): http.Exchange needs { std.sys.Clock, sql.Db, std.sys.Random, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let id: u32 = 1
         for path in ["/", "/panel.js", "/filament.css", "/inter.woff2", "/admin"] {
@@ -260,6 +275,7 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Chann
             id += 1
         }
         b.add(.Post, "/logout", id)?
+        b.add(.Get, "/live", STREAM_ROUTE)?
         // These may hash a password, which must not hold up the thread of all other requests.
         for path in ["/login", "/admin/profile", "/admin/password", "/admin/users/create", "/admin/users/{id}/password"] {
             b.add(.Get, path, id + 1)?
@@ -273,11 +289,18 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Chann
         }
     }
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
-        let response = try answer(state, req)
+        let response = try answer(state, req, meta.conn_id)
         state.with { mut run =>
             while run.app.assistant.next_job() is .Some(job) { let _ = questions.try_send(move job) }
         }
-        .Reply(secured(response.ok() ?? http.Response.status(503)))
+        let reply = secured(response.ok() ?? http.Response.status(503))
+        if reply.content_type != "text/event-stream" { return .Reply(reply) }
+        // The comments that keep a quiet stream open also find out that a client is gone.
+        .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { max_queue_bytes: STREAM_QUEUE, heartbeat_ms: 20000, write_timeout_ms: 10000 } }
+    }
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        if meta.route_id != STREAM_ROUTE { return }
+        state.with { mut run => run.app.live.streams.retain { stream => stream.conn != meta.conn_id } }
     }
 }
 
@@ -306,10 +329,11 @@ priv layer HandOver(jobs: std.sync.Sink<Job>): http.WorkerHandler {
     }
 }
 
-priv fn take_jobs(jobs: std.sync.Channel<Job>, state: std.sync.Mutex<Runtime>) needs { std.sys.Clock, sql.Db, std.sys.Random } {
+priv fn take_jobs(jobs: std.sync.Channel<Job>, state: std.sync.Mutex<Runtime>) needs { std.sys.Clock, sql.Db, std.sys.Random, http.SseHub } {
     loop {
         let Job { req, reply } = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
-        let response = try answer(state, req)
+        // No worker route opens a stream, so the connection does not matter.
+        let response = try answer(state, req, http.ConnId { slot: 0, gen: 0 })
         let _ = reply.try_send(secured(response.ok() ?? http.Response.status(503)))
         reply.release()
     }
@@ -319,13 +343,16 @@ priv fn take_jobs(jobs: std.sync.Channel<Job>, state: std.sync.Mutex<Runtime>) n
 pub fn serve(move app: Application, setup_key: str, port: u16)
     needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    // Still higher than any page from before a restart.
+    app.live.version = (std.time.wall_ns() / 1000000).to_u64()
+    let topics = app.panel.resources.len() + 2
     let state = std.sync.Mutex.new(Runtime { gate: Gate { setup_key: setup_key.clone(), port }, app: move app })
     defer { let _ = state.into_inner() }
-    run_panel(state, port)?
+    provide { http.SseHub.Memory(http.SseHubConfig { max_topics_per_conn: topics }) } { run_panel(state, port)? }
 }
 
 priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
-    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client }
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client, http.SseHub }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     let pool = http.WorkerPool.new(http.WorkerConfig { workers: 2, offload: http.OffloadOptions { max_in_flight: 16 } })?
     defer pool.release()
@@ -336,7 +363,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
     let config = state.with { mut run => run.app.assistant.config.clone() }
     let questions = std.sync.Channel.new<AssistantJob>(0)
     defer questions.release()
-    provide { HandOver(sink), http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
+    provide { HandOver(sink), StreamCheck(state), http.PipeLane.None } {
         scope {
             let one = fork { take_jobs(jobs, state) }
             let two = fork { take_jobs(jobs, state) }
@@ -360,7 +387,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
                 two.join_ok()
             }
             provide { http.WorkerLane.FromPool(pool), PanelServer(state, questions) } {
-                http.serve_exchange(port, http.ServeOptions { addr: http.LOOPBACK, max_conns: 64, config: http.Config { max_body: 131072 } })?
+                http.serve_exchange(port, http.ServeOptions { addr: http.LOOPBACK, max_conns: 64 + STREAMS, tick_ms: .Some(STREAM_CHECK_MS), config: http.Config { max_body: 131072 } })?
             }
         }
     }

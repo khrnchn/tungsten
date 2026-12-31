@@ -144,5 +144,6 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     }
     if batch.writes.is_empty() { return problem(app.panel, s, 422, "Select at least one record.") }
     let _ = app.schema.save_all(batch.writes) catch { e => return failed_write(app.panel, s, e) }
+    app.changed.push(child.slug.clone())
     finish(mut app, if attach { "attached" } else { "detached" }, "${batch.records.len()} from ${child.plural}", parent)
 }

@@ -1,0 +1,51 @@
+namespace filament
+
+test "reorder checks membership, revisions and permissions before saving the entire move" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let r = Resource {
+            slug: "jobs", singular: "Job", plural: "Jobs", title: "name", order_column: "position",
+            fields: [field("name","Name","text"),field("team","Team","text"),field("position","Position","number").readonly()],
+            columns: [column("name","Name"),column("position","Position").numeric().sortable()],
+            policy: .Some(policy().allow_all("Administrator").allow("Editor",[.List,.View,.Edit])
+                .only("Editor","team",.Is("Open")).when("Editor",.Edit,"name",.Not("Locked"))
+                .allow("Viewer",[.List,.View])),
+        }
+        let seeds: Vec<marrow.Write> = []
+        for name in ["First","Second","Third","Locked","Hidden"] {
+            let team = if name == "Hidden" { "Private" } else { "Open" }
+            seeds.push(marrow.Write { table: "jobs", values: panel_values("name=$name&position=${seeds.len() + 1}&team=$team") })
+        }
+        let app = seeded_app(Panel { brand: "Jobs", resources: [r.clone()] },seeds)?
+        let editor = panel_actor("Editor")
+        let viewer = panel_actor("Viewer")
+        let path = "/admin/jobs/reorder"
+        assert served(mut app,viewer,path,false,[]).status == 403
+        assert !panel_body(served(mut app,viewer,"/admin/jobs",false,[])).contains("href=\"$path\"")
+        let html = panel_body(served(mut app,editor,path,false,[]))
+        assert html.contains("draggable=\"true\"") && !html.contains(">Hidden<")
+        assert html.contains("Move Second up") && html.contains("value=\"2:3\"") && html.contains("Move Second down")
+        let params = panel_values("move=1:5")
+        params.insert("order",html.split("name=\"order\" value=\"")[1].split("\"")[0].clone())
+        assert served(mut app,editor,path,true,params).status == 400
+        params.insert("move","1:4")
+        assert served(mut app,editor,path,true,params).status == 403
+        assert rows(app,"jobs")?[0].revision == 1
+        params.insert("move","1:3")
+        assert served(mut app,viewer,path,true,params).status == 403
+        let moved = served(mut app,editor,path,true,params)
+        assert moved.status == 303 && moved.header("Location") == .Some("$path#record-1")
+        assert served(mut app,editor,path,true,params).status == 409
+        let saved = visible(app,r,editor).sort("position").get()?
+        let first: Vec<u64> = [2,3,1,4]
+        assert ids_of(saved) == first
+        assert saved[2].revision == 2 && saved[3].revision == 1 && rows(app,"jobs")?[4].revision == 1
+        let list = panel_body(served(mut app,editor,"/admin/jobs",false,[]))
+        assert list.find("id=\"row-2\"")? < list.find("id=\"row-1\"")?
+        let again = panel_body(served(mut app,editor,path,false,[]))
+        params.insert("order",again.split("name=\"order\" value=\"")[1].split("\"")[0].clone())
+        params.insert("move","1:3")
+        assert served(mut app,editor,path,true,params).status == 303
+        let second: Vec<u64> = [2,1,3,4]
+        assert ids_of(visible(app,r,editor).sort("position").get()?) == second
+    }
+}

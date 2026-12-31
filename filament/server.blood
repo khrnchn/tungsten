@@ -24,6 +24,8 @@ priv struct Session {
     unread: u64 = 0
     // Whether an AI provider is set up.
     assistant: bool = false
+    // Finished hashes for the password fields of this request.
+    hashes: Vec<PasswordHash> = []
 }
 
 priv struct Gate {
@@ -31,6 +33,8 @@ priv struct Gate {
     setup_key: str
     port: u16
 }
+
+const MOST_VALUES: u64 = 256
 
 priv fn params_of(bytes: [u8]) -> Option<Map<str,str>> {
     let s = std.text.from_utf8_slice(bytes) ?? { return .None }
@@ -41,7 +45,7 @@ priv fn params_of(bytes: [u8]) -> Option<Map<str,str>> {
             NotFound {} => break,
             std.Malformed { .. } => return .None,
         }
-        if out.contains(p.key) || p.key.is_empty() || out.len() >= 256 { return .None }
+        if out.contains(p.key) || p.key.is_empty() || out.len() >= MOST_VALUES { return .None }
         // Browsers send every line break of a field as CRLF.
         out.insert(move p.key, p.value.replace("\r\n", "\n"))
     }
@@ -149,17 +153,6 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
             }
         return file.with_header("ETag", tag).with_header("Cache-Control", "no-cache")
     }
-    let raw = if post { req.body_bytes() } else { req.query() }
-    let form = if multipart_form {
-        let parts = path.split("/")
-        if !path.starts_with("/admin/") || !((parts.len() == 4 && parts[3] is "create" | "import") ||
-            (parts.len() == 5 && parts[4] == "edit")) { return http.Response.status(415) }
-        multipart(content,raw) catch { e => return http.Response.text(e.status,e.message) }
-    } else {
-        if raw.len() > 131072 { return http.Response.status(413) }
-        Submission { params: params_of(raw) ?? { return http.Response.status(400) } }
-    }
-    let params = form.params
     let now = std.time.wall_ns() / 1000000000
     let agent = req.header("User-Agent") ?? ""
     let cookie = req.header("Cookie") ?? ""
@@ -168,6 +161,28 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
         "light" => "light",
         "dark" => "dark",
         _ => "system",
+    }
+    let raw = if post { req.body_bytes() } else { req.query() }
+    let crowded = false
+    let form: Option<Submission> = .None
+    if multipart_form {
+        let parts = path.split("/")
+        if !path.starts_with("/admin/") || !((parts.len() == 4 && parts[3] is "create" | "import") ||
+            (parts.len() == 5 && parts[4] == "edit")) { return http.Response.status(415) }
+        match try multipart(content,raw) {
+            .Ok(sent) => form = .Some(sent),
+            .Err(e) => if e.status == 413 { crowded = true } else { return http.Response.text(e.status,e.message) },
+        }
+    } else {
+        if raw.len() > 131072 { return http.Response.status(413) }
+        if params_of(raw) is .Some(params) { form = .Some(Submission { params }) }
+        else { crowded = std.text.count(std.text.from_utf8_slice(raw) ?? "", "&") >= MOST_VALUES }
+    }
+    let .Some(Submission { params, files }) = form else {
+        let .Some(who) = app.accounts.session(token, now)? else { return http.Response.status(400) }
+        if !crowded { return http.Response.status(400) }
+        return problem(app.panel, Session { account: who.account.clone(), csrf: who.csrf.clone(), theme: theme_name.clone() }, 413,
+            "This page can send at most $MOST_VALUES values${if multipart_form { " and 16 files" } else { "" }} at once. ${if post { "Nothing was saved. Go back to the form and remove some rows or options." } else { "Go back and choose fewer." }}")
     }
     if path == "/login" {
         let device = http.Cookie.get(cookie, "filament_device_${gate.port}") ?? ""
@@ -199,7 +214,7 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
     if !path.starts_with("/admin/") && path != "/admin" { return http.Response.status(404) }
     let session = Session {
         id: who.id, account: who.account.clone(), csrf: who.csrf.clone(), theme: theme_name.clone(), assistant: app.assistant.config.ready(),
-        now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: app.accounts.flash(who)?,
+        now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: app.accounts.flash(who)?, hashes: done.clone(),
     }
     if post && path == "/admin/theme" {
         let choice = params.get("theme") ?? ""
@@ -212,8 +227,13 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
             let target = from[origin.len()..].clone()
             let split = target.find("?") ?? target.len()
             let query = params_of(target[std.num.min(split + 1, target.len())..]) ?? []
-            let shown = try dispatch(mut app, session, target[0..split].clone(), false, query)
-            if shown.ok() is .Some(res) && res.status == 200 { back = target }
+            let parts = target[0..split].clone().split("/")
+            // Opening this one would use up the answer that it waits for.
+            if parts.len() == 4 && parts[3] == "ask" && app.panel.resource(parts[2]).is_some() { back = target }
+            else {
+                let shown: Option<http.Response> = try dispatch(mut app, session, target[0..split].clone(), false, query)
+                if shown is .Some(res) && res.status == 200 { back = target }
+            }
         }
         return redirect(back).with_header("Set-Cookie", "filament_theme_${gate.port}=$choice; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
     }
@@ -223,7 +243,7 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
         } else if path == "/admin/users" || path.starts_with("/admin/users/") {
             users(mut app, session, path, post, params, done)?
         } else {
-            dispatch(mut app, session, path, post, params, form.files)?
+            dispatch(mut app, session, path, post, params, files)?
         }
     } catch {
         HashNeeded { password, against } => fail HashNeeded { password, against },
@@ -275,7 +295,8 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Chann
         }
         b.add(.Post, "/logout", id)?
         // These may hash a password, which must not hold up the thread of all other requests.
-        for path in ["/login", "/admin/profile", "/admin/password", "/admin/users/create", "/admin/users/{id}/password"] {
+        for path in ["/login", "/admin/profile", "/admin/password", "/admin/users/create", "/admin/users/{id}/password",
+            "/admin/{slug}/create", "/admin/{slug}/{id}/edit", "/admin/{slug}/{id}/action/{arg}"] {
             b.add(.Get, path, id + 1)?
             b.add_with_plan(.Post, path, id + 2, .Worker {})?
             id += 2
@@ -289,7 +310,13 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Chann
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         let response = try answer(state, req)
         state.with { mut run =>
-            while run.app.assistant.next_job() is .Some(job) { let _ = questions.try_send(move job) }
+            while run.app.assistant.next_job() is .Some(job) {
+                // The page that waits asks again every second, which gives this job another chance.
+                if questions.try_send(move job) is .Err(.Full { item }) {
+                    run.app.assistant.jobs.insert(0, item) ?? {}
+                    break
+                }
+            }
         }
         .Reply(secured(response.ok() ?? http.Response.status(503)))
     }
@@ -348,7 +375,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
     let sink = jobs.sink()
     defer sink.release()
     let config = state.with { mut run => run.app.assistant.config.clone() }
-    let questions = std.sync.Channel.new<AssistantJob>(0)
+    let questions = std.sync.Channel.new<AssistantJob>(8)
     defer questions.release()
     provide { HandOver(sink), http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
         scope {
@@ -359,6 +386,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
             let asking = fork {
                 std.tasks.for_n_unordered(if config.ready() { 4 } else { 0 }, 4, { _ =>
                     while (try questions.recv()).ok() is .Some(job) {
+                        if !state.with({ mut run => run.app.assistant.awaits(job) }) { continue }
                         let reply = config.send(job)
                         state.with { mut run => run.app.assistant.deliver(job, move reply) }
                     }

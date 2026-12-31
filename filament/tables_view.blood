@@ -1,14 +1,19 @@
 namespace filament
 
 pub struct TableAccess {
+    priv context: Option<(Resource,Session)> = .None
     pub writable: bool = false
     pub deletable: bool = false
     pub exportable: bool = false
+    // Offer to select every matching record. Each bulk action must then handle "@all".
+    pub across_pages: bool = false
     // Trusted submit buttons for the selected rows. Each sets its own formaction.
     pub bulk: str = ""
     // A titled table shows its own header with these trusted links.
     pub heading: str = ""
     pub tools: str = ""
+    // Trusted tabs above the table.
+    pub tabs: str = ""
     // Offer to describe the records in words. The resource must answer at /ask.
     pub sentence: bool = false
     pub singular: str = "record"
@@ -23,6 +28,8 @@ priv fn table_param(mut url: str, key: str, value: str) {
 // Links carry only the server-approved state, never arbitrary query parameters.
 priv fn table_url(base: str, page: TableSelection, target: u64, sort: str, desc: bool) -> str {
     let url = "$base?page=$target"
+    if page.configured { table_param(mut url, "configured", "1") }
+    if page.tab is .Some(tab) { table_param(mut url,"tab",tab.name) }
     if page.per_page != 10 { table_param(mut url, "per_page", "${page.per_page}") }
     if !page.search.is_empty() { table_param(mut url, "q", page.search) }
     if !page.group.is_empty() { table_param(mut url, "group", page.group) }
@@ -41,6 +48,12 @@ priv fn table_url(base: str, page: TableSelection, target: u64, sort: str, desc:
 
 priv fn table_query(base: str, page: TableSelection, target: u64, sort: str, desc: bool) -> str {
     esc(table_url(base, page, target, sort, desc))
+}
+
+priv fn table_tab_link(href: str, label: str, symbol: str, count: u64, active: bool) -> str {
+    let current = if active { " fi-active\" aria-current=\"page" } else { "" }
+    let glyph = if symbol.is_empty() { "" } else { icon(symbol) }
+    "<a class=\"fi-tabs-item$current\" href=\"$href\">$glyph<span class=\"fi-tabs-item-label\">${esc(label)}</span><span class=\"${table_colors("primary","badge")}fi-badge fi-size-sm\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">$count</span></span></span></a>"
 }
 
 priv fn table_option(value: str, label: str, selected: bool) -> str {
@@ -65,6 +78,38 @@ priv fn table_column_manager(cols: Vec<Column>, page: TableSelection, base: str)
     html
 }
 
+/// An entry of a menu. `tag` opens it with its trusted attributes, such as `a href="/x"`.
+priv fn menu_item(tag: str, label: str, tone: str, symbol: str) -> str {
+    let glyph = if symbol.is_empty() { "" } else { icon(symbol, "md", table_colors(tone, "icon").trim()) }
+    "<$tag class=\"${table_colors(tone, "link")}fi-dropdown-list-item\">$glyph<span class=\"fi-dropdown-list-item-label\">${esc(label)}</span></${tag.split(" ")[0]}>"
+}
+
+priv fn bulk_item(target: str, label: str, tone: str, symbol: str, ask: bool) -> str {
+    menu_item("button type=\"submit\" formaction=\"${esc(target)}\"${if ask { " data-modal" } else { "" }}", label, tone, symbol)
+}
+
+priv fn row_menu(r: Resource, s: Session, base: str, row: marrow.Record, writable: bool) -> str {
+    let path = "${esc(base)}/${row.id}"
+    let items = menu_item("a href=\"$path\"", "View", "gray", "eye")
+    if writable { items.push(menu_item("a href=\"$path/edit\"", "Edit", "gray", "pencil")) }
+    for a in r.actions {
+        if !r.can(s, .Run(a.name.clone()), row) || !applies(a, row) { continue }
+        let title = if a.hint.is_empty() { "" } else { " title=\"${esc(a.hint)}\"" }
+        let tag = if disabled(a, row) { "button type=\"button\" disabled$title" } else { "a href=\"$path/action/${a.name}\" data-modal$title" }
+        items.push(menu_item(tag, a.label, a.color, a.symbol))
+    }
+    if r.can(s, .Delete, row) { items.push(menu_item("a href=\"$path/delete\" data-modal", "Delete", "danger", "m-trash")) }
+    action_menu(items, "Actions for record ${row.id}", "actions-${r.slug}-${row.id}")
+}
+
+priv fn action_menu(items: str, label: str, id: str = "") -> str {
+    let dots = icon("m-ellipsis-vertical")
+    if !id.is_empty() {
+        return "<div class=\"fi-dropdown\" data-record-menu><button class=\"fi-dropdown-trigger fi-icon-btn fi-size-md\" type=\"button\" popovertarget=\"$id\" aria-label=\"${esc(label)}\">$dots</button><div class=\"fi-dropdown-panel fi-scrollable\" id=\"$id\" popover><div class=\"fi-dropdown-list\">$items</div></div></div>"
+    }
+    "<details class=\"fi-dropdown\" data-menu><summary class=\"fi-dropdown-trigger ${btn("gray")}\">$dots<span>${esc(label)}</span></summary><div class=\"fi-dropdown-panel fi-width-xs\"><div class=\"fi-dropdown-list\">$items</div></div></details>"
+}
+
 priv fn table_search(name: str, label: str, value: str) -> str {
     "<div class=\"fi-ta-search-field\"><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-inline\">${icon("m-magnifying-glass")}</div><div class=\"fi-input-wrp-content-ctn\"><input class=\"fi-input fi-input-has-inline-prefix\" type=\"search\" autocomplete=\"off\" maxlength=\"1000\" placeholder=\"Search\" aria-label=\"${esc(label)}\" form=\"table-form\" name=\"$name\" value=\"${esc(value)}\"></div></div></div>"
 }
@@ -73,11 +118,14 @@ priv fn table_search(name: str, label: str, value: str) -> str {
 // form of the selected rows and forms cannot nest.
 priv fn table_toolbar(cols: Vec<Column>, page: TableSelection, base: str, access: TableAccess) -> str {
     let start = ""
+    if access.context is .Some(context) && access.heading.is_empty() && !context.0.order_column.is_empty() && context.0.offers(context.1, .Edit) {
+        start.push("<a class=\"fi-icon-btn fi-size-md\" href=\"${esc(base)}/reorder\" title=\"Reorder records\"><span class=\"fi-sr-only\">Reorder records</span>${icon("m-arrows-up-down")}</a>")
+    }
     let bulk = access.bulk.clone()
-    if access.exportable { bulk.push("<button class=\"${btn("gray")}\" type=\"submit\" formaction=\"${esc(base)}/bulk/export\">Export selected</button>") }
-    if access.deletable { bulk.push("<button class=\"${btn("danger")}\" type=\"submit\" formaction=\"${esc(base)}/bulk\" data-modal>${icon("m-trash")}Delete selected</button>") }
+    if access.exportable { bulk.push(bulk_item("$base/bulk/export", "Export selected", "gray", "down", false)) }
+    if access.deletable { bulk.push(bulk_item("$base/bulk", "Delete selected", "danger", "m-trash", true)) }
     if !bulk.is_empty() {
-        let buttons = if page.rows.is_empty() { "" } else { bulk }
+        let buttons = if page.rows.is_empty() { "" } else { action_menu(bulk, "Bulk actions") }
         start.push("<div class=\"fi-ta-actions fi-align-start fi-wrapped\" data-bulk data-sync=\"bulk\">$buttons</div>")
     }
     if access.exportable {
@@ -140,7 +188,8 @@ priv fn table_header(cols: Vec<Column>, page: TableSelection, base: str, selecta
         if c.can_sort {
             let order = if !active { "none" } else if page.descending { "descending" } else { "ascending" }
             let up = active && !page.descending
-            html.push("<th scope=\"col\" aria-sort=\"$order\" class=\"$class\"><a class=\"fi-ta-header-cell-sort-btn\" href=\"${table_query(base, page, 1, c.name, up)}\">${esc(c.label)}${icon(if up { "m-chevron-up" } else { "m-chevron-down" })}</a></th>")
+            let next = if active && page.descending { "" } else { c.name.clone() }
+            html.push("<th scope=\"col\" aria-sort=\"$order\" class=\"$class\"><a class=\"fi-ta-header-cell-sort-btn\" href=\"${table_query(base, page, 1, next, up)}\">${esc(c.label)}${icon(if up { "m-chevron-up" } else { "m-chevron-down" })}</a></th>")
         } else {
             html.push("<th scope=\"col\" class=\"$class\">${esc(c.label)}</th>")
         }
@@ -161,10 +210,11 @@ priv fn table_header(cols: Vec<Column>, page: TableSelection, base: str, selecta
 
 priv fn table_row(
     cols: Vec<Column>, row: marrow.Record, base: str, writable: bool, selectable: bool,
-    fields: Vec<Field>, hidden_inputs: str, mut forms: str,
+    menu: str, edit: bool, fields: Vec<Field>, hidden_inputs: str, mut forms: str,
 ) -> str {
     let path = "${esc(base)}/${row.id}"
-    let html = "<tr id=\"row-${row.id}\" class=\"fi-ta-row fi-clickable\">"
+    let target = if edit && writable { "$path/edit" } else { path.clone() }
+    let html = "<tr id=\"row-${row.id}\" class=\"fi-ta-row fi-clickable\" data-record=\"$target\">"
     if selectable {
         html.push("<td class=\"fi-ta-cell fi-ta-selection-cell\"><input aria-label=\"Select/deselect item ${row.id} for bulk actions.\" type=\"checkbox\" class=\"fi-ta-record-checkbox fi-checkbox-input\" data-row name=\"row_${row.id}\" value=\"${row.revision}\"></td>")
     }
@@ -185,9 +235,10 @@ priv fn table_row(
             let content = if !value.is_empty() && fields.any({ f => f.name == c.name && f.kind == "image" }) {
                 "<div class=\"fi-ta-image\">${upload_images(table_stored(row, c.name), path, "2.5rem")}</div>"
             } else { table_cell(c, value, table_stored(row, c.name), detail) }
-            html.push("<a class=\"fi-ta-col\" href=\"$path\">$content</a></td>")
+            html.push("<a class=\"fi-ta-col\" href=\"$target\">$content</a></td>")
         }
     }
+    if !menu.is_empty() { return "$html<td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\">$menu</div></td></tr>" }
     html.push("<td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\"><a class=\"fi-link fi-size-sm\" href=\"$path\">${icon("c-eye", "sm")}<span class=\"fi-link-label\">View<span class=\"fi-sr-only\"> record ${row.id}</span></span></a>")
     if writable { html.push("<a class=\"${table_colors("primary", "link")}fi-link fi-size-sm\" href=\"$path/edit\">${icon("c-pencil-square", "sm")}<span class=\"fi-link-label\">Edit<span class=\"fi-sr-only\"> record ${row.id}</span></span></a>") }
     html.push("</div></td></tr>")
@@ -238,7 +289,13 @@ pub fn render_table(
     query: marrow.Query, cols: Vec<Column>, params: Map<str,str>, base: str,
     csrf: str, access: TableAccess, fields: Vec<Field> = [],
 ) -> str needs { sql.Db } fails { marrow.Error } {
-    let page = select_table(query, cols, fields, params)?
+    let tabs: Vec<TableTab> = []
+    let edit = false
+    if access.context is .Some(context) {
+        edit = context.0.edit_on_click
+        if access.heading.is_empty() { tabs = context.0.tabs.clone() }
+    }
+    let page = select_table(query, cols, fields, params, tabs)?
     let bulk = access.deletable || access.exportable || !access.bulk.is_empty()
     let selectable = bulk && !page.rows.is_empty()
     let singular = std.text.lower(if access.singular.is_empty() { "record" } else { access.singular })
@@ -256,16 +313,32 @@ pub fn render_table(
         top = "<div class=\"fi-ta-header-ctn\">$top</div>"
     }
     let html = "<div class=\"fi-ta\" data-table><form id=\"table-form\" data-tools method=\"get\" action=\"${esc(base)}\">"
+    if page.configured { html.push(hidden("configured","1")) }
+    if page.tab is .Some(tab) { html.push(hidden("tab",tab.name)) }
     if !page.sort.is_empty() {
         html.push(hidden("sort", page.sort))
         if page.descending { html.push(hidden("dir", "desc")) }
     }
     let view = table_url("", page, page.page, page.sort, page.descending)[1..].clone()
     let hidden_inputs = "<input name=\"csrf\" type=\"hidden\" value=\"${esc(csrf)}\">${hidden("view", view)}"
-    html.push("</form>")
+    html.push("</form>${access.tabs}")
+    if page.tab is .Some(active) {
+        html.push("<nav class=\"fi-tabs\" aria-label=\"${esc(access.plural)}\">")
+        let state = page.clone()
+        for tab in tabs {
+            state.tab = .Some(tab.clone())
+            let count = table_matches(query,cols,fields,state).count()?
+            let href = table_query(base,state,1,page.sort,page.descending)
+            html.push(table_tab_link(href,tab.label,tab.symbol,count,tab.name == active.name))
+        }
+        html.push("</nav>")
+    }
     if access.sentence { html.push(sentence_form(base, hidden_inputs, "", "")) }
     html.push("<div class=\"$frame\">")
     html.push(if bulk { "<form class=\"fi-ta-main\" method=\"post\">$hidden_inputs" } else { "<div class=\"fi-ta-main\">" })
+    if access.across_pages && selectable && page.pages > 1 {
+        top.push("<div class=\"fi-ta-selection-indicator\" data-across><div><label class=\"${table_colors("primary","link")}fi-link fi-size-md\"><input type=\"checkbox\" class=\"fi-checkbox-input\" name=\"@all\" value=\"${selection_stamp(table_matches(query, cols, fields, page).values("id")?)}\">Select all ${page.total}</label></div></div>")
+    }
     html.push("$top${table_indicators(cols, page, base)}<div class=\"fi-ta-content-ctn\"><table class=\"fi-ta-table\" aria-label=\"${esc(plural)}\">")
     let visible: Vec<Column> = []
     for c in cols {
@@ -280,27 +353,66 @@ pub fn render_table(
         html.push("</div></div>")
     } else {
         html.push("<tbody class=\"fi-ta-records\">")
+        // Each group is summed over all its matches, on this page or not.
+        let sums: Map<str,Map<str,Vec<str>>> = []
+        let summed = visible.filter { c => c.has_sum }
+        if !page.group.is_empty() && !summed.is_empty() {
+            let names: Vec<str> = [page.group.clone()]
+            for c in summed {
+                if c.name != page.group { names.push(c.name.clone()) }
+            }
+            for item in labelled(query, fields, table_matches(query, cols, fields, page).pick(names).get()?) {
+                let key = group_key(page, item)
+                let amounts = sums.remove(key) ?? []
+                for c in summed {
+                    let values = amounts.remove(c.name) ?? []
+                    values.push(table_stored(item, c.name))
+                    amounts.insert(c.name.clone(), values)
+                }
+                sums.insert(key, amounts)
+            }
+        }
         let group = ""
+        let title = ""
         for i in 0..page.rows.len() {
             let row = page.rows[i]
             if !page.group.is_empty() {
-                let label = row.values.get(page.group) ?? ""
-                if i == 0 || group != label {
-                    group = label.clone()
-                    let heading = if label.is_empty() { "No value" } else { esc(label) }
+                let label = group_label(page, row)
+                let key = group_key(page, row)
+                if i == 0 || group != key {
+                    if i > 0 { html.push("</tbody><tbody class=\"fi-ta-records\">") }
+                    let heading = ""
                     for c in cols {
                         if c.name != page.group { continue }
-                        if !label.is_empty() { heading = esc(if c.as_boolean { table_boolean(label) } else { table_text(c, row) }) }
-                        heading = "${esc(c.label)}: $heading"
+                        let text = if label.is_empty() { "No value" }
+                            else if page.by_day && !c.date_format.is_empty() { table_date(label, c.date_format) }
+                            else if page.by_day { "$label" }
+                            else if c.as_boolean { table_boolean(label) }
+                            else { table_text(c, row) }
+                        title = esc(text)
+                        heading = "${esc(c.label)}: $title"
                     }
+                    group = key
                     let class = if selectable { " fi-ta-group-header-row-with-selection" } else { "" }
                     html.push("<tr class=\"fi-ta-row fi-ta-group-header-row$class\">")
                     if selectable { html.push("<td class=\"fi-ta-cell fi-ta-group-selection-cell\" data-group></td>") }
-                    html.push("<td colspan=\"${visible.len() + 1}\" class=\"fi-ta-group-header-cell\"><div class=\"fi-ta-group-header\"><div><h2 class=\"fi-ta-group-heading\">$heading</h2></div></div></td></tr>")
+                    html.push("<td colspan=\"${visible.len() + 1}\" class=\"fi-ta-group-header-cell\"><details open data-collapse><summary class=\"fi-ta-group-header fi-collapsible\"><div><h2 class=\"fi-ta-group-heading\">$heading</h2></div><span class=\"fi-icon-btn fi-size-sm\">${icon("m-chevron-up","sm")}</span></summary></details></td></tr>")
                 }
             }
-            html.push(table_row(visible, row, base, access.writable, selectable, fields, hidden_inputs, mut forms))
+            let writable = access.writable
+            let menu = ""
+            if access.context is .Some(context) {
+                // Policies and rules look at stored values, not at the labels in the list.
+                let original = page.originals[i]
+                writable = access.writable && context.0.can(context.1, .Edit, original)
+                if context.0.group_actions { menu = row_menu(context.0, context.1, base, original, writable) }
+            }
+            html.push(table_row(visible, row, base, writable, selectable, menu, edit, fields, hidden_inputs, mut forms))
+            if !page.group.is_empty() && (i + 1 == page.rows.len() || group_key(page, page.rows[i + 1]) != group) {
+                html.push(table_sums(visible, TableSelection { amounts: sums.get(group) ?? [] }, selectable, plural, "$title summary"))
+            }
         }
+        if !page.group.is_empty() { html.push("</tbody><tbody class=\"fi-ta-records\">") }
         html.push("${table_sums(visible, page, selectable, plural)}</tbody></table></div>${table_paging(page, base)}")
     }
     html.push("${if bulk { "</form>" } else { "</div>" }}</div>$forms</div>")

@@ -812,7 +812,9 @@ async function sendFiles(form, submitter) {
   form.setAttribute('aria-busy', 'true');
   const held = all(form, 'input[type=file]').map(input => [input.name, [...input.files]]);
   let fresh;
+  form.sent = true;
   try { fresh = await fetchPage(targetOf(form, submitter), post(form, submitter)); } catch {
+    form.sent = false;
     form.removeAttribute('aria-busy');
     // The server may have saved this. Sending it again could do it twice.
     return notSaved('There was no answer from the server. The change may already be saved, so check before you try again.');
@@ -820,7 +822,9 @@ async function sendFiles(form, submitter) {
   showPage(fresh, submitter);
   if (fresh.redirected) return;
   for (const [name, files] of held) document.querySelector(`#main input[type=file][name="${name}"]`)?.keep(files);
-  document.querySelector('#main [aria-invalid=true]:not(.ui-native)')?.focus();
+  const wrong = document.querySelector('#main [aria-invalid=true]:not(.ui-native)');
+  if (wrong) wrong.focus();
+  else scrollTo(0, 0);
 }
 
 // ---------------------------------------------------------------- Pages from the server
@@ -870,8 +874,29 @@ function rememberFocus(el) {
   };
 }
 
+// Compare submitted values so reverting a change clears the warning. Switching
+// between tabs only changes which fields can be seen.
+function recordValues(form) {
+  return JSON.stringify([...new FormData(form)].filter(([name]) => !name.startsWith('@tab')).map(([name, value]) => [name, value.name ?? value]));
+}
+
+function unsavedRecord() {
+  const form = document.querySelector('form[data-record-form]');
+  return form && !form.sent && (form.hasAttribute('data-unsaved') || recordValues(form) !== form.initialValues);
+}
+
+addEventListener('beforeunload', event => {
+  if (!unsavedRecord()) return;
+  event.preventDefault();
+  event.returnValue = true;
+});
+
 // Replace the whole page with one from the server and record its address.
 function showPage(fresh, trigger, keepAddress) {
+  if (unsavedRecord() && !confirm('You have unsaved changes. Are you sure you want to leave this page?')) {
+    if (addressOf(location.href) !== shownAddress) history.pushState(null, '', shownAddress);
+    return;
+  }
   const moved = new URL(fresh.url).pathname !== location.pathname;
   const refocus = rememberFocus(moved ? null : trigger);
   closeTo(0);
@@ -997,26 +1022,40 @@ function applyForm(form, typed) {
 }
 
 function countRows(table) {
-  const boxes = all(table, '[data-row]'), count = boxes.filter(box => box.checked).length;
+  const boxes = all(table, '[data-row]'), across = table.querySelector('[name="@all"]');
+  const total = parseInt(across?.value);
+  const count = across?.checked ? total : boxes.filter(box => box.checked).length;
   boxes.forEach(box => box.closest('tr').classList.toggle('fi-selected', box.checked));
   all(table, '.fi-ta-page-checkbox, .fi-ta-group-checkbox').forEach(master => {
     const mine = rowsOf(master), on = mine.filter(box => box.checked).length;
     master.checked = on > 0 && on === mine.length;
     master.indeterminate = on > 0 && on < mine.length;
   });
-  let bar = table.querySelector('.fi-ta-selection-indicator');
+  let bar = table.querySelector('.fi-ta-selection-indicator:not([data-across])');
   if (!count) return bar?.remove();
   if (!bar) {
     const clear = button({ class: 'fi-color fi-color-danger fi-text-color-600 dark:fi-text-color-300 fi-link fi-size-md', click: () => {
+      if (across) across.checked = false;
       all(table, '[data-row]').forEach(box => { box.checked = false; });
       (table.querySelector('.fi-ta-page-checkbox') || table).focus();
       countRows(table);
     } }, 'Deselect all');
     bar = make('div', { role: 'status', class: 'fi-ta-selection-indicator' }, make('div', null, make('span')),
       make('div', null, make('div', { class: 'fi-ta-selection-indicator-actions-ctn' }, clear)));
+    if (across) {
+      const select = button({ class: 'fi-link fi-size-md fi-color fi-color-primary', click: () => {
+        across.checked = true;
+        boxes.forEach(box => { box.checked = true; });
+        countRows(table);
+        clear.focus();
+      } }, `Select all ${total}`);
+      select.dataset.all = '';
+      clear.before(select);
+    }
     table.querySelector('.fi-ta-header-ctn').after(bar);
   }
   const text = `${count} ${count === 1 ? 'record' : 'records'} selected`, shown = bar.querySelector('span');
+  if (across) bar.querySelector('[data-all]').hidden = across.checked;
   if (shown.textContent !== text) shown.textContent = text;
 }
 
@@ -1027,6 +1066,52 @@ function rowsOf(master) {
   for (let row = master.closest('tr').nextElementSibling; row && !row.matches('.fi-ta-group-header-row'); row = row.nextElementSibling) rows.push(...all(row, '[data-row]'));
   return rows;
 }
+
+// ---------------------------------------------------------------- Order of the rows
+
+// Save a move and give the focus back, so the same key moves the row again.
+async function moveRecord(form, move, way) {
+  if (form.busy) return;
+  form.busy = true;
+  const options = post(form);
+  options.body.set('move', move);
+  try {
+    showPage(await fetchPage(form.getAttribute('action'), options), null, true);
+  } catch { return location.reload(); }
+  const row = document.querySelector(`[data-position="${move.split(':')[0]}"]`);
+  (row?.querySelector(`[data-move="${way}"]:enabled`) || row?.querySelector('[data-move]:enabled'))?.focus();
+}
+
+let dragging = null;
+document.addEventListener('dragstart', event => {
+  const row = event.target.closest?.('[data-position][draggable]');
+  if (!row) return;
+  dragging = row;
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('text/plain', row.dataset.position);
+});
+
+document.addEventListener('dragover', event => {
+  if (!dragging) return;
+  const row = event.target.closest?.('[data-position][draggable]');
+  document.querySelector('[data-drop]')?.removeAttribute('data-drop');
+  if (!row || dragging === row || row.parentNode !== dragging.parentNode) return;
+  event.preventDefault();
+  row.dataset.drop = '';
+});
+
+document.addEventListener('drop', event => {
+  if (!dragging) return;
+  event.preventDefault();
+  const row = event.target.closest?.('[data-position][data-drop]');
+  if (!row || row.parentNode !== dragging.parentNode) return;
+  moveRecord(row.closest('form'), `${dragging.dataset.position}:${row.dataset.position}`, 'down');
+});
+
+document.addEventListener('dragend', () => {
+  dragging = null;
+  document.querySelector('[data-drop]')?.removeAttribute('data-drop');
+});
 
 // Cells save one after another, because each save changes the revision the next one needs.
 let saving = Promise.resolve();
@@ -1299,6 +1384,12 @@ document.addEventListener('keydown', event => {
 // ---------------------------------------------------------------- Events
 
 document.addEventListener('click', event => {
+  const row = event.target.closest?.('tr[data-record]');
+  if (row && !event.defaultPrevented && !event.target.closest('a, button, summary, label, input, select, textarea, [data-box], [popover], .fi-ta-selection-cell') && !getSelection().toString()) {
+    if (event.ctrlKey || event.metaKey) window.open(row.dataset.record, '_blank', 'noopener');
+    else location.assign(row.dataset.record);
+    return;
+  }
   const link = event.target.closest?.('a[href]');
   const sidebar = document.getElementById('fi-main-sidebar');
   if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.target || link.hasAttribute('download')) return;
@@ -1326,29 +1417,33 @@ document.addEventListener('click', event => {
 
 document.addEventListener('submit', event => {
   const form = event.target, submitter = event.submitter, dialog = form.closest('dialog');
-  if (native || event.defaultPrevented) return;
+  if (event.defaultPrevented) return;
+  if (native) {
+    if (form.matches('[data-record-form]')) form.sent = true;
+    return;
+  }
   if (submitter?.name === '@rows') changeRows(form, submitter);
   else if (submitter?.matches('[data-order] button')) {
     const row = submitter.closest('li');
     row.previousElementSibling?.before(row);
     (row.previousElementSibling ? submitter : row.querySelector('input[type=checkbox]')).focus();
     say('Column moved up');
-  } else if (/\/export(\/options)?$/.test(targetOf(form, submitter))) {
-    // The answer is a file, which leaves the page as it is.
-    if (dialog) setTimeout(() => dialog.close());
-    return;
   }
+  else if (form.matches('[data-reorder]')) moveRecord(form, submitter.value, submitter.dataset.move);
+  // The answer is a file, so there is no page to wait for.
+  else if (dialog && /\/export(\/options)?$/.test(targetOf(form, submitter))) return void setTimeout(() => dialog.close());
   else if (dialog?.matches('.fi-no-database')) changeInbox(dialog, form, submitter);
   else if (dialog) submitDialog(dialog, form, submitter);
-  else if (submitter?.hasAttribute('data-modal')) openDialog(submitter, targetOf(form, submitter), post(form, submitter), () => submitNatively(form, submitter));
+  else if (submitter?.hasAttribute('data-modal') || submitter?.closest('[data-bulk]') && form.elements['@all']?.checked) openDialog(submitter, targetOf(form, submitter), post(form, submitter), () => submitNatively(form, submitter));
   else if (form.matches('[data-tools], [data-filter]')) applyForm(form);
   else if (form.matches('[data-table] > [id^="cell-"]')) {
     const control = submitter?.matches('[data-inline]') ? submitter : document.querySelector(`[data-inline][form="${form.getAttribute('id')}"]`);
     saveCell(control, control.value);
   } else if (form.enctype === 'multipart/form-data') sendFiles(form, submitter);
   else {
+    // An export answers with a file and leaves the page as it is, so it may run again.
     if (form.sent) event.preventDefault();
-    form.sent = true;
+    form.sent = !/\/export(\/options)?$/.test(targetOf(form, submitter));
     return;
   }
   event.preventDefault();
@@ -1366,7 +1461,11 @@ document.addEventListener('input', ({ target }) => {
 document.addEventListener('change', ({ target }) => {
   const table = target.closest('[data-table]');
   if (table && target.matches('.fi-ta-page-checkbox, .fi-ta-group-checkbox')) rowsOf(target).forEach(box => { box.checked = target.checked; });
-  if (table && target.matches('[data-row], .fi-ta-page-checkbox, .fi-ta-group-checkbox')) return countRows(table);
+  if (table && target.matches('[data-row], .fi-ta-page-checkbox, .fi-ta-group-checkbox')) {
+    const across = table.querySelector('[name="@all"]');
+    if (across) across.checked = false;
+    return countRows(table);
+  }
   if (target.matches('[data-inline]')) return saveCell(target, target.value);
   if (target.name && target.type !== 'search' && target.form?.matches('[data-tools], [data-filter]')) applyForm(target.form);
 });
@@ -1420,6 +1519,7 @@ function upgrade(scope) {
   all(scope, '[data-group]').forEach(cell => cell.replaceChildren(make('input', { type: 'checkbox', class: 'fi-ta-group-checkbox fi-checkbox-input', 'aria-label': `Select/deselect group ${cell.nextElementSibling.textContent} for bulk actions.` })));
   all(scope, '[data-grouping]:has(> details[hidden])').forEach(menuOfGroups);
   all(scope, '[data-table]').forEach(countRows);
+  all(scope, 'form[data-record-form]').forEach(form => { form.initialValues ??= recordValues(form); });
   if (scope.querySelector('[data-toasts]')) toasts([]);
 }
 

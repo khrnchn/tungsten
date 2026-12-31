@@ -110,6 +110,8 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
     if !result.mapping_errors.is_empty() { return result }
     if taken.len() == 0 { return Import { problem: "No column matches a field. Choose at least one below.", ..result } }
 
+    // The first row that holds each value of a unique field.
+    let holders: Map<(str, str),u64> = []
     for n in top + 1..lines.len() {
         let line = lines[n]
         if !line.any({ cell => !cell.trim().is_empty() }) { continue }
@@ -166,13 +168,21 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
             }
         }
         let errors = validate(fields, input)
+        let values = clean(fields, input)
         for f in fields {
             if unresolved.contains(f.name) { continue }
             for key in errors.keys_view() {
                 if key.split(".")[0] == f.name { result.errors.push("Row $number, ${f.label}: ${errors.get(key) ?? ""}") }
             }
+            let value = values.get(f.name) ?? ""
+            if !f.distinct || value.is_empty() || errors.contains(f.name) { continue }
+            // The database takes 05 and 5 for the same number.
+            if (f.kind == "number" || f.kind == "range") && (try std.num.parse_i64(value)).ok() is .Some(whole) { value = "$whole" }
+            if app.schema.query(r.slug).filter(f.name, value).count()? > 0 { result.errors.push("Row $number, ${f.label}: Another record already has this value.") }
+            else if holders.lookup((f.name.clone(), value.clone())) is .Some(first) { result.errors.push("Row $number, ${f.label}: Row $first has the same value.") }
+            else { holders.insert((f.name.clone(), value), number) }
         }
-        let record = marrow.Record { id: number, revision: 0, values: clean(fields, input) }
+        let record = marrow.Record { id: number, revision: 0, values }
         if result.errors.len() == before && !r.can(s, .Create, record) {
             result.errors.push("Row $number: Your account cannot create this record.")
         }

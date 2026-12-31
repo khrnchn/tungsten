@@ -72,7 +72,7 @@ Use `.only("Editor", "owner", .Me)` to show people nothing but records that hold
 
 ## The assistant
 
-Set `FILAMENT_AI_KEY` and the panel gets an Assistant page. It reads what the signed-in account may read, and the policies above decide every step. A change waits as a proposal that shows each field before and after, and only the person who asked can confirm it, once and within ten minutes. Conversations stay in memory and end with the session.
+Set `FILAMENT_AI_KEY` and the panel gets an Assistant page. It reads what the signed-in account may read, and the policies above decide every step. A change waits as a proposal that shows each field before and after, and only the person who asked can confirm it, once and within ten minutes. Conversations stay in memory and end with the session. An account may ask 20 questions in ten minutes, counting the sentences above lists.
 
 Questions, and the records needed to answer them, go to the provider you chose. Your account ID and role go along. Passwords, hidden inputs, other accounts, sessions and notifications never do.
 
@@ -104,10 +104,10 @@ app.schema.query("projects").filter("status", "Active").between("budget", "5000"
 
 ## What works
 
-- **Tables:** search, sort, filters, grouping, totals, inline editing, column types, paging, and CSV or Excel export with the columns you choose
+- **Tables:** search, sort, filters, list tabs, groups that collapse, totals, inline editing, reordering, column types, paging, and CSV or Excel export with the columns you choose
 - **Forms:** tabs, sections, repeaters, tags, multi-selects, markdown, file and image uploads, fields that depend on other fields, and validation on the server
-- **Actions:** custom actions that ask for input, bulk actions, replicate, and import from CSV or Excel with a preview
-- **Resources:** relation tables with attach and detach, trash and restore, and a policy per role and record
+- **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
+- **Resources:** relation tables in tabs with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
 - **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters
@@ -118,7 +118,7 @@ Not here yet: a rich text editor, nested repeaters, password reset by email, two
 
 ## Before you use it
 
-Do not put this on the internet. It listens on your own machine only and has no HTTPS. Passwords are stored as Argon2id hashes and session tokens as SHA-256, but Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
+Do not put this on the internet. It listens on your own machine only and has no HTTPS. Passwords, also those in password fields of your resources, are stored as Argon2id hashes and session tokens as SHA-256, but Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
 
 ## Development
 

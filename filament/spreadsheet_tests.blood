@@ -191,3 +191,39 @@ test "spreadsheet import leaves empty rows out of the row limit" {
     book.put("xl/worksheets/sheet1.xml", "<worksheet><sheetData>$sheet</sheetData></worksheet>", .Deflated)?
     assert read_workbook(book.to_bytes())? == "\r\n1\r\n${std.text.repeat("\r\n", 900)}2\r\n"
 }
+
+test "spreadsheet chooser keeps the tab and the group of the list" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = seeded_app(demo_panel(),demo_data())?
+        let viewer = panel_actor("Viewer")
+        let list = "tab=held&group=client_id&group_dir=desc"
+        let html = panel_body(served(mut app,viewer,"/admin/projects/export/options",false,panel_values(list)))
+        assert html.contains("tab=held&amp;group=client_id&amp;group_dir=desc")
+        let whole = panel_body(served(mut app,viewer,"/admin/projects/export",false,panel_values(list)))
+        let names: Vec<str> = []
+        for line in whole.trim().split("\r\n") { names.push(line.split(",")[0].clone()) }
+        let params = panel_values("format=csv&column.name=1&pick.name=1")
+        params.insert("view",list)
+        let picked = panel_body(served(mut app,viewer,"/admin/projects/export/options",true,params))
+        assert names.len() > 2 && picked.trim() == std.text.join(names,"\r\n")
+    }
+}
+
+test "spreadsheet import checks unique values against the sheet and the records" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let app = import_fixture()?
+        for f in mut app.panel.resources[1].fields { if f.name == "name" { f.distinct = true } }
+        let _ = app.schema.save("jobs",0,0,panel_values("name=Old&client=1"))?
+        let cols: Vec<Column> = [column("name","Job"),column("client","Client")]
+        let data: Vec<marrow.Record> = []
+        for name in ["Old","New","New"] {
+            let values = panel_values("client=Teras")
+            values.insert("name",name.clone())
+            data.push(marrow.Record { id: 1, revision: 1, values })
+        }
+        let part = FilePart { field: "workbook", name: "input.xlsx", data: workbook("Jobs",cols,[],data)? }
+        let html = panel_body(dispatch(mut app,panel_actor("Editor"),"/admin/jobs/import",true,[],[part])?)
+        assert html.contains("Row 2, Job name: Another record already has this value.")
+        assert html.contains("Row 4, Job name: Row 3 has the same value.")
+    }
+}

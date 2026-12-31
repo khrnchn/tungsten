@@ -272,7 +272,7 @@ priv fn plan_change(app: Application, r: Resource, s: Session, row: marrow.Recor
     if asked.is_empty() { return .Err("Give at least one field and its value.") }
     // Stored values never include unsaved fields, so they cannot be checked here.
     fields.retain { f => f.saved }
-    let errors = validate(fields, input)
+    let errors = validate(fields, input, row.values)
     let values = clean(fields, input)
     let problems: Vec<str> = []
     for f in fields {
@@ -452,7 +452,7 @@ priv fn run_tool(app: Application, s: Session, call: ToolCall, id: u64, expires:
 
 /// Carry out a proposal through the same functions that the pages use. Returns
 /// the address of the result, or why it did not happen.
-priv fn carry_out(mut app: Application, s: Session, p: Proposal) -> Result<str, str> needs { sql.Db } fails { marrow.Error } {
+priv fn carry_out(mut app: Application, s: Session, p: Proposal) -> Result<str, str> needs { sql.Db } fails { marrow.Error, HashNeeded } {
     let gone = "The record changed or was deleted in the meantime. Nothing was saved."
     let .Some(r) = app.panel.resource(p.slug) else { return .Err(gone) }
     let row = marrow.Record { id: 0, revision: 0, values: [] }

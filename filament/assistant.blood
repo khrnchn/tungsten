@@ -10,6 +10,11 @@ const ANSWER_LENGTH: u64 = 8000
 const ANSWER_TIME: i64 = 150
 const PROPOSAL_TIME: i64 = 600
 const CONVERSATIONS: u64 = 128
+// How many questions one account may ask in this many seconds, on the page and above lists together.
+const ACCOUNT_QUESTIONS: u64 = 20
+const ACCOUNT_TIME: i64 = 600
+// New questions are refused while this many requests wait for the provider.
+const WAITING_JOBS: u64 = 32
 
 @derive(Copy, std.Eq)
 priv enum TurnKind { Person, Model, Tools, Problem }
@@ -51,10 +56,25 @@ pub struct Assistant {
     priv sentences: Map<u64, Sentence> = []
     priv jobs: Vec<AssistantJob> = []
     priv last_id: u64 = 0
+    // When each account asked its latest questions.
+    priv asked: Map<u64, Vec<i64>> = []
 }
 
 /// The next request to send. Give its answer to deliver.
-pub fn Assistant.next_job(mut a: Assistant) -> Option<AssistantJob> { a.jobs.try_remove(0) }
+pub fn Assistant.next_job(mut a: Assistant) -> Option<AssistantJob> {
+    while a.jobs.try_remove(0) is .Some(job) {
+        if a.awaits(job) { return .Some(job) }
+    }
+    .None
+}
+
+/// Whether the page that asked still waits for this answer. Nobody does after
+/// stop, a new conversation or another sentence, and each request costs money.
+pub fn Assistant.awaits(a: Assistant, job: AssistantJob) -> bool {
+    if a.conversations.get_view(job.session) is .Some(talk) && talk.run == job.run && talk.steps == job.step { return true }
+    if a.sentences.get_view(job.session) is .Some(asked) && asked.run == job.run { return true }
+    false
+}
 
 /// Keep an answer until the page of its session asks for it. An answer that nobody waits for is dropped.
 pub fn Assistant.deliver(mut a: Assistant, job: AssistantJob, move reply: ModelReply) {
@@ -66,6 +86,19 @@ pub fn Assistant.deliver(mut a: Assistant, job: AssistantJob, move reply: ModelR
         if asked.run == job.run { asked.reply = .Some(move reply) }
         a.sentences.insert(job.session, asked)
     }
+}
+
+// Count a question before it costs anything, or say why it has to wait. The
+// count outlives conversations and sessions, since either is easy to replace.
+priv fn count_question(mut a: Assistant, account: u64, now: i64) -> str {
+    if a.jobs.len() >= WAITING_JOBS { return "The assistant is busy. Please try again in a minute." }
+    let times = a.asked.remove(account) ?? []
+    times.retain { at => at > now - ACCOUNT_TIME && at <= now }
+    let full = times.len() >= ACCOUNT_QUESTIONS
+    let error = if full { "Too many questions. Please try again in ${times[0] + ACCOUNT_TIME - now} seconds." } else { "" }
+    if !full { times.push(now) }
+    a.asked.insert(account, times)
+    error
 }
 
 /// Drop what belongs to sessions that are over. Signing out, a new password,
@@ -107,6 +140,10 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
                     else if talk.questions >= QUESTIONS { "This conversation has reached $QUESTIONS questions. Start a new one." }
                     else { "" }
                 if error.is_empty() {
+                    error = count_question(mut a, s.account.id, now)
+                    if !error.is_empty() { status = 429 }
+                }
+                if error.is_empty() {
                     settle(mut talk, 0, .Dropped, "Not confirmed")
                     talk.turns.push(AssistantTurn { kind: .Person, text })
                     talk.questions += 1
@@ -132,7 +169,10 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
                     if found.is_some() { settle(mut talk, id, .Dropped, "Expired") }
                 }
             },
-            "discard" => settle(mut talk, id, .Dropped, "Discarded"),
+            "discard" => if waiting(talk, id).is_some() { settle(mut talk, id, .Dropped, "Discarded") } else {
+                status = 409
+                error = "This proposal is no longer open."
+            },
             "stop" => {
                 if talk.run > 0 { talk.turns.push(AssistantTurn { kind: .Problem, text: "Stopped." }) }
                 a.jobs.retain { job => job.session != s.id || job.run != talk.run }

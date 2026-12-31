@@ -54,11 +54,12 @@ test "filters sit in one panel that counts the active ones" {
 test "a relation table has its own form for the page size" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let app = relation_fixture()?
-        let html = panel_body(served(mut app, panel_actor("Editor"), "/admin/people/1", false, []))
-        for prefix in ["cards.owner.", "cards.checker."] {
+        for relation in ["cards.owner", "cards.checker"] {
+            let prefix = "$relation."
+            let html = panel_body(served(mut app, panel_actor("Editor"), "/admin/people/1", false, panel_values("relation=$relation")))
             assert html.contains(" id=\"table-form-$prefix\"") && html.contains("form=\"table-form-$prefix\" name=\"${prefix}per_page\"")
+            assert !html.contains("\"table-form\"")
         }
-        assert !html.contains("\"table-form\"")
     }
 }
 

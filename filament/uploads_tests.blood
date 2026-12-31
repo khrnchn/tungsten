@@ -257,3 +257,46 @@ test "uploads are removed when the assistant deletes its record for good" {
         assert std.sys.Fs.list(folder)?.is_empty()
     }
 }
+
+priv fn send_note(state: std.sync.Mutex<Runtime>, me: str, csrf: str, path: str, revision: u64, name: str, code: str) -> http.TestRes
+    needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Random } {
+    let part = "--abc\r\nContent-Disposition: form-data; name="
+    let body = "$part\"csrf\"\r\n\r\n$csrf\r\n$part\"revision\"\r\n\r\n$revision\r\n$part\"name\"\r\n\r\n$name\r\n$part\"code\"\r\n\r\n$code\r\n$part\"doc\"; filename=\"$name.txt\"\r\n\r\ndata\r\n--abc--\r\n"
+    upload_request(state,http.TestReq.post(path).host("127.0.0.1:9000").header("Content-Type",MULTIPART_TEST).header("Cookie",me).body_text(body))
+}
+
+test "uploads survive a stale edit and a password that is hashed outside the lock" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = dir.join("private")?
+        let app = Panel { brand: "Test", resources: [Resource {
+            slug: "notes", title: "name", singular: "Note", plural: "Notes",
+            fields: [field("name","Name","text").required(),field("code","Code","password"),field("doc","File","file").items(0,2)],
+            columns: [column("name","Name")],
+        }] }.start()?
+        app.open_uploads(folder)?
+        let hash = password_hash(OWNER_PASSWORD, "$$argon2id$$v=19$$m=19456,t=2,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$")?
+        let _ = app.accounts.schema.save("panel_accounts", 0, 0, marrow.values([
+            ("name","Editor"),("email","editor@example.com"),("role","Editor"),("password",hash),
+        ]))?
+        let state = std.sync.Mutex.new(Runtime { gate: Gate { setup_key: "", port: 9000 }, app })
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state,"POST","/login","","email=editor%40example.com&password=correct+horse+battery"),"filament_9000")
+        let csrf = csrf_of(exchange(state,"GET","/admin/notes/create",me,"").body)
+        let part = "--abc\r\nContent-Disposition: form-data; name="
+        // The request runs twice, before and after the hash, and leaves one file.
+        assert send_note(state,me,csrf,"/admin/notes/create",0,"one","keypad 1").status == 303 && std.sys.Fs.list(folder)?.len() == 1
+        assert send_note(state,me,csrf,"/admin/notes/1/edit",1,"two","").status == 303 && std.sys.Fs.list(folder)?.len() == 2
+        let stale = send_note(state,me,csrf,"/admin/notes/1/edit",1,"three","")
+        let html = stale.body_text()?
+        assert stale.status == 409 && html.contains("Changed in the meantime") && html.contains("enctype=\"multipart/form-data\"")
+        assert html.contains("Choose three.txt again.") && html.contains(">one.txt</a>") && html.contains(">two.txt</a>")
+        assert std.sys.Fs.list(folder)?.len() == 2
+
+        let crowded = "$part\"csrf\"\r\n\r\n$csrf\r\n"
+        for i in 0..256 { crowded.push("$part\"extra.$i\"\r\n\r\n1\r\n") }
+        let refused = upload_request(state,http.TestReq.post("/admin/notes/create").host("127.0.0.1:9000").header("Content-Type",MULTIPART_TEST).header("Cookie",me).body_text("$crowded--abc--\r\n"))
+        assert refused.status == 413 && refused.body_text()?.contains("at most 256 values and 16 files at once.")
+    }
+}

@@ -137,7 +137,7 @@ priv fn remove_upload(app: Application, key: str) needs { sql.Db, std.sys.Fs } f
 }
 
 priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>, files: Vec<FilePart>)
-    -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random } fails { marrow.Error } {
+    -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random } fails { marrow.Error, HashNeeded } {
     let creating = row.id == 0
     if !creating && !r.can(s,.Edit,row) { return denied(app.panel,s) }
     for part in files {
@@ -145,6 +145,8 @@ priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.
     }
     let input = params.clone()
     let active = form_state(r.fields,form_input(r.fields,params,""),false)
+    // Without a save the form comes back first, so its files are neither judged nor stored.
+    let returning = !(params.get("@rows") ?? "").is_empty() || (!creating && revision(params) < row.revision)
     let errors: Map<str,str> = []
     let accepted: Vec<(str, u64)> = []
     for f in r.fields {
@@ -158,6 +160,11 @@ priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.
         for i in 0..files.len() {
             let part = files[i]
             if part.field != f.name { continue }
+            let key = std.enc.hex_str(std.sys.Random.bytes(24) ?? { fail .Io })
+            if returning {
+                added.push(Attachment { key, name: part.name.clone() })
+                continue
+            }
             if part.data.is_empty() {
                 errors.insert(f.name.clone(), "“${part.name}” is empty.")
                 continue
@@ -170,18 +177,16 @@ priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.
                 errors.insert(f.name.clone(), "“${part.name}” is not a valid ${upload_types(f)} file.")
                 continue
             }
-            let key = std.enc.hex_str(std.sys.Random.bytes(24) ?? { fail .Io })
             added.push(Attachment { key: key.clone(), name: part.name.clone() })
             accepted.push((key, i))
         }
         if f.most == 1 && !added.is_empty() { items.clear() }
         for item in added { items.push(item.clone()) }
-        if items.len() > f.most { errors.insert(f.name.clone(), "Keep at most ${f.most}.") }
+        if items.len() > f.most && !returning { errors.insert(f.name.clone(), "Keep at most ${f.most}.") }
         input.insert(f.name.clone(),if items.is_empty() { "" } else { std.json.encode(items) })
     }
-    let drawing = params.contains("@rows")
-    if !errors.is_empty() && !drawing { return edit_page(app,r,s,row,form_input(r.fields,input,""),errors)? }
-    if !accepted.is_empty() && !drawing {
+    if !errors.is_empty() { return edit_page(app,r,s,row,form_input(r.fields,input,""),errors)? }
+    if !accepted.is_empty() {
         if !private_folder(app.uploads) { fail .Io }
         for (key, i) in accepted {
             let path = std.path.join(app.uploads,key)
@@ -197,10 +202,11 @@ priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.
             std.sys.AtomicFile.commit_durable(move staging,.Ordered) catch { _ => fail .Io }
         }
     }
+    // The files are loose until a save names them. A password that must be
+    // hashed first also ends here, and the request then runs again.
+    for (key, _) in accepted { app.loose.push(StoredFile { slug: r.slug.clone(), record: row.id, key: key.clone() }) }
     let response = write_row(mut app,r,s,row,input,if creating { "created" } else { "saved" },if creating { .Create } else { .Edit })?
-    if response.status != 303 && !drawing {
-        for (key, _) in accepted { app.loose.push(StoredFile { slug: r.slug.clone(), record: row.id, key: key.clone() }) }
-    }
+    if response.status == 303 { app.loose.retain { file => !accepted.any({ item => item.0 == file.key }) } }
     response
 }
 

@@ -19,8 +19,16 @@ priv fn rows(app: Application, slug: str) -> Vec<marrow.Record> needs { sql.Db }
 /// A failed read becomes an error page, as it does in the server.
 priv fn served(mut app: Application, s: Session, path: str, post: bool, params: Map<str,str>)
     -> http.Response needs { sql.Db } {
-    provide { std.sys.MemFs, std.sys.Random.Fixed } {
-        dispatch(mut app, s, path, post, params) catch { e => failed_write(app.panel, s, e) }
+    let hashes: Vec<PasswordHash> = []
+    loop {
+        let (password, against) = try {
+            return provide { std.sys.MemFs, std.sys.Random.Fixed } { dispatch(mut app, Session { hashes: hashes.clone(), ..s.clone() }, path, post, params)? }
+        } catch {
+            HashNeeded { password, against } => (password, against),
+            e => return failed_write(app.panel, s, e),
+        }
+        let text = password_hash(password, "$$argon2id$$v=19$$m=19456,t=2,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$") ?? ""
+        hashes.push(PasswordHash { password, against, text })
     }
 }
 
@@ -53,4 +61,12 @@ priv fn items(fields: Vec<Field>, records: Vec<marrow.Record>) -> marrow.Query
     needs { sql.Db } fails { marrow.Error, std.sys.IoError, sql.Error } {
     let app = table_of(fields, records)?
     app.schema.query("items")
+}
+
+/// The CSV of a query without a panel around it.
+priv fn table_csv(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>, tabs: Vec<TableTab> = []) -> str
+    needs { sql.Db } fails { marrow.Error } {
+    if cols.is_empty() { return "" }
+    let matches = table_matches(query, cols, fields, table_state(cols, fields, params, tabs)).get()?
+    csv_rows(cols, labelled(query, fields, matches))
 }

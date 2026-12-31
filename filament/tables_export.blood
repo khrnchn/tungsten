@@ -20,15 +20,7 @@ priv fn table_csv_field(mut out: std.bytes.Bytes, text: str) {
     }
 }
 
-/// Export every matching record in the same order as the table. Use only
-/// configured columns and untruncated values. The caller controls export access.
-pub fn table_csv(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> str
-    needs { sql.Db } fails { marrow.Error } {
-    if cols.is_empty() { return "" }
-    let matches = table_matches(query, cols, table_state(cols, fields, params)).get()?
-    csv_rows(cols, labelled(query, fields, matches))
-}
-
+/// Untruncated values with the labels that the table shows.
 priv fn csv_rows(cols: Vec<Column>, rows: Vec<marrow.Record>) -> str {
     let out = std.bytes.Bytes.new()
     for i in 0..cols.len() {
@@ -46,7 +38,9 @@ priv fn csv_rows(cols: Vec<Column>, rows: Vec<marrow.Record>) -> str {
     out.to_str() ?? ""
 }
 
-priv fn csv_download(app: Application, r: Resource, s: Session, params: Map<str,str>, selected: Vec<marrow.Record> = [])
+/// Export every matching record in the same order as the table, with all configured
+/// columns. The caller controls export access.
+priv fn table_download(app: Application, r: Resource, s: Session, params: Map<str,str>, selected: Vec<marrow.Record> = [], format: str = "csv")
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let query = visible(app, r, s)
     if !selected.is_empty() {
@@ -54,9 +48,11 @@ priv fn csv_download(app: Application, r: Resource, s: Session, params: Map<str,
         for row in selected { ids.push("${row.id}") }
         query = query.any_of("id", ids)
     }
-    http.Response.text(200, table_csv(query, r.columns, schema(app, r, s)?, params)?)
-        .with_content_type("text/csv; charset=utf-8")
-        .with_header("Content-Disposition", "attachment; filename=\"${r.slug}.csv\"")
+    let data = if selected.is_empty() { table_params(r,params) } else { params.clone() }
+    let tabs: Vec<TableTab> = if selected.is_empty() { r.tabs.clone() } else { [] }
+    let fields = schema(app, r, s)?
+    let rows = table_matches(query, r.columns, fields, table_state(r.columns, fields, data, tabs)).get()?
+    export_file(app, r, s, r.columns, fields, labelled(query, fields, rows), format)
 }
 
 // Keep only the order of the submitting page. Its filters could drop a record
@@ -68,5 +64,5 @@ priv fn selected_csv(app: Application, r: Resource, s: Session, selected: Vec<ma
     for key in ["sort", "dir", "group", "group_dir"] {
         if submitted.lookup(key) is .Some(value) { order.insert(key.clone(), value) }
     }
-    csv_download(app, r, s, order, selected)?
+    table_download(app, r, s, order, selected)?
 }

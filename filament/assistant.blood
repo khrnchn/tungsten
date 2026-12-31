@@ -1,0 +1,292 @@
+namespace filament
+
+const QUESTION_LENGTH: u64 = 2000
+const QUESTIONS: u64 = 20
+// Requests to the provider and tool calls per question.
+const ANSWER_STEPS: u64 = 8
+const STEP_CALLS: u64 = 8
+const ANSWER_LENGTH: u64 = 8000
+// In seconds.
+const ANSWER_TIME: i64 = 150
+const PROPOSAL_TIME: i64 = 600
+const SESSION_TIME: i64 = 28800
+const CONVERSATIONS: u64 = 128
+
+@derive(Copy, std.Eq)
+priv enum TurnKind { Person, Model, Tools, Problem }
+
+priv struct AssistantTurn {
+    kind: TurnKind
+    text: str = ""
+    raw: str = "[]"
+    results: Vec<ToolResult> = []
+}
+
+// The conversation of one session. `run` numbers the question being answered and is 0 between questions.
+priv struct Conversation {
+    turns: Vec<AssistantTurn> = []
+    questions: u64 = 0
+    run: u64 = 0
+    steps: u64 = 0
+    deadline: i64 = 0
+    used: i64 = 0
+    reply: Option<ModelReply> = .None
+}
+
+/// One request for the provider. It carries no key.
+pub struct AssistantJob {
+    priv session: str
+    priv run: u64
+    priv step: u64
+    priv body: str
+}
+
+/// Everything the assistant remembers, for as long as the server runs.
+@derive(std.Default)
+pub struct Assistant {
+    pub config: AssistantConfig = AssistantConfig {}
+    // By the CSRF token, which every session has its own of.
+    priv conversations: Map<str, Conversation> = []
+    priv jobs: Vec<AssistantJob> = []
+    priv last_id: u64 = 0
+}
+
+/// The next request to send. Give its answer to deliver.
+pub fn Assistant.next_job(mut a: Assistant) -> Option<AssistantJob> { a.jobs.try_remove(0) }
+
+/// Keep an answer until the page of its session asks for it. An answer to a stopped question is dropped.
+pub fn Assistant.deliver(mut a: Assistant, job: AssistantJob, move reply: ModelReply) {
+    let talk = a.conversations.remove(job.session) ?? { return }
+    if talk.run == job.run && talk.steps == job.step { talk.reply = .Some(move reply) }
+    a.conversations.insert(job.session.clone(), talk)
+}
+
+/// Forget the conversation of a session that ends.
+pub fn Assistant.forget(mut a: Assistant, s: Session) {
+    let _ = a.conversations.remove(s.csrf)
+    a.jobs.retain { job => job.session != s.csrf }
+}
+
+/// GET shows the conversation and moves a running answer one step ahead. POST
+/// takes `do`: ask with `text`, confirm or discard with `id`, stop, or clear.
+priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post: bool, params: Map<str, str>)
+    -> http.Response needs { sql.Db } {
+    if !a.config.ready() { return problem(app.panel, s, 404, "The assistant is not set up.") }
+    let now: i64 = if (try std.time.parse_rfc3339(s.now)).ok() is .Some(at) { at.ns / 1000000000 } else { 0 }
+    let talk = a.conversations.remove(s.csrf) ?? Conversation {}
+    talk.used = now
+    let status: u16 = 200
+    let error = ""
+    let draft = ""
+    if post {
+        let text = (params.get("text") ?? "").trim()
+        let id = std.num.parse_u64(params.get("id") ?? "") ?? 0
+        match params.get("do") ?? "" {
+            "ask" => {
+                draft = text.clone()
+                error = if talk.run > 0 { "Wait for the current answer, or stop it." }
+                    else if text.is_empty() { "Enter a question." }
+                    else if std.text.char_count(text) > QUESTION_LENGTH { "Use at most $QUESTION_LENGTH characters." }
+                    else if talk.questions >= QUESTIONS { "This conversation has reached $QUESTIONS questions. Start a new one." }
+                    else { "" }
+                if error.is_empty() {
+                    settle(mut talk, 0, .Dropped, "Not confirmed")
+                    talk.turns.push(AssistantTurn { kind: .Person, text })
+                    talk.questions += 1
+                    a.last_id += 1
+                    talk.run = a.last_id
+                    talk.steps = 0
+                    talk.deadline = now + ANSWER_TIME
+                    request(mut a, mut talk, app.panel, s)
+                }
+            },
+            "confirm" => {
+                let found = waiting(talk, id)
+                if found is .Some(p) && now < p.expires {
+                    // Close the proposal first, so nothing can run it a second time.
+                    settle(mut talk, id, .Done, "Confirmed")
+                    match carry_out(mut app, s, p) catch { _ => .Err("The database is unavailable. Nothing was saved.") } {
+                        .Ok(url) => settle(mut talk, id, .Done, "Confirmed", url),
+                        .Err(why) => settle(mut talk, id, .Failed, why),
+                    }
+                } else {
+                    status = 409
+                    error = "This proposal is no longer open. Nothing was saved."
+                    if found.is_some() { settle(mut talk, id, .Dropped, "Expired") }
+                }
+            },
+            "discard" => settle(mut talk, id, .Dropped, "Discarded"),
+            "stop" => {
+                if talk.run > 0 { talk.turns.push(AssistantTurn { kind: .Problem, text: "Stopped." }) }
+                talk.run = 0
+                a.jobs.retain { job => job.session != s.csrf }
+            },
+            "clear" => {
+                talk = Conversation { used: now }
+                a.jobs.retain { job => job.session != s.csrf }
+            },
+            _ => status = 400,
+        }
+        if !error.is_empty() && status == 200 { status = 422 }
+    } else if talk.run > 0 {
+        advance(mut a, mut talk, app, s, now)
+    }
+    let html = conversation_html(talk, s, now, error, draft)
+    let busy = talk.run > 0
+    for key in a.conversations.keys() {
+        if a.conversations.get_view(key) is .Some(old) && old.used + SESSION_TIME < now { let _ = a.conversations.remove(key) }
+    }
+    if a.conversations.len() >= CONVERSATIONS { let _ = a.conversations.shift_remove(a.conversations.keys_view()[0].clone()) }
+    a.conversations.insert(s.csrf.clone(), talk)
+    if post && status == 200 { return redirect("/admin/assistant") }
+    if status == 400 { return http.Response.status(400) }
+    let response = page(status, shell(app.panel, s, "assistant", "Assistant", "", html))
+    // The browser asks again by itself, with or without scripts.
+    if busy { response.with_header("Refresh", "1; url=/admin/assistant") } else { response }
+}
+
+// Hand the conversation so far to the provider.
+priv fn request(mut a: Assistant, mut talk: Conversation, panel: Panel, s: Session) {
+    talk.steps += 1
+    let body = assistant_body(a.config, assistant_instructions(panel, s), assistant_tools(panel, s), talk.turns)
+    a.jobs.push(AssistantJob { session: s.csrf.clone(), run: talk.run, step: talk.steps, body })
+}
+
+// Take in the provider's answer, if it is there. Tools run here, with the
+// access of the session that shows the page.
+priv fn advance(mut a: Assistant, mut talk: Conversation, app: Application, s: Session, now: i64)
+    needs { sql.Db } {
+    let reply = std.mem.replace(mut talk.reply, Option<ModelReply>.None) ?? {
+        if now <= talk.deadline { return }
+        ModelReply { problem: "The answer took too long. Try again." }
+    }
+    if !reply.problem.is_empty() {
+        talk.turns.push(AssistantTurn { kind: .Problem, text: reply.problem.clone() })
+        talk.run = 0
+        return
+    }
+    talk.turns.push(AssistantTurn { kind: .Model, text: shortened(reply.text.trim(), ANSWER_LENGTH), raw: reply.raw.clone() })
+    if reply.calls.is_empty() {
+        talk.run = 0
+        return
+    }
+    let results: Vec<ToolResult> = []
+    for call in reply.calls {
+        a.last_id += 1
+        results.push(if results.len() >= STEP_CALLS { tool_error(call, "Too many calls at once. Make at most $STEP_CALLS.") } else {
+            run_tool(app, s, call, a.last_id, now + PROPOSAL_TIME) catch { e => tool_error(call, "The records could not be read ($e).") }
+        })
+    }
+    let proposed = results.any { r => r.proposal.is_some() }
+    talk.turns.push(AssistantTurn { kind: .Tools, results })
+    if proposed {
+        // The user decides now. The next question continues from there.
+        talk.run = 0
+    } else if talk.steps >= ANSWER_STEPS || now > talk.deadline {
+        talk.turns.push(AssistantTurn { kind: .Problem, text: "This took too many steps. Ask for something smaller." })
+        talk.run = 0
+    } else {
+        request(mut a, mut talk, app.panel, s)
+    }
+}
+
+priv fn waiting(talk: Conversation, id: u64) -> Option<Proposal> {
+    for turn in talk.turns {
+        for r in turn.results { if r.proposal is .Some(p) && p.id == id && p.state == .Open { return .Some(p.clone()) } }
+    }
+    .None
+}
+
+// Record what became of a proposal, for the user and for the model. ID 0 means every open one.
+priv fn settle(mut talk: Conversation, id: u64, state: ProposalState, outcome: str, url: str = "") {
+    for turn in mut talk.turns {
+        for r in mut turn.results {
+            let .Some(p) = r.proposal.clone() else { continue }
+            if (id == 0 || p.id == id) && (p.state == .Open || (id > 0 && p.state == .Done)) {
+                if !url.is_empty() { r.url = url.clone() }
+                r.text = if state == .Done { "The user confirmed this proposal and it was carried out. See $url." } else { "This proposal was not carried out: $outcome." }
+                r.proposal = .Some(Proposal { state, outcome: outcome.clone(), ..p })
+            }
+        }
+    }
+}
+
+priv fn assistant_form(s: Session, action: str, content: str) -> str {
+    "<form method=\"post\" action=\"/admin/assistant\">${hidden("csrf", s.csrf)}${hidden("do", action)}$content</form>"
+}
+
+priv fn conversation_html(talk: Conversation, s: Session, now: i64, error: str, draft: str) -> str {
+    let main = "fi-btn fi-size-md fi-color fi-color-primary fi-bg-color-600 hover:fi-bg-color-500 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-0 hover:fi-text-color-0 dark:fi-text-color-0 dark:hover:fi-text-color-0"
+    let out = "${assistant_css()}<div class=\"fa-chat\">"
+    if talk.turns.is_empty() {
+        out.push("<div class=\"fi-empty-state\"><div class=\"fi-empty-state-content\"><h2 class=\"fi-empty-state-heading\">Ask about your records</h2><p class=\"fi-empty-state-description\">Find, count and compare records, or describe a change. Nothing changes until you confirm it. Your questions and the records they need go to the AI provider set up for this panel.</p></div></div>")
+    }
+    for turn in talk.turns {
+        match turn.kind {
+            .Person => out.push("<div class=\"fa-person\"><span class=\"fn-sr\">You: </span>${esc(turn.text)}</div>"),
+            .Model => if !turn.text.is_empty() {
+                out.push("<section class=\"fi-section\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content fa-text\"><span class=\"fn-sr\">Assistant: </span>${esc(turn.text)}</div></div></section>")
+            },
+            .Problem => out.push("<div class=\"fi-callout fi-color fi-color-warning\"><div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">${esc(turn.text)}</p></div></div></div>"),
+            .Tools => {
+                let steps = ""
+                for r in turn.results {
+                    if !r.shown.is_empty() {
+                        steps.push(if r.url.is_empty() { "<li>${esc(r.shown)}</li>" } else { "<li><a class=\"fi-link fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400\" href=\"${esc(r.url)}\">${esc(r.shown)}</a></li>" })
+                    }
+                }
+                if !steps.is_empty() { out.push("<ul class=\"fa-steps\">$steps</ul>") }
+                for r in turn.results { if r.proposal is .Some(p) { out.push(proposal_html(p, r.url, s, now, main)) } }
+            },
+        }
+    }
+    if !error.is_empty() { out.push("<div id=\"fa-error\" role=\"alert\" class=\"fi-callout fi-color fi-color-danger\"><div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">${esc(error)}</p></div></div></div>") }
+    if talk.run > 0 {
+        out.push("<div class=\"fa-row\"><p role=\"status\">Working on it…</p>${assistant_form(s, "stop", "<button class=\"fi-btn fi-size-md\">Stop</button>")}<a class=\"fi-link fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400\" href=\"/admin/assistant\">Check again</a></div></div>")
+        return out
+    }
+    let described = if error.is_empty() { "" } else { " aria-describedby=\"fa-error\"" }
+    let ask = "<label class=\"fi-fo-field-label-content\" for=\"fa-text\">Your question</label><div class=\"fi-input-wrp fi-fo-textarea\"><div class=\"fi-input-wrp-content-ctn\"><textarea id=\"fa-text\" name=\"text\" rows=\"3\" maxlength=\"$QUESTION_LENGTH\" required$described>${esc(draft)}</textarea></div></div>"
+    ask.push("<button class=\"$main\">Ask</button>")
+    out.push(assistant_form(s, "ask", ask))
+    if !talk.turns.is_empty() { out.push(assistant_form(s, "clear", "<button class=\"fi-btn fi-size-md\">New conversation</button>")) }
+    out.push("</div>")
+    out
+}
+
+priv fn proposal_html(p: Proposal, url: str, s: Session, now: i64, main: str) -> str {
+    let open = p.state == .Open && now < p.expires
+    let note = if open { "Nothing is saved until you confirm." } else if p.state == .Open { "Expired" } else { esc(p.outcome) }
+    let out = "<section class=\"fi-section fi-section-has-header\" aria-labelledby=\"fa-p${p.id}\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content\"><div class=\"fi-section-header-text-ctn\"><h2 id=\"fa-p${p.id}\" class=\"fi-section-header-heading\">${esc(p.title)}</h2><p class=\"fi-section-header-description\">$note</p></div></div></header><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\">"
+    if !p.changes.is_empty() {
+        out.push("<dl class=\"fa-changes\">")
+        for c in p.changes {
+            out.push("<div><dt>${esc(c.label)}</dt>")
+            if p.record > 0 { out.push("<dd class=\"fa-before\"><span class=\"fn-sr\">Before: </span>${c.before}</dd>") }
+            out.push("<dd><span class=\"fn-sr\">After: </span>${c.after}</dd></div>")
+        }
+        out.push("</dl>")
+    }
+    if !url.is_empty() { out.push("<a class=\"fi-link fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400\" href=\"${esc(url)}\">Open the record as it is now</a>") }
+    out.push("</div>")
+    if open {
+        let yes = if p.deletes { main.replace("fi-color-primary", "fi-color-danger") } else { main.clone() }
+        let label = if p.deletes { "Delete" } else if p.record > 0 { "Save changes" } else { "Create" }
+        let id = hidden("id", "${p.id}")
+        out.push("<footer class=\"fi-section-footer fa-row\">${assistant_form(s, "confirm", "$id<button class=\"$yes\" aria-describedby=\"fa-p${p.id}\">$label</button>")}${assistant_form(s, "discard", "$id<button class=\"fi-btn fi-size-md\" aria-describedby=\"fa-p${p.id}\">Discard</button>")}</footer>")
+    }
+    out.push("</div></section>")
+    out
+}
+
+priv fn assistant_css() -> str {
+    r#"<style>
+.fa-chat{display:grid;gap:1.25rem;max-width:52rem}.fa-chat>*{min-width:0;overflow-wrap:anywhere}
+.fa-person{justify-self:end;max-width:85%;padding:.75rem 1rem;border-radius:.75rem;background:color-mix(in oklab,currentColor 7%,transparent);white-space:pre-wrap}
+.fa-text,.fa-changes dd{white-space:pre-wrap}.fa-steps{margin:0;padding:0;list-style:none;font-size:.875rem;opacity:.8}
+.fa-row{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem}.fa-chat form{display:grid;gap:.75rem;justify-items:start}.fa-chat .fi-input-wrp{width:100%}
+.fa-changes{display:grid;gap:.75rem;margin:0 0 1rem}.fa-changes>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3fr);gap:.25rem 1rem}
+.fa-changes dt{font-weight:600;grid-row:span 2}.fa-changes dd{margin:0;grid-column:2}.fa-before{text-decoration:line-through;opacity:.7}
+@media(max-width:590px){.fa-changes>div{grid-template-columns:minmax(0,1fr)}.fa-changes dt,.fa-changes dd{grid-column:1;grid-row:auto}}
+</style>"#
+}

@@ -1,0 +1,197 @@
+namespace filament
+
+/// Who answers the assistant's questions. Without a key the assistant is off.
+pub struct AssistantConfig {
+    /// gemini, openai or anthropic. "openai" is any server that speaks its chat completions format.
+    pub provider: str = "gemini"
+    pub model: str = ""
+    /// The whole address that requests are posted to.
+    pub address: str = ""
+    /// Sent in a header and never shown: printing this gives a placeholder.
+    pub key: std.Redacted<str> = std.Redacted.new("")
+}
+
+pub fn AssistantConfig.ready(c: AssistantConfig) -> bool { !c.key.expose().is_empty() }
+
+/// Read FILAMENT_AI_KEY, FILAMENT_AI_PROVIDER, FILAMENT_AI_MODEL and FILAMENT_AI_URL.
+pub fn assistant_config() -> AssistantConfig needs { std.sys.Env } fails { std.sys.IoError } {
+    let key = (std.sys.Env.var("FILAMENT_AI_KEY") ?? "").trim()
+    if key.is_empty() { return AssistantConfig {} }
+    let provider = std.sys.Env.var("FILAMENT_AI_PROVIDER") ?? "gemini"
+    let model = std.sys.Env.var("FILAMENT_AI_MODEL") ?? ""
+    let address = std.sys.Env.var("FILAMENT_AI_URL") ?? ""
+    let (usual_model, usual_address) = match provider {
+        "gemini" => ("gemini-helium", "https://generativelanguage.googleapis.com/v1beta/interactions"),
+        "anthropic" => ("claude-sonnet-5-6", "https://api.anthropic.com/v1/messages"),
+        "openai" => ("", "https://api.openai.com/v1/chat/completions"),
+        _ => fail std.sys.io(.Invalid, "FILAMENT_AI_PROVIDER must be gemini, openai or anthropic."),
+    }
+    if model.is_empty() { model = usual_model.clone() }
+    if address.is_empty() { address = usual_address.clone() }
+    if model.is_empty() { fail std.sys.io(.Invalid, "FILAMENT_AI_MODEL must name a model of this provider.") }
+    if !address.starts_with("https://") { fail std.sys.io(.Invalid, "FILAMENT_AI_URL must start with https://.") }
+    AssistantConfig { provider, model, address, key: std.Redacted.new(key) }
+}
+
+/// A function the model may ask for. `parameters` is a JSON schema.
+priv struct AssistantTool {
+    name: str
+    about: str
+    parameters: str
+}
+
+@derive(std.Eq, std.Show)
+priv struct ToolCall {
+    id: str
+    name: str
+    // The JSON object the model wrote. It may hold anything.
+    arguments: str
+}
+
+/// One answer of the model. A problem is safe to show and excludes the rest.
+priv struct ModelReply {
+    problem: str = ""
+    text: str = ""
+    calls: Vec<ToolCall> = []
+    // What the provider wants back in the next request, unchanged.
+    raw: str = "[]"
+}
+
+/// The JSON body that continues a conversation.
+priv fn assistant_body(c: AssistantConfig, instructions: str, tools: Vec<AssistantTool>, turns: Vec<AssistantTurn>) -> str {
+    let offered: Vec<str> = []
+    for t in tools {
+        let about = "\"name\":${std.json.encode(t.name)},\"description\":${std.json.encode(t.about)}"
+        offered.push(match c.provider {
+            "anthropic" => "{$about,\"input_schema\":${t.parameters}}",
+            "openai" => "{\"type\":\"function\",\"function\":{$about,\"parameters\":${t.parameters}}}",
+            _ => "{\"type\":\"function\",$about,\"parameters\":${t.parameters}}",
+        })
+    }
+    let items: Vec<str> = []
+    if c.provider == "openai" { items.push("{\"role\":\"system\",\"content\":${std.json.encode(instructions)}}") }
+    for turn in turns {
+        match turn.kind {
+            .Person => {
+                let text = std.json.encode(turn.text)
+                items.push(if c.provider == "gemini" { "{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":$text}]}" }
+                    else { "{\"role\":\"user\",\"content\":$text}" })
+            },
+            .Model => match c.provider {
+                "anthropic" => items.push("{\"role\":\"assistant\",\"content\":${turn.raw}}"),
+                "openai" => items.push(turn.raw.clone()),
+                // Steps are items of the conversation themselves.
+                _ => if turn.raw != "[]" { items.push(turn.raw[1..turn.raw.len() - 1].clone()) },
+            },
+            .Tools => {
+                let blocks: Vec<str> = []
+                for r in turn.results {
+                    let id = std.json.encode(r.call.id)
+                    let text = std.json.encode(r.text)
+                    blocks.push(match c.provider {
+                        "anthropic" => "{\"type\":\"tool_result\",\"tool_use_id\":$id,\"content\":$text}",
+                        "openai" => "{\"role\":\"tool\",\"tool_call_id\":$id,\"content\":$text}",
+                        _ => "{\"type\":\"function_result\",\"call_id\":$id,\"name\":${std.json.encode(r.call.name)},\"result\":[{\"type\":\"text\",\"text\":$text}]}",
+                    })
+                }
+                let joined = std.text.join(blocks, ",")
+                items.push(if c.provider == "anthropic" { "{\"role\":\"user\",\"content\":[$joined]}" } else { joined })
+            },
+            // Messages of the panel to the user are not part of the conversation.
+            .Problem => (),
+        }
+    }
+    let model = std.json.encode(c.model)
+    let list = std.text.join(items, ",")
+    let functions = std.text.join(offered, ",")
+    match c.provider {
+        "anthropic" => "{\"model\":$model,\"max_tokens\":$REPLY_TOKENS,\"system\":${std.json.encode(instructions)},\"messages\":[$list],\"tools\":[$functions]}",
+        "openai" => "{\"model\":$model,\"messages\":[$list],\"tools\":[$functions]}",
+        _ => "{\"model\":$model,\"store\":false,\"system_instruction\":${std.json.encode(instructions)},\"input\":[$list],\"tools\":[$functions],\"generation_config\":{\"max_output_tokens\":$REPLY_TOKENS}}",
+    }
+}
+
+const REPLY_TOKENS: u64 = 8192
+const UNREADABLE: str = "The AI provider sent an answer that could not be read. Try again."
+
+priv fn json_text(value: std.json.Value, key: str) -> str {
+    if value.get_view(key) is .Some(found) { found.as_str() ?? "" } else { "" }
+}
+
+priv fn json_items(value: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .Some(list) = value.get_view(key) else { return out }
+    if !list.is_array() { return out }
+    for i in 0..list.len() { if list.at_view(i) is .Some(item) { out.push(item.to_owned()) } }
+    out
+}
+
+/// Read the body of a successful response.
+priv fn assistant_reply(provider: str, body: str) -> ModelReply {
+    let bad = ModelReply { problem: UNREADABLE }
+    let whole = std.json.Value.parse(body) ?? { return bad }
+    let reply = ModelReply {}
+    let kept: Vec<str> = []
+    let cut = false
+    if provider == "openai" {
+        let choices = json_items(whole, "choices")
+        if choices.is_empty() { return bad }
+        cut = json_text(choices[0], "finish_reason") == "length"
+        let .Some(message) = choices[0].get_view("message") else { return bad }
+        reply.text = json_text(message, "content")
+        for call in json_items(message, "tool_calls") {
+            let .Some(f) = call.get_view("function") else { return bad }
+            reply.calls.push(ToolCall { id: json_text(call, "id"), name: json_text(f, "name"), arguments: json_text(f, "arguments") })
+            kept.push(call.encode())
+        }
+        let calls = if kept.is_empty() { "" } else { ",\"tool_calls\":[${std.text.join(kept, ",")}]" }
+        reply.raw = "{\"role\":\"assistant\",\"content\":${std.json.encode(reply.text)}$calls}"
+    } else {
+        let call_type = if provider == "anthropic" { "tool_use" } else { "function_call" }
+        cut = json_text(whole, "stop_reason") == "max_tokens" || json_text(whole, "status") == "incomplete"
+        for block in json_items(whole, if provider == "anthropic" { "content" } else { "steps" }) {
+            let kind = json_text(block, "type")
+            // Some answers repeat what was sent.
+            if kind == "user_input" || kind == "function_result" { continue }
+            kept.push(block.encode())
+            if kind == "text" { reply.text.push(json_text(block, "text")) }
+            if kind == "model_output" {
+                for part in json_items(block, "content") { reply.text.push(json_text(part, "text")) }
+            }
+            if kind != call_type { continue }
+            let input = block.get_view(if provider == "anthropic" { "input" } else { "arguments" })
+            let arguments = if input is .Some(value) { value.encode() } else { "{}" }
+            reply.calls.push(ToolCall { id: json_text(block, "id"), name: json_text(block, "name"), arguments })
+        }
+        reply.raw = "[${std.text.join(kept, ",")}]"
+    }
+    if cut && !reply.calls.is_empty() { return ModelReply { problem: "The answer was too long and was cut off. Ask for less at once." } }
+    if reply.calls.any({ call => call.id.is_empty() || call.name.is_empty() }) { return bad }
+    if reply.calls.is_empty() && reply.text.trim().is_empty() { return bad }
+    reply
+}
+
+/// Ask the provider. This can take a minute, so never call it while holding a lock.
+/// Problems name neither the key nor the provider's own message, which may repeat the key.
+pub fn AssistantConfig.send(c: AssistantConfig, job: AssistantJob) -> ModelReply needs { http.Client } {
+    let request = http.ClientRequest.post(c.address).with_json_body(job.body)
+        .with_timeout(http.ClientTimeout { headers_ms: 60_000, idle_ms: 60_000 }).with_max_response_bytes(1_048_576)
+    let (name, value) = if c.provider == "gemini" { ("x-goog-api-key", c.key.expose().to_owned()) } else { ("Authorization", "Bearer ${c.key.expose()}") }
+    let signed = request.with_header(name, value) ?? { return ModelReply { problem: "FILAMENT_AI_KEY holds characters that a key cannot have." } }
+    if c.provider == "anthropic" {
+        signed = signed.with_header("anthropic-version", "2026-10-21") ?? { return ModelReply { problem: UNREADABLE } }
+    }
+    let response = http.Client.execute(signed) catch {
+        http.ClientError.Request { kind: http.RequestError.Timeout { .. }, .. } => return ModelReply { problem: "The AI provider took too long to answer. Try again." },
+        http.ClientError.Request { .. } => return ModelReply { problem: "The AI provider could not be reached. Try again later." },
+        http.ClientError.Response { .. } => return ModelReply { problem: UNREADABLE },
+    }
+    match response.status {
+        200 => assistant_reply(c.provider, response.text() ?? { return ModelReply { problem: UNREADABLE } }),
+        401 | 403 => ModelReply { problem: "The AI provider refused the key. Check FILAMENT_AI_KEY." },
+        404 => ModelReply { problem: "The AI provider does not know this model or address. Check FILAMENT_AI_MODEL." },
+        429 => ModelReply { problem: "The AI provider's limit is used up for now. Try again in a minute." },
+        400 | 413 | 422 => ModelReply { problem: "The AI provider did not accept the request. Check FILAMENT_AI_KEY and FILAMENT_AI_MODEL, or start a new conversation." },
+        _ => ModelReply { problem: "The AI provider is having trouble (status ${response.status}). Try again later." },
+    }
+}

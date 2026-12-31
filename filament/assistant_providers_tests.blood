@@ -1,0 +1,112 @@
+namespace filament
+
+priv fn provider_config(provider: str) -> AssistantConfig {
+    let address = match provider {
+        "gemini" => "https://generativelanguage.googleapis.com/v1beta/interactions",
+        "anthropic" => "https://api.anthropic.com/v1/messages",
+        _ => "https://api.openai.com/v1/chat/completions",
+    }
+    AssistantConfig { provider: provider.clone(), model: "test-model", address, key: std.Redacted.new("secret-key") }
+}
+
+priv const LIST_CALL: str = "{\\\"resource\\\":\\\"posts\\\"}"
+
+priv fn sample_answer(provider: str) -> str {
+    match provider {
+        "gemini" => r#"{"id":"int_1","status":"requires_action","steps":[{"type":"thought","signature":"c2ln"},{"type":"model_output","content":[{"type":"text","text":"Looking."}]},{"type":"function_call","id":"call-1","name":"list_records","arguments":{"resource":"posts"}}]}"#,
+        "anthropic" => r#"{"stop_reason":"tool_use","content":[{"type":"thinking","thinking":"","signature":"c2ln"},{"type":"text","text":"Looking."},{"type":"tool_use","id":"call-1","name":"list_records","input":{"resource":"posts"}}]}"#,
+        _ => r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"Looking.","refusal":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"list_records","arguments":"{\"resource\":\"posts\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+    }
+}
+
+test "every provider gets its own format and its answer back unchanged" {
+    for provider in ["gemini", "openai", "anthropic"] {
+        let reply = assistant_reply(provider, sample_answer(provider))
+        assert reply.problem == "" && reply.text == "Looking."
+        assert reply.calls == [ToolCall { id: "call-1", name: "list_records", arguments: "{\"resource\":\"posts\"}" }]
+        let turns: Vec<AssistantTurn> = [
+            AssistantTurn { kind: .Person, text: "Say \"hi\"" },
+            AssistantTurn { kind: .Model, text: reply.text.clone(), raw: reply.raw.clone() },
+            AssistantTurn { kind: .Tools, results: [ToolResult { call: reply.calls[0].clone(), text: "[\"a\"]" }] },
+            AssistantTurn { kind: .Problem, text: "Only for the user" },
+        ]
+        let tool = AssistantTool { name: "list_records", about: "Lists.", parameters: "{\"type\":\"object\",\"properties\":{}}" }
+        let body = assistant_body(provider_config(provider), "Be \"kind\".", [tool], turns)
+        assert std.json.Value.parse(body)?.encode() == body
+        assert !body.contains("secret-key") && !body.contains("Only for the user") && body.contains("Be \\\"kind\\\".")
+        let expected = match provider {
+            "gemini" => "\"input\":[{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":\"Say \\\"hi\\\"\"}]},{\"type\":\"thought\",\"signature\":\"c2ln\"},{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Looking.\"}]},{\"type\":\"function_call\",\"id\":\"call-1\",\"name\":\"list_records\",\"arguments\":{\"resource\":\"posts\"}},{\"type\":\"function_result\",\"call_id\":\"call-1\",\"name\":\"list_records\",\"result\":[{\"type\":\"text\",\"text\":\"[\\\"a\\\"]\"}]}]",
+            "anthropic" => "\"messages\":[{\"role\":\"user\",\"content\":\"Say \\\"hi\\\"\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"c2ln\"},{\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"tool_use\",\"id\":\"call-1\",\"name\":\"list_records\",\"input\":{\"resource\":\"posts\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call-1\",\"content\":\"[\\\"a\\\"]\"}]}]",
+            _ => "{\"role\":\"user\",\"content\":\"Say \\\"hi\\\"\"},{\"role\":\"assistant\",\"content\":\"Looking.\",\"tool_calls\":[{\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"list_records\",\"arguments\":\"$LIST_CALL\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"call-1\",\"content\":\"[\\\"a\\\"]\"}]",
+        }
+        assert body.contains(expected)
+    }
+}
+
+test "answers that are broken, empty or cut off become a plain problem" {
+    for provider in ["gemini", "openai", "anthropic"] {
+        for body in ["", "<html>", "[]", "{}", "null", "{\"choices\":[]}", "{\"choices\":[{\"message\":7}]}", "{\"steps\":[7,{\"type\":\"thought\"}]}", "{\"content\":\"text\"}"] {
+            assert assistant_reply(provider, body).problem == UNREADABLE
+        }
+    }
+    let nameless = r#"{"steps":[{"type":"function_call","arguments":{}}]}"#
+    assert assistant_reply("gemini", nameless).problem == UNREADABLE
+    for (provider, from, to) in [("gemini", "requires_action", "incomplete"), ("anthropic", "\"tool_use\",\"content\"", "\"max_tokens\",\"content\""), ("openai", "\"finish_reason\":\"tool_calls\"", "\"finish_reason\":\"length\"")] {
+        let cut = assistant_reply(provider, sample_answer(provider).replace(from, to))
+        assert cut.problem.contains("cut off") && cut.calls.is_empty()
+    }
+}
+
+test "the key travels in a header only and no error repeats it" {
+    let job = AssistantJob { session: "s", run: 1, step: 1, body: "{}" }
+    for provider in ["gemini", "openai", "anthropic"] {
+        let config = provider_config(provider)
+        assert !"${config.key}".contains("secret-key")
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            let any = http.StubMatch.Any
+            http.ClientStubCtrl.on(.Post, any, 200, sample_answer(provider))
+            assert config.send(job).calls.len() == 1
+            let sent = http.ClientStubCtrl.requests()[0].clone()
+            assert !sent.url.contains("secret-key") && sent.url == config.address
+            let header = if provider == "gemini" { sent.headers.get("x-goog-api-key") } else { sent.headers.get("Authorization") }
+            assert header == .Some(if provider == "gemini" { "secret-key" } else { "Bearer secret-key" })
+            assert sent.headers.contains("anthropic-version") == (provider == "anthropic")
+        }
+        for (status, words) in [(400u16, "did not accept"), (401u16, "refused the key"), (404u16, "does not know this model"), (429u16, "used up"), (500u16, "status 500"), (302u16, "status 302")] {
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                http.ClientStubCtrl.on(.Post, .Any, status, "Incorrect key provided: secret-key")
+                let reply = config.send(job)
+                assert reply.problem.contains(words) && !reply.problem.contains("secret-key") && reply.calls.is_empty()
+            }
+        }
+        for (kind, words) in [(http.RequestError.Timeout { phase: .Total }, "too long"), (http.RequestError.Transport { detail: "secret-key" }, "could not be reached")] {
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                http.ClientStubCtrl.on_error(.Post, .Any, kind.clone())
+                let reply = config.send(job)
+                assert reply.problem.contains(words) && !reply.problem.contains("secret-key")
+            }
+        }
+    }
+}
+
+test "settings come from the environment and a missing key keeps the assistant off" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("FILAMENT_AI_PROVIDER", "nonsense")
+        assert !assistant_config()?.ready()
+        std.sys.Env.TestControl.set("FILAMENT_AI_KEY", " secret-key ")
+        let unknown = try assistant_config()
+        assert unknown.is_err()
+        std.sys.Env.TestControl.set("FILAMENT_AI_PROVIDER", "gemini")
+        let config = assistant_config()?
+        assert config.ready() && config.model == "gemini-helium" && config.key.expose() == "secret-key"
+        std.sys.Env.TestControl.set("FILAMENT_AI_PROVIDER", "openai")
+        let nameless = try assistant_config()
+        assert nameless.is_err()
+        std.sys.Env.TestControl.set("FILAMENT_AI_MODEL", "local")
+        std.sys.Env.TestControl.set("FILAMENT_AI_URL", "http://example.com/v1/chat/completions")
+        let plain = try assistant_config()
+        assert plain.is_err()
+        std.sys.Env.TestControl.set("FILAMENT_AI_URL", "https://example.com/v1/chat/completions")
+        assert assistant_config()?.address == "https://example.com/v1/chat/completions"
+    }
+}

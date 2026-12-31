@@ -1,7 +1,7 @@
 namespace filament
 
 /// Native controls, the parts of /panel.js and dialogs. The document adds this
-/// last, so it also settles the look of controls that other styles place.
+/// last in its layer, so only Filament's components win over it.
 priv fn control_css() -> str {
     r#"
 :root{--field:light-dark(#fff,#ffffff0d);--edge:light-dark(#09090b1a,#ffffff26);--raise:0 1px 2px light-dark(#0000000d,transparent);--float:0 0 0 1px light-dark(#09090b0d,#ffffff1a),0 10px 15px -3px #0000001a,0 4px 6px -4px #0000001a;--solid:light-dark(#dc2626,#dc2626)}
@@ -29,13 +29,11 @@ summary{list-style:none}summary::-webkit-details-marker{display:none}
 .fi-field .fi-affix>input{background:none;box-shadow:none;border-color:transparent}
 .fi-field :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea):focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
 .fi-affix:focus-within{outline:2px solid var(--accent);outline-offset:-1px}.fi-field .fi-affix>input:focus-visible{outline:0}
-.fi-field input[type=checkbox][role=switch],.ft-table .ft-toggle{background:light-dark(#d4d4d8,#52525b);transition:background .15s}
-.fi-field input[role=switch]:checked,.ft-table .ft-toggle[aria-checked=true]{background:var(--brand)}
-.ft-table .ft-toggle::before{transition:transform .15s}
+.fi-field input[type=checkbox][role=switch]{background:light-dark(#d4d4d8,#52525b);transition:background .15s}
+.fi-field input[role=switch]:checked{background:var(--brand)}
 .fi-multi,.fi-row{border-color:var(--edge)}.fi-row{background:light-dark(#fafafa,#ffffff08)}
 :is(dialog,form.card)>*>.btn.red,form.card .btn.red:not(.fi-row *){background:var(--solid);border-color:var(--solid);color:#fff}form.card .btn.red:not(.fi-row *):hover{background:#b91c1c}
 
-.js :is(.ft-apply,.ft-table .ft-save){display:none!important}
 .ui-native{position:absolute!important;width:1px!important;height:1px!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;overflow:hidden!important;clip-path:inset(50%)!important;pointer-events:none}
 [hidden]{display:none!important}
 .ui-live{position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -57,11 +55,11 @@ summary{list-style:none}summary::-webkit-details-marker{display:none}
 .ui-chip{display:inline-flex;align-items:center;gap:.15rem;min-width:0;padding:.05rem .15rem .05rem .5rem;border-radius:6px;font-size:.78rem;font-weight:550;line-height:1.55;background:var(--soft);color:var(--accent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 18%,transparent);overflow-wrap:anywhere}
 .ui-box .ui-chip button{display:grid;place-items:center;width:1.3rem;height:1.3rem;min-height:0;padding:0;border:0;border-radius:5px;background:none;box-shadow:none;color:inherit;opacity:.7}.ui-box .ui-chip button:is(:hover,:focus-visible){opacity:1;background:color-mix(in srgb,var(--accent) 16%,transparent)}.ui-chip .ui-icon{width:.8rem;height:.8rem}
 .ui-box .ui-entry[type=text]:focus-visible{outline:0}.ui-box .ui-entry[type=text]{flex:1 1 7rem;width:auto;min-width:0;min-height:2.3rem;padding:.35rem .75rem;border:0;background:none;box-shadow:none;outline:0}
-.fi-field .ui-color>input,.ft-inline .ui-color>input{border:0;background:none;box-shadow:none;outline:0;min-height:2.3rem;font-variant-numeric:tabular-nums}
+.fi-field .ui-color>input{border:0;background:none;box-shadow:none;outline:0;min-height:2.3rem;font-variant-numeric:tabular-nums}
 .ui-box .ui-swatch{width:1.6rem;height:1.6rem;min-height:0;margin-left:.5rem;padding:0;flex:none;border:0;border-radius:6px;overflow:hidden;box-shadow:inset 0 0 0 1px var(--edge);background:repeating-conic-gradient(light-dark(#d4d4d8,#52525b) 0 25%,transparent 0 50%) 0 0/.6rem .6rem}
 .ui-swatch span{display:block;width:100%;height:100%;border-radius:inherit;box-shadow:inset 0 0 0 1px #0000001f}
 .fi-field .fi-affix>.ui-box{flex:1;width:auto;border:0;background:none;box-shadow:none;outline:0}
-@media(pointer:coarse){.ft-table .ft-select input{position:relative}.ft-table .ft-select input::after{content:"";position:absolute;inset:-.8rem}.ui-box .ui-swatch{width:2.2rem;height:2.2rem}.ui-box .ui-clear{width:2.2rem;height:2.2rem;right:1.8rem}.ui-box .ui-chip button{width:1.8rem;height:1.8rem}}
+@media(pointer:coarse){.ui-box .ui-swatch{width:2.2rem;height:2.2rem}.ui-box .ui-clear{width:2.2rem;height:2.2rem;right:1.8rem}.ui-box .ui-chip button{width:1.8rem;height:1.8rem}}
 
 .ui-pop{position:fixed;inset:auto;margin:0;padding:0;border:0;border-radius:10px;overflow:auto;background:light-dark(#fff,#1f1f24);color:var(--ink);box-shadow:var(--float);font-size:.875rem;font-weight:400;max-width:calc(100vw - 1rem);animation:ui-in .1s ease-out}
 @keyframes ui-in{from{opacity:0;transform:translateY(-3px)}}
@@ -97,7 +95,16 @@ dialog::backdrop{background:light-dark(#09090b80,#09090bbf);animation:ui-fade .1
 dialog .card{margin:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none}dialog .card h2{margin:0 0 .4rem;font-size:.9rem;font-weight:500;color:var(--muted);letter-spacing:0}dialog .notice{box-shadow:none;margin:.6rem 0 1rem}
 dialog [aria-busy] .controls{opacity:.55;pointer-events:none}
 
-/* Shell, dashboard and notifications: what Filament does with scripts or a canvas. */
+@media(max-width:590px){.ui-box,.ui-pop input,.ui-list li{font-size:1rem}.ui-box .ui-trigger,.ui-box .ui-entry{min-height:2.6rem}.ui-sheet{padding:1.1rem 1.1rem 1.2rem}}
+@media(prefers-reduced-motion:reduce){*,::before,::after,::backdrop{animation:none!important;transition:none!important}}
+@media(forced-colors:active){input:is([type=checkbox],[type=radio]){appearance:auto!important}.ui-list .ui-active{outline:2px solid Highlight;outline-offset:-2px}.ui-calendar td[aria-selected=true]{outline:2px solid Highlight}}
+"#
+}
+
+/// Shell, dashboard and notifications: what Filament does with scripts or a canvas.
+priv fn shell_control_css() -> str {
+    r#"
+#main:focus{outline:0}
 @font-face{font-family:'Inter Variable';font-display:swap;font-weight:100 900;src:url(/inter.woff2) format("woff2")}
 .fi-main-ctn{min-height:calc(100dvh - 4rem)}
 @media(max-width:63.99rem){
@@ -135,10 +142,29 @@ dialog.fi-modal-slide-over .fi-modal-window{animation:fi-slide .3s}@keyframes fi
 .fw-track,.fw-track>span{position:absolute;inset:0;border-radius:2px}.fw-track{top:auto;height:.5rem;background:light-dark(var(--gray-100),#ffffff0d)}.fw-track>span{background:currentColor;min-width:2px}
 .fi-wi-stats-overview-stat-chart>svg{display:block;width:100%;height:1.5rem;overflow:visible}
 @container(width<32rem){.fw-wide{display:none}.fw-many span{writing-mode:vertical-rl;max-height:7.5rem;margin:auto;margin-top:0;flex:none}.fw-many{justify-content:space-around;gap:0}}
+"#
+}
 
-#main:focus,.ft-table:focus{outline:0}
-@media(max-width:590px){.ui-box,.ui-pop input,.ui-list li{font-size:1rem}.ui-box .ui-trigger,.ui-box .ui-entry{min-height:2.6rem}.ui-sheet{padding:1.1rem 1.1rem 1.2rem}}
-@media(prefers-reduced-motion:reduce){*,::before,::after,::backdrop{animation:none!important;transition:none!important}}
-@media(forced-colors:active){input:is([type=checkbox],[type=radio]){appearance:auto!important}.ui-list .ui-active{outline:2px solid Highlight;outline-offset:-2px}.ui-calendar td[aria-selected=true]{outline:2px solid Highlight}}
+/// Tables: menus without a positioning script, selection and buttons that only
+/// serve pages without a script, and links where Filament has buttons.
+priv fn table_control_css() -> str {
+    r#"
+[data-table]:focus{outline:0}
+.fi-resource-relation-manager{scroll-margin-top:5.5rem}.fi-resource-relation-manager+.fi-resource-relation-manager{margin-top:2rem}
+[data-table]:not(:has([data-row]:checked)) [data-bulk],[data-bulk]:empty{display:none}
+:root:not(.js) .fi-ta-row:has([data-row]:checked){background:var(--gray-50)}
+:root.dark:not(.js) .fi-ta-row:has([data-row]:checked){background:#ffffff0d}
+:root:not(.js) .fi-ta-row:has([data-row]:checked)>.fi-ta-cell:first-child{box-shadow:inset 2px 0 0 var(--primary-600)}
+.fi-ta-header-toolbar .fi-dropdown{position:relative}
+.fi-ta-header-toolbar .fi-dropdown>.fi-dropdown-panel{top:calc(100% + .75rem);inset-inline-end:-.5rem}
+.fi-ta-header-toolbar .fi-dropdown-trigger{list-style:none}
+@media(max-width:39.99rem){.fi-ta-header-toolbar{position:relative}.fi-ta-header-toolbar .fi-dropdown{position:static}.fi-ta-header-toolbar .fi-dropdown>.fi-dropdown-panel{top:calc(100% - .25rem);inset-inline:auto 1rem;max-width:calc(100% - 2rem)}.fi-ta-header-toolbar .fi-ta-grouping-settings .fi-dropdown-panel{inset-inline:1rem auto}
+:root:not(.js) .fi-ta-header-toolbar .fi-ta-grouping-settings>.fi-ta-grouping-settings-fields{display:flex}}
+.fi-pagination .fi-pagination-records-per-page-select:not(.fi-compact){display:inline}
+@container (max-width:27.99rem){.fi-pagination-records-per-page-select .fi-input-wrp-prefix{display:none}}
+:root:not(.js) [data-size]{display:flex;gap:.5rem}
+a.fi-pagination-item-btn:hover{background:var(--gray-50)}.dark a.fi-pagination-item-btn:hover{background:#ffffff0d}
+a.fi-pagination-item-btn:focus-visible{z-index:1;box-shadow:0 0 0 2px var(--primary-600)}
+@media(pointer:coarse){.fi-ta-cell>.fi-checkbox-input{position:relative}.fi-ta-cell>.fi-checkbox-input::after{content:"";position:absolute;inset:-.8rem}}
 "#
 }

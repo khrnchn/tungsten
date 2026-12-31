@@ -182,10 +182,10 @@ priv fn bulk_buttons(r: Resource, s: Session) -> str {
     let out = ""
     for a in r.actions {
         if !a.for_selection || !permitted(a, s) { continue }
-        let tone = if a.danger { " class=\"red\"" } else { "" }
-        out.push("<button$tone formaction=\"${r.base()}/bulk/ask/${a.name}\" data-modal>${esc(a.label)}</button>")
+        let tone = if a.danger { "danger" } else { "gray" }
+        out.push("<button class=\"${btn(tone)}\" formaction=\"${r.base()}/bulk/ask/${a.name}\" data-modal>${esc(a.label)}</button>")
     }
-    if out.is_empty() { "" } else { "<div class=\"ft-acts\">$out</div>" }
+    out
 }
 
 priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, selection: Vec<marrow.Record>, bulk: bool,
@@ -407,7 +407,6 @@ priv fn replica(app: Application, r: Resource, s: Session, row: marrow.Record) -
 
 priv fn action_css() -> str {
     r#"
-.ft-acts{display:flex;flex-wrap:wrap;gap:.6rem}.ft-table .ft-acts button{color:var(--ink);border-color:var(--line)}.ft-table .ft-acts button.red{color:var(--danger)}
 .ask{margin-top:20px}.relation{margin-bottom:28px;scroll-margin-top:85px}.relation>.head{margin-bottom:12px}
 #fi-csv{min-height:15rem;font-family:ui-monospace,Menlo,monospace;font-size:.85rem;white-space:pre;overflow:auto}
 .import{margin-bottom:20px}.ft-table .ft-line{color:var(--muted)}.card p+.item{margin-top:16px}

@@ -2,24 +2,24 @@ namespace filament
 
 test "Table icons, tones and boolean icons follow the stored value" {
     let c = column("state", "State").badge().tone("draft", "danger").tone("live", "primary")
-    assert table_cell(c, "Work in progress", "draft") == "<span class=\"ft-pill ft-bad\">Work in progress</span>"
-    assert table_cell(c, "live").contains("ft-accent")
-    assert table_cell(c, "approved").contains("ft-good")
+    assert table_cell(c, "Work in progress", "draft").contains("<span class=\"fi-color fi-color-danger fi-text-color-700 dark:fi-text-color-200 fi-badge fi-size-sm\">Work in progress</span>")
+    assert table_cell(c, "live").contains("fi-color-primary fi-text-color-700 dark:fi-text-color-400 fi-badge")
+    assert table_cell(c, "approved").contains("fi-color-success fi-text-color-700 dark:fi-text-color-300 fi-badge")
     let hostile = column("state", "State").badge().tone("x", "\"><script>")
-    assert table_cell(hostile, "x") == "<span class=\"ft-pill ft-neutral\">x</span>"
+    assert table_cell(hostile, "x").contains("<span class=\"fi-badge fi-size-sm\">x</span>") && !table_cell(hostile, "x").contains("script")
     let icons = column("state", "State").icon("draft", "clock", "warning")
     let cell = table_cell(icons, "<Draft>", "draft")
-    assert cell.contains("ft-icon ft-wait") && cell.contains(table_icon("clock"))
-    assert cell.contains("title=\"&lt;Draft&gt;\"") && cell.contains("<span class=\"ft-sr\">&lt;Draft&gt;</span>")
-    assert table_cell(icons, "Other", "other") == "Other"
+    assert cell.contains(table_icon("clock", "fi-color fi-color-warning fi-text-color-600 dark:fi-text-color-600"))
+    assert cell.contains("title=\"&lt;Draft&gt;\"") && cell.contains("<span class=\"fi-sr-only\">&lt;Draft&gt;</span>")
+    assert table_cell(icons, "Other", "other").contains(">Other<")
     let flag = column("on", "On").boolean().icon("1", "check", "success").icon("0", "x", "gray")
     assert table_cell(flag, "1").contains("title=\"Yes\"")
-    assert table_cell(flag, "0").contains("ft-icon ft-neutral")
+    assert table_cell(flag, "0").contains("title=\"No\"") && !table_cell(flag, "0").contains("fi-color")
 }
 
 test "Table swatches accept only hexadecimal colors" {
     let c = column("color", "Color").swatch()
-    assert table_cell(c, "#a1B2c3").contains("style=\"background:#a1B2c3\"")
+    assert table_cell(c, "#a1B2c3").contains("style=\"background-color:#a1B2c3\"")
     for value in ["red", "#12345", "#12345g", "#fff;color:red", "url(x)"] {
         assert !table_cell(c, value).contains("style=")
     }
@@ -31,8 +31,8 @@ test "Table tags split a JSON array and leave other text alone" {
         let html = table_cell(c, "[\"<b>\",\"two\"]")
         assert html.contains("&lt;b&gt;</span>") && html.contains(">two</span>")
         assert table_cell(c, "[]").contains("None")
-        assert table_cell(c, "plain") == "plain"
-        assert table_cell(c, "[1,2]") == "[1,2]"
+        assert table_cell(c, "plain").contains(">plain<") && !table_cell(c, "plain").contains("fi-badge")
+        assert table_cell(c, "[1,2]").contains(">[1,2]<") && !table_cell(c, "[1,2]").contains("fi-badge")
         let row = marrow.Record { id: 1, revision: 1, values: panel_values("tags=%5B%22one%22%2C%22two%22%5D") }
         assert table_csv(items([field("tags", "Tags", "tags")], [row])?, [c.clone()], [], [])? == "Tags\r\n\"one, two\"\r\n"
     }
@@ -40,13 +40,13 @@ test "Table tags split a JSON array and leave other text alone" {
 
 test "Table prefixes, suffixes and dates format the value but not an empty cell" {
     let c = column("size", "Size").prefix("<~").suffix(" kg")
-    assert table_cell(c, "4") == "&lt;~4 kg"
+    assert table_cell(c, "4").contains(">&lt;~4 kg<")
     assert !table_cell(c, "").contains("kg")
-    assert table_cell(column("size", "Size").limit(2).suffix("!"), "abcd").ends_with("ab…</span>!")
+    assert table_cell(column("size", "Size").limit(2).suffix("!"), "abcd").contains(">ab...!<")
     let day = column("due", "Due").date("%d %b %Y")
-    assert table_cell(day, "2027-02-03") == "03 Feb 2027"
-    assert table_cell(day, "2027-02-30") == "2027-02-30"
-    assert table_cell(column("due", "Due").date("%d/%m %H:%M"), "2027-02-03T09:05") == "03/02 09:05"
+    assert table_cell(day, "2027-02-03").contains(">03 Feb 2027<")
+    assert table_cell(day, "2027-02-30").contains(">2027-02-30<")
+    assert table_cell(column("due", "Due").date("%d/%m %H:%M"), "2027-02-03T09:05").contains(">03/02 09:05<")
 }
 
 test "Table headings span neighbors and descriptions show another field" {
@@ -59,8 +59,8 @@ test "Table headings span neighbors and descriptions show another field" {
         let row = marrow.Record { id: 1, revision: 1, values: panel_values("name=Ana&note=%3Ci%3E&mail=m&phone=p") }
         let fields: Vec<Field> = [field("name", "Name", "text"), field("note", "Note", "text"), field("mail", "Mail", "text"), field("phone", "Phone", "text")]
         let html = render_table(items(fields, [row])?, cols, [], "/x", "", TableAccess {})?
-        assert html.contains("<tr class=\"ft-headings\"><td colspan=\"1\"></td><th scope=\"colgroup\" colspan=\"2\">Contact</th><td></td></tr>")
-        assert html.contains("Ana<small class=\"ft-detail\">&lt;i&gt;</small>")
-        assert !render_table(items(fields, [])?, [column("name", "Name")], [], "/x", "", TableAccess {})?.contains("ft-headings")
+        assert html.contains("<tr class=\"fi-ta-table-head-groups-row\"><th colspan=\"1\"></th><th colspan=\"2\" scope=\"colgroup\" class=\"fi-ta-header-group-cell\">Contact</th><th></th></tr>")
+        assert html.contains(">Ana<") && html.contains("<p class=\"fi-ta-text-description\">&lt;i&gt;</p>")
+        assert !render_table(items(fields, [])?, [column("name", "Name")], [], "/x", "", TableAccess {})?.contains("fi-ta-table-head-groups-row")
     }
 }

@@ -61,6 +61,7 @@ priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let access = TableAccess {
         writable: r.writable(s), deletable: r.deletable(s), exportable: true, bulk: bulk_buttons(r, s),
+        singular: r.singular.clone(), plural: r.plural.clone(),
     }
     let content = render_table(visible(app, r, s), r.columns, params, r.base(), s.csrf, access, schema(app, r, s)?)?
     let tools = trash_link(app, r, s)?

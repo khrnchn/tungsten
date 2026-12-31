@@ -115,11 +115,17 @@ document.addEventListener('keydown', event => {
 
 document.addEventListener('toggle', event => {
   const menu = event.target;
-  if (!(menu instanceof HTMLDetailsElement) || !menu.matches('[data-menu], .ft-menu')) return;
+  if (!(menu instanceof HTMLDetailsElement) || !menu.matches('[data-menu]')) return;
   const at = layers.findIndex(layer => layer.anchor === menu);
   if (!menu.open && at >= 0) closeTo(at);
   if (!menu.open || at >= 0) return;
   closeTo(around(menu));
+  const panel = menu.matches('[data-menu]') && menu.querySelector('.fi-dropdown-panel');
+  if (panel) {
+    // A long panel scrolls inside instead of running off the screen.
+    panel.classList.add('fi-scrollable');
+    panel.style.maxHeight = `${Math.max(240, innerHeight - panel.getBoundingClientRect().top - 16)}px`;
+  }
   layers.push({
     anchor: menu,
     owns: node => menu.contains(node),
@@ -311,7 +317,7 @@ function upgradeChoices(native) {
   const draw = () => {
     const on = boxes.map((_, index) => index).filter(index => boxes[index].checked);
     chips.replaceChildren(...on.map(index => chip(labels[index], boxes[index].disabled, () => { set(index, false); trigger.focus(); })));
-    const count = make('span', { class: 'fn-sr' }, `${on.length} selected`);
+    const count = make('span', { class: 'fi-sr-only' }, `${on.length} selected`);
     text.replaceChildren(on.length ? count : native.querySelector('.fi-none')?.textContent || 'All');
     box.classList.toggle('ui-blank', !on.length);
   };
@@ -706,13 +712,13 @@ function setAddress(url, replace) {
 // Remember the focus and the caret, so the same control can have them again in new markup.
 function rememberFocus(el) {
   const native = !el?.getAttribute('name') && el?.closest('.ui-box')?.previousElementSibling || el;
-  const table = el?.closest('.ft-table');
+  const table = el?.closest('[data-table]');
   if (!native || native === document.body) return () => {};
-  const index = all(document, '.ft-table').indexOf(table);
+  const index = all(document, '[data-table]').indexOf(table);
   const key = node => [node.tagName, node.getAttribute('name'), node.getAttribute('form'), node.getAttribute('name') ? '' : node.textContent].join('|');
   const wanted = key(native), { selectionStart, selectionEnd } = native;
   return () => {
-    const scope = all(document, '.ft-table')[index] || document.getElementById('main');
+    const scope = all(document, '[data-table]')[index] || document.getElementById('main');
     const found = all(scope, native.tagName).find(node => key(node) === wanted);
     const target = found?.classList.contains('ui-native') ? found.nextElementSibling.querySelector('button, input') : found || scope;
     if (target === scope) scope.tabIndex = -1;
@@ -765,7 +771,7 @@ async function newest(url) {
 }
 
 async function load(url, keep, replace) {
-  const region = keep?.parentElement;
+  const region = keep?.closest('[data-table]') || keep?.parentElement;
   region?.setAttribute('aria-busy', 'true');
   const fresh = await newest(url);
   if (!fresh) return;
@@ -775,51 +781,62 @@ async function load(url, keep, replace) {
   swap(fresh.doc, keep);
 }
 
-// Put new tables in place of the old ones. `keep` is a form that someone may still
-// be using, so only its marked parts change.
+// Put new tables in place of the old ones. `keep` is a toolbar or form that someone may
+// still be using, so it stays where it is and only its marked parts change.
 function swap(doc, keep) {
-  const selector = keep?.matches('[data-filter]') ? '.fi-page-content' : '#main .ft-table';
+  const selector = keep?.matches('[data-filter]') ? '.fi-page-content' : '#main [data-table]';
   const olds = all(document, selector), news = all(doc, selector);
   if (!olds.length || olds.length !== news.length) return location.reload();
-  const refocus = keep?.contains(document.activeElement) || !document.activeElement?.closest('#main') ? () => {} : rememberFocus(document.activeElement);
+  const active = document.activeElement;
+  const typed = active?.matches('[data-table] input[type=search]') && active.value;
+  const refocus = keep?.contains(active) || !active?.closest('#main') ? () => {} : rememberFocus(active);
   const kept = olds.map(old => ({
-    left: old.querySelector('.ft-scroll')?.scrollLeft || 0,
-    rows: all(old, 'tbody .ft-select input:checked').map(box => box.name),
-    drafts: all(old, '.ft-inline input:not(.ui-native)').filter(input => input.name && input.value !== input.defaultValue)
+    left: old.querySelector('.fi-ta-content-ctn')?.scrollLeft || 0,
+    rows: all(old, '[data-row]:checked').map(box => box.name),
+    drafts: all(old, 'input[data-inline]:not(.ui-native)').filter(input => input.value !== input.defaultValue)
       .map(input => [input.getAttribute('form'), input.value, input.sent]),
   }));
   olds.forEach((old, i) => {
     const fresh = document.adoptNode(news[i]);
-    const twin = keep && old.contains(keep) && [...fresh.children].find(child => child.className === keep.className);
+    const twin = keep && old.contains(keep) && fresh.querySelector(keep.matches('[data-filter]') ? '[data-filter]' : '[data-toolbar]');
     if (!twin) return old.replaceWith(fresh);
     all(keep, '[data-sync]').forEach(part => {
       if (!part.contains(document.activeElement)) part.replaceWith(twin.querySelector(`[data-sync="${part.dataset.sync}"]`));
     });
-    const at = [...fresh.children].indexOf(twin);
-    const before = [...fresh.children].slice(0, at), after = [...fresh.children].slice(at + 1);
-    [...old.children].forEach(child => { if (child !== keep) child.remove(); });
-    keep.before(...before);
-    keep.after(...after);
+    // Replace everything around the kept part, level by level up to the table itself.
+    for (let mine = keep, other = twin; mine !== old; mine = mine.parentElement, other = other.parentElement) {
+      const siblings = [...other.parentElement.children], at = siblings.indexOf(other);
+      [...mine.parentElement.children].forEach(child => { if (child !== mine) child.remove(); });
+      mine.before(...siblings.slice(0, at));
+      mine.after(...siblings.slice(at + 1));
+      mine.parentElement.className = other.parentElement.className;
+    }
   });
   // Close popovers whose control is gone.
   const gone = layers.findIndex(layer => !layer.anchor.isConnected);
   if (gone >= 0) closeTo(gone);
   upgrade(document.getElementById('main'));
   all(document, selector).forEach((table, i) => {
-    for (const box of all(table, 'tbody .ft-select input')) box.checked = kept[i].rows.includes(box.name);
+    for (const box of all(table, '[data-row]')) box.checked = kept[i].rows.includes(box.name);
     for (const [form, value, sent] of kept[i].drafts) {
-      const input = table.querySelector(`.ft-inline input[form="${form}"]`);
+      const input = table.querySelector(`input[data-inline][form="${form}"]`);
       if (input) Object.assign(input, { value, sent });
     }
-    const scroll = table.querySelector('.ft-scroll');
+    const scroll = table.querySelector('.fi-ta-content-ctn');
     if (scroll) scroll.scrollLeft = kept[i].left;
     countRows(table);
   });
   const links = all(doc, '[data-inbox], .fi-sidebar-item-btn');
   all(document, '[data-inbox], .fi-sidebar-item-btn').forEach((link, i, list) => { if (list.length === links.length) link.replaceChildren(...links[i].childNodes); });
   refocus();
-  const table = keep?.matches('.ft-tools') && keep.parentElement;
-  if (table) say(table.querySelector('.ft-page > span, .ft-empty')?.textContent || '');
+  // A column search was replaced with its table, so give back what was typed meanwhile.
+  const field = document.activeElement;
+  if (typeof typed === 'string' && field !== active && field?.type === 'search' && field.value !== typed) {
+    field.value = typed;
+    fire(field, 'input');
+  }
+  const table = keep?.closest('[data-table]');
+  if (table) say(table.querySelector('.fi-pagination-overview, .fi-ta-empty-state-heading')?.textContent || '');
 }
 
 // Apply the search, filters, grouping or page size of a table, or a dashboard filter.
@@ -832,19 +849,40 @@ function applyForm(form, typed) {
   const url = new URL(`${path}${query.size ? `?${query}` : ''}${hash ? `#${hash}` : ''}`, location.href).href;
   if (!loading && addressOf(url) === addressOf(location.href)) return;
   // One search is one step back, however many pauses it was typed with.
-  load(url, form, typed && lastTyped === typed);
+  load(url, form.closest('[data-table]')?.querySelector('[data-toolbar]') || form, typed && lastTyped === typed);
   lastTyped = typed;
 }
 
 function countRows(table) {
-  const boxes = all(table, 'tbody .ft-select input'), master = table.querySelector('thead .ft-select input');
-  const count = boxes.filter(box => box.checked).length;
-  if (!master) return;
-  master.checked = count > 0 && count === boxes.length;
-  master.indeterminate = count > 0 && count < boxes.length;
-  const text = `${count} selected`;
-  const shown = table.querySelector('.ui-count');
-  if (shown && shown.textContent !== text) shown.textContent = text;
+  const boxes = all(table, '[data-row]'), count = boxes.filter(box => box.checked).length;
+  boxes.forEach(box => box.closest('tr').classList.toggle('fi-selected', box.checked));
+  all(table, '.fi-ta-page-checkbox, .fi-ta-group-checkbox').forEach(master => {
+    const mine = rowsOf(master), on = mine.filter(box => box.checked).length;
+    master.checked = on > 0 && on === mine.length;
+    master.indeterminate = on > 0 && on < mine.length;
+  });
+  let bar = table.querySelector('.fi-ta-selection-indicator');
+  if (!count) return bar?.remove();
+  if (!bar) {
+    const clear = button({ class: 'fi-color fi-color-danger fi-text-color-600 dark:fi-text-color-300 fi-link fi-size-md', click: () => {
+      all(table, '[data-row]').forEach(box => { box.checked = false; });
+      (table.querySelector('.fi-ta-page-checkbox') || table).focus();
+      countRows(table);
+    } }, 'Deselect all');
+    bar = make('div', { role: 'status', class: 'fi-ta-selection-indicator' }, make('div', null, make('span')),
+      make('div', null, make('div', { class: 'fi-ta-selection-indicator-actions-ctn' }, clear)));
+    table.querySelector('.fi-ta-header-ctn').after(bar);
+  }
+  const text = `${count} ${count === 1 ? 'record' : 'records'} selected`, shown = bar.querySelector('span');
+  if (shown.textContent !== text) shown.textContent = text;
+}
+
+// The rows a header checkbox stands for: the whole page, or the group below it.
+function rowsOf(master) {
+  if (master.matches('.fi-ta-page-checkbox')) return all(master.closest('table'), '[data-row]');
+  const rows = [];
+  for (let row = master.closest('tr').nextElementSibling; row && !row.matches('.fi-ta-group-header-row'); row = row.nextElementSibling) rows.push(...all(row, '[data-row]'));
+  return rows;
 }
 
 // Cells save one after another, because each save changes the revision the next one needs.
@@ -1121,7 +1159,7 @@ document.addEventListener('click', event => {
   } else if (link.dataset.sidebar === 'close') closeTo(0);
   else if (link.hasAttribute('data-inbox')) fetchPage(link.href).then(fresh => openInbox(link, fresh), () => location.assign(link.href));
   else if (link.hasAttribute('data-modal')) openDialog(link, link.href, {}, () => location.assign(link.href));
-  else if (link.closest('.ft-table') && link.pathname === location.pathname) load(link.href);
+  else if (link.closest('[data-table]') && link.pathname === location.pathname) load(link.href);
   else return;
   event.preventDefault();
 });
@@ -1133,9 +1171,9 @@ document.addEventListener('submit', event => {
   else if (dialog?.matches('.fi-no-database')) changeInbox(dialog, form, submitter);
   else if (dialog) submitDialog(dialog, form, submitter);
   else if (submitter?.hasAttribute('data-modal')) openDialog(submitter, targetOf(form, submitter), post(form, submitter), () => submitNatively(form, submitter));
-  else if (form.matches('.ft-tools, [data-filter]')) applyForm(form);
-  else if (form.matches('.ft-table > [id^="cell-"]')) {
-    const control = submitter?.matches('.ft-toggle') ? submitter : document.querySelector(`.ft-inline [name=value][form="${form.getAttribute('id')}"]`);
+  else if (form.matches('[data-tools], [data-filter]')) applyForm(form);
+  else if (form.matches('[data-table] > [id^="cell-"]')) {
+    const control = submitter?.matches('[data-inline]') ? submitter : document.querySelector(`[data-inline][form="${form.getAttribute('id')}"]`);
     saveCell(control, control.value);
   } else {
     // Export answers with a file and leaves the page as it is, so it may run again.
@@ -1150,53 +1188,66 @@ addEventListener('pageshow', () => all(document, 'form').forEach(form => { form.
 
 document.addEventListener('input', ({ target }) => {
   if (target.closest('.fi-global-search')) searchAll(target);
-  if (target.type !== 'search' || !target.form?.matches('.ft-tools')) return;
+  if (target.type !== 'search' || !target.form?.matches('[data-tools]')) return;
   clearTimeout(pause);
   pause = setTimeout(() => { if (target.isConnected) applyForm(target.form, target.name); }, 300);
 });
 
 document.addEventListener('change', ({ target }) => {
-  const table = target.closest('.ft-table');
-  if (table && target.matches('thead .ft-select input')) all(table, 'tbody .ft-select input').forEach(box => { box.checked = target.checked; });
-  if (table && target.matches('.ft-select input')) return countRows(table);
-  if (target.name === 'value' && target.closest('.ft-inline')) return saveCell(target, target.value);
-  if (target.name && target.type !== 'search' && target.form?.matches('.ft-tools, [data-filter]')) applyForm(target.form);
+  const table = target.closest('[data-table]');
+  if (table && target.matches('.fi-ta-page-checkbox, .fi-ta-group-checkbox')) rowsOf(target).forEach(box => { box.checked = target.checked; });
+  if (table && target.matches('[data-row], .fi-ta-page-checkbox, .fi-ta-group-checkbox')) return countRows(table);
+  if (target.matches('[data-inline]')) return saveCell(target, target.value);
+  if (target.name && target.type !== 'search' && target.form?.matches('[data-tools], [data-filter]')) applyForm(target.form);
 });
 
 // Text restored after a table update fires no change event of its own.
 document.addEventListener('focusout', ({ target }) => {
-  if (target.matches?.('.ft-inline input[name=value]:not(.ui-native, .ui-color *)')) saveCell(target, target.value);
+  if (target.matches?.('input[data-inline]:not(.ui-native, .ui-color *)')) saveCell(target, target.value);
 });
 
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !event.target.matches?.('.ft-inline input[name=value]')) return;
+  if (event.key !== 'Escape' || !event.target.matches?.('input[data-inline]')) return;
   event.target.value = event.target.defaultValue;
   fire(event.target, 'input');
 });
 
 // ---------------------------------------------------------------- Start
 
+// Phones get the grouping controls in a menu, wider screens in a row.
+const narrow = matchMedia('(max-width: 39.99rem)');
+
+function menuOfGroups(box) {
+  const menu = box.firstElementChild, fields = box.lastElementChild;
+  const place = () => (narrow.matches ? menu.lastElementChild : box).append(fields);
+  menu.hidden = false;
+  place();
+  narrow.addEventListener('change', place);
+}
+
 function upgrade(scope) {
   const fresh = selector => all(scope, selector).filter(el => !el.matches('.ui-native, .ui-pop *, .ui-box *'));
-  fresh('select').forEach(upgradeSelect);
-  fresh('.fi-multi:not([hidden]), .ft-multi:not([hidden])').forEach(upgradeChoices);
+  // Filament keeps the browser's own select in and around tables.
+  fresh('select:not([data-table] *)').forEach(upgradeSelect);
+  fresh('.fi-multi:not([hidden]), [data-multi]:not([hidden])').forEach(upgradeChoices);
   fresh('input[data-tags]').forEach(upgradeTags);
   fresh('input[type=date], input[type=time], input[type=datetime-local]').forEach(upgradeDate);
   fresh('input[type=color]').forEach(upgradeColor);
   // The server stores which columns to hide. People expect to pick the ones to show.
-  fresh('.ft-hide > input[name]').forEach(input => {
+  fresh('[data-column] > input[name]').forEach(input => {
     const label = input.parentElement;
-    const shown = make('input', { type: 'checkbox', change: () => { input.checked = !shown.checked; fire(input, 'change'); } });
+    const shown = make('input', { type: 'checkbox', class: 'fi-checkbox-input fi-valid', change: () => { input.checked = !shown.checked; fire(input, 'change'); } });
     shown.checked = !input.checked;
-    label.replaceChildren(shown, label.dataset.column, input);
+    label.replaceChildren(shown, make('span', null, label.dataset.column), input);
     input.classList.add('ui-native');
     input.tabIndex = -1;
     input.hidden = true;
   });
-  all(scope, '.ft-table > form[id^="cell-"]').forEach(form => { form.noValidate = true; });
-  all(scope, 'thead .ft-select:not(:has(input))').forEach(cell => cell.replaceChildren(make('input', { type: 'checkbox', 'aria-label': 'Select all rows on this page' })));
-  all(scope, '.ft-selected:not(:has(.ui-count))').forEach(bar => bar.prepend(make('span', { class: 'ui-count', role: 'status' })));
-  all(scope, '.ft-table').forEach(countRows);
+  all(scope, '[data-table] > form[id^="cell-"]').forEach(form => { form.noValidate = true; });
+  all(scope, '[data-master]').forEach(cell => cell.replaceChildren(make('input', { type: 'checkbox', class: 'fi-ta-page-checkbox fi-checkbox-input', 'aria-label': 'Select/deselect all items for bulk actions.' })));
+  all(scope, '[data-group]').forEach(cell => cell.replaceChildren(make('input', { type: 'checkbox', class: 'fi-ta-group-checkbox fi-checkbox-input', 'aria-label': `Select/deselect group ${cell.nextElementSibling.textContent} for bulk actions.` })));
+  all(scope, '[data-grouping]:has(> details[hidden])').forEach(menuOfGroups);
+  all(scope, '[data-table]').forEach(countRows);
   if (scope.querySelector('[data-toasts]')) toasts([]);
 }
 

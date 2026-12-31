@@ -1,0 +1,90 @@
+namespace filament
+
+priv fn shop_panel() -> Panel {
+    let owned: Map<str,str> = []
+    owned.insert("owner", "owners")
+    let linked: Map<str,str> = []
+    linked.insert("owner", "owners")
+    linked.insert("shop", "shops")
+    Panel { brand: "Shops", resources: [
+        Resource { slug: "owners", singular: "owner", plural: "Owners", title: "name", scope_key: "team", scope_value: "north",
+            fields: [field("name", "Name", "text").required(), field("team", "Team", "text")], columns: [column("name", "Name")] },
+        Resource { slug: "shops", singular: "shop", plural: "Shops", title: "name", parents: owned,
+            fields: [field("name", "Name", "text").required(), field("owner", "Owner", "select")], columns: [column("name", "Name")] },
+        Resource { slug: "orders", singular: "order", plural: "Orders", title: "code", parents: linked,
+            fields: [
+                field("code", "Code", "text").required(),
+                field("owner", "Owner", "select").required().create_option(),
+                field("shop", "Shop", "select").options_by("owner", []).create_option(),
+                field("country", "Country", "select").options(["MY", "SG"]),
+                field("city", "City", "select").options(["Ipoh", "Johor", "Jurong"]).option_labels(["Ipoh", "Johor Bahru", "Jurong"]).options_by("country", ["MY", "MY", "SG"]),
+            ], columns: [column("code", "Code")] },
+    ] }
+}
+
+test "options follow another field and are checked again on the server" {
+    let fields = shop_panel().resources[2].fields
+    let cities: Vec<Field> = [fields[3].clone(), fields[4].clone()]
+    assert fields_valid(cities)
+    let html = render_fields(cities, panel_values("country=MY&city=Johor"), [])
+    assert html.contains("data-depends=\"country\"") && html.contains("selected>Johor Bahru</option>") && !html.contains("Jurong")
+    assert html.contains("name=\"@rows\" value=\"show city 0\"")
+    assert validate(cities, panel_values("country=MY&city=Johor")).is_empty()
+    assert validate(cities, panel_values("country=SG&city=Johor")).keys_view().to_vec() == ["city"]
+    assert !render_fields(cities, panel_values("country=SG&city=Johor"), []).contains("Johor")
+    assert infolist(cities, panel_values("country=MY&city=Johor")).contains("Johor Bahru")
+    // The groups must match the options, and the other field must come first.
+    assert !fields_valid([fields[3].clone(), fields[4].clone().options_by("country", ["MY"])])
+    assert !fields_valid([fields[4].clone(), fields[3].clone()])
+    let panel = shop_panel()
+    assert panel.valid()
+    panel.resources[2].fields[2].depends = "code"
+    assert !panel.valid()
+}
+
+test "long lists of linked records are searched and never leave the user's scope" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let seeds: Vec<marrow.Write> = []
+        for i in 1..=60 {
+            seeds.push(marrow.Write { table: "owners", values: panel_values("name=Owner+${100 + i}&team=${if i == 60 { "south" } else { "north" }}") })
+        }
+        seeds.push(marrow.Write { table: "shops", values: panel_values("name=Corner&owner=59") })
+        seeds.push(marrow.Write { table: "shops", values: panel_values("name=Harbour&owner=1") })
+        let app = seeded_app(shop_panel(), seeds)?
+        let editor = panel_actor("Editor")
+        let create = "/admin/orders/create"
+        let first = panel_body(served(mut app, editor, create, false, []))
+        assert first.contains(">Owner 101</option>") && first.contains(">Owner 150</option>") && !first.contains("Owner 151")
+        assert first.contains("name=\"@find.owner\"") && first.contains("<div data-search data-field-wrapper")
+        // What was chosen stays an option, also when the search does not match it.
+        let typed = panel_values("code=A&owner=59&@find.owner=owner+15&@rows=show+owner+0")
+        let found = panel_body(served(mut app, editor, create, true, typed))
+        assert found.contains("value=\"59\" selected>Owner 159</option>") && found.contains(">Owner 151</option>") && !found.contains("Owner 101")
+        assert found.contains("name=\"code\"") && found.contains(" required value=\"A\">") && found.contains(" value=\"owner 15\">")
+        assert found.contains(">Corner</option>") && !found.contains(">Harbour</option>")
+        assert rows(app, "orders")?.is_empty()
+        let secret = panel_body(served(mut app, editor, create, true, panel_values("code=A&owner=60&@find.owner=160&@rows=show+owner+0")))
+        assert !secret.contains("Owner 160") && !secret.contains("value=\"60\"")
+        assert served(mut app, editor, create, true, panel_values("code=A&owner=60")).status == 422
+        assert served(mut app, editor, create, true, panel_values("code=A&owner=59&shop=2")).status == 422
+        // An option outside the first ones is still accepted.
+        assert served(mut app, editor, create, true, panel_values("code=A&owner=59&shop=1")).status == 303
+        let edit = panel_body(served(mut app, editor, "/admin/orders/1/edit", false, []))
+        assert edit.contains("value=\"59\" selected>Owner 159</option>") && edit.contains("value=\"1\" selected>Corner</option>")
+        assert panel_body(served(mut app, editor, "/admin/orders/1", false, [])).contains("<a href=\"/admin/owners/59\">")
+    }
+}
+
+test "a linked record can only be created by people who may" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let panel = shop_panel()
+        panel.resources[0].read_only = true
+        assert panel.valid()
+        let app = seeded_app(panel, [marrow.Write { table: "owners", values: panel_values("name=Ana&team=north") }])?
+        let html = panel_body(served(mut app, panel_actor("Editor"), "/admin/orders/create", true, panel_values("owner=1&@rows=show+shop+0")))
+        assert !html.contains("data-create=\"owner\"")
+        assert html.contains("href=\"/admin/shops/create?owner=1\" target=\"_blank\" data-create=\"shop\"")
+        panel.resources[2].fields[0].creatable = true
+        assert !panel.valid()
+    }
+}

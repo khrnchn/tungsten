@@ -83,7 +83,7 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
     if r.replicable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"$path/replicate\">Replicate</a>") }
     if r.can(s, .Delete, row) { tools.push("<a class=\"${btn("danger")}\" href=\"$path/delete\" data-modal>Delete</a>") }
     if r.can(s, .Edit, row) { tools.push("<a class=\"${btn("primary")}\" href=\"$path/edit\">Edit</a>") }
-    let fields = schema(app,r,s)?
+    let fields = schema(app,r,s,.Some(row.values.clone()))?
     for f in mut fields {
         if f.upload() { f.file_path = path.clone() }
         let .Some(slug) = r.parents.lookup(f.name) else { continue }
@@ -103,7 +103,7 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record,
     let target = if creating { "$base/create" } else { "$cancel/edit" }
     let heading = if creating { "Create ${r.singular}" } else { "Edit ${record_title(r,row)}" }
     let submit = if creating { "Create" } else { "Save changes" }
-    let fields = schema(app,r,s)?
+    let fields = schema(app,r,s,.Some(input.clone()))?
     let shown = input.clone()
     let encoding = ""
     for f in mut fields {

@@ -182,12 +182,13 @@ function popover(anchor, trigger, panel, closed) {
 // ---------------------------------------------------------------- Lists of options
 
 // Make `trigger` a combobox. `read` returns the options as { label, on } and
-// `pick` toggles or selects one of them.
-function combobox(trigger, anchor, multiple, read, pick) {
+// `pick` toggles or selects one of them. `ask` gets the options for a search
+// from the server, for a list that is too long to be here.
+function combobox(trigger, anchor, multiple, read, pick, ask) {
   const name = trigger.getAttribute('aria-label');
   const list = make('ul', { role: 'listbox', id: `ui-${++ids}`, class: 'fi-dropdown-list', 'aria-label': name, 'aria-multiselectable': multiple && 'true' });
   const none = make('div', { class: 'fi-select-input-message', role: 'status' }, 'No options match your search.');
-  let shown = [], active = -1, owner = trigger, place = null, typed = '', typing = 0;
+  let shown = [], active = -1, owner = trigger, place = null, typed = '', typing = 0, asking = 0;
 
   trigger.setAttribute('role', 'combobox');
   trigger.setAttribute('aria-haspopup', 'listbox');
@@ -218,11 +219,22 @@ function combobox(trigger, anchor, multiple, read, pick) {
 
   const open = last => {
     render('');
-    const search = read().length > 7 ? make('input', {
+    const search = ask || read().length > 7 ? make('input', {
       type: 'text', role: 'combobox', class: 'fi-input', placeholder: 'Start typing to search...', autocomplete: 'off',
       'aria-label': `Search ${name}`, 'aria-autocomplete': 'list', 'aria-expanded': 'true', 'aria-controls': list.id,
       keydown: onkey,
-      input: () => { render(search.value.trim().toLowerCase()); activate(0); },
+      input: () => {
+        const query = search.value.trim().toLowerCase();
+        const draw = () => { render(query); activate(0); if (place) place(); };
+        clearTimeout(asking);
+        if (!ask) return draw();
+        const mine = asking = setTimeout(async () => {
+          none.textContent = 'Searching...';
+          await ask(query).catch(() => {});
+          none.textContent = 'No options match your search.';
+          if (mine === asking) draw();
+        }, 300);
+      },
     }) : null;
     // Keep the focus on the trigger while the pointer works in the list.
     const panel = make('div', { class: 'ui-pop fi-dropdown-panel fi-scrollable', mousedown: event => { if (event.target !== search) event.preventDefault(); } },
@@ -286,7 +298,7 @@ function upgradeSelect(native) {
   const name = nameOf(native);
   // In a form the first empty option is a placeholder. Elsewhere it is a choice such as All.
   const blank = native.closest('[data-field-wrapper]') && native.options[0]?.value === '' ? native.options[0] : null;
-  const options = [...native.options].filter(option => option !== blank);
+  const options = () => [...native.options].filter(option => option !== blank);
   const optional = blank && native.getAttribute('aria-required') !== 'true';
   const text = make('span');
   const trigger = button({ class: 'fi-select-input-btn', 'aria-label': name }, make('div', { class: 'fi-select-input-value-ctn' }, text));
@@ -300,8 +312,14 @@ function upgradeSelect(native) {
   const inner = make('div', { class: 'fi-select-input-ctn' }, trigger, clear);
   const box = make('div', { class: 'fi-select-input', 'data-box': true }, inner);
   combobox(trigger, box, false,
-    () => options.map(option => ({ label: option.text, on: option.selected })),
-    index => set(options[index].index));
+    () => options().map(option => ({ label: option.text, on: option.selected })),
+    index => set(options()[index].index),
+    native.closest('[data-search]') && (async query => {
+      const fresh = await askAgain(native.form, native.name, { [`@find.${native.name}`]: query });
+      const found = fresh.doc.querySelector(`[data-fields] select[name="${CSS.escape(native.name)}"]`);
+      options().forEach(option => { if (!option.selected) option.remove(); });
+      native.append(...[...found.options].filter(option => option.value && option.value !== native.value));
+    }));
   standIn(native, box, trigger, () => {
     text.textContent = native.selectedOptions[0]?.text || '';
     const empty = native.selectedOptions[0] === blank;
@@ -1026,6 +1044,18 @@ async function openDialog(trigger, url, options, giveUp) {
 function fillDialog(dialog, fresh) {
   const main = fresh.doc.getElementById('main');
   let modal = main.querySelector('.fi-modal');
+  const page = main.querySelector('form.fi-sc-form');
+  if (!modal && page) {
+    renameIds(page, page.dataset.prefix = `ui-${++ids}-`);
+    const actions = page.querySelector('.fi-sc-actions');
+    actions.querySelector('.fi-ac').className = 'fi-modal-footer-actions';
+    actions.className = 'fi-modal-footer fi-align-start';
+    actions.querySelector('a').dataset.close = '';
+    const content = make('div', { class: 'fi-modal-content' }, ...[...page.children].filter(child => child !== actions && !child.matches('input[type=hidden]')));
+    page.className = 'fi-modal-window fi-modal-window-has-content fi-modal-window-has-footer fi-align-start fi-width-4xl';
+    actions.before(make('div', { class: 'fi-modal-header' }, make('div', null, make('h2', { class: 'fi-modal-heading' }, main.querySelector('h1').textContent))), content);
+    modal = make('div', { class: 'fi-modal fi-modal-open' }, make('div', { class: 'fi-modal-window-ctn' }, page));
+  }
   // An answer that asks nothing, such as a refusal, has no window of its own.
   if (!modal) {
     const parts = [...main.querySelector('.fi-page-content').children].filter(child => !child.matches('.fi-ac'));
@@ -1059,6 +1089,10 @@ async function submitDialog(dialog, form, submitter) {
     const fresh = await fetchPage(targetOf(form, submitter), post(form, submitter));
     dialog.busy = false;
     if (!fresh.redirected) return fillDialog(dialog, fresh);
+    if (dialog.trigger.dataset.create) {
+      dialog.close();
+      return chooseCreated(dialog.trigger, fresh).catch(() => say('The record was created. Search for it to choose it.'));
+    }
     await finish(fresh, dialog.trigger, dialog);
   } catch {
     // The server may have saved this. Sending it again could do it twice, so the dialog stays busy.
@@ -1087,7 +1121,64 @@ async function finish(fresh, trigger, dialog) {
   showPage(fresh, trigger);
 }
 
-// ---------------------------------------------------------------- Rows inside a form
+// ---------------------------------------------------------------- Parts of a form
+
+// Post the form as it is, with some changes, to see what the server would draw. This saves nothing.
+function askAgain(form, name, changes) {
+  const data = new URLSearchParams([...new FormData(form)].filter(([, value]) => typeof value === 'string'));
+  for (const key in changes) data.set(key, changes[key]);
+  data.set('@rows', `show ${name} 0`);
+  return fetchPage(form.getAttribute('action'), { method: 'POST', body: data });
+}
+
+// Two forms on one page may have the same fields, but IDs must stay unique.
+function renameIds(scope, prefix) {
+  for (const name of ['id', 'for', 'aria-describedby', 'aria-labelledby']) {
+    for (const el of [scope, ...all(scope, `[${name}]`)]) {
+      if (el.hasAttribute(name)) el.setAttribute(name, el.getAttribute(name).split(' ').map(id => prefix + id).join(' '));
+    }
+  }
+}
+
+// Replace one field with the same field of a fresh page.
+function swapField(field, fresh) {
+  const next = fresh.doc.querySelector(`[data-fields] [data-cell="${field.closest('[data-cell]').dataset.cell}"] > .fi-sc-component > [data-field-wrapper]`);
+  const style = next.closest('[data-fields]').nextElementSibling, old = field.closest('[data-fields]').nextElementSibling;
+  if (style?.matches('style')) {
+    if (old?.matches('style')) old.remove();
+    field.closest('[data-fields]').after(document.adoptNode(style));
+  }
+  const prefix = field.closest('form').dataset.prefix;
+  document.adoptNode(next);
+  if (prefix) renameIds(next, prefix);
+  field.replaceWith(next);
+  upgrade(next);
+  return next;
+}
+
+// Draw the fields again whose options depend on this one, and those that depend on them.
+async function redrawDependents(form, name) {
+  const next = key => all(form, `[data-depends="${CSS.escape(key)}"]`).flatMap(field => [field, ...next(field.querySelector('[name]').name.split('.')[0])]);
+  const fields = next(name);
+  if (!fields.length) return;
+  const mine = form.asked = (form.asked || 0) + 1;
+  fields.forEach(field => { field.inert = true; });
+  try {
+    const fresh = await askAgain(form, name, {});
+    if (mine === form.asked) fields.forEach(field => swapField(field, fresh));
+  } catch { fields.forEach(field => { field.inert = false; }); }
+}
+
+// A record made in a dialog becomes the choice of the field it was made from.
+async function chooseCreated(link, fresh) {
+  const { form } = link.closest('[data-field-wrapper]').querySelector('[name]'), name = link.dataset.create;
+  const id = new URL(fresh.url).pathname.split('/').pop();
+  toasts(all(fresh.doc, '[data-toast]'));
+  const wrapper = link.closest('[data-field-wrapper]');
+  const next = swapField(wrapper, await askAgain(form, name, { [name]: id }));
+  next.querySelector('button[role=combobox]').focus();
+  redrawDependents(form, name);
+}
 
 // Add, remove and move only redraw one field, so everything else that was typed stays,
 // including passwords the server never sends back.
@@ -1098,14 +1189,8 @@ async function changeRows(form, submitter) {
   field.inert = true;
   try {
     const fresh = await fetchPage(form.getAttribute('action'), post(form, submitter));
-    const next = fresh.doc.getElementById(field.id);
-    const style = next.closest('[data-fields]').nextElementSibling, old = field.closest('[data-fields]').nextElementSibling;
-    if (style?.matches('style')) {
-      if (old?.matches('style')) old.remove();
-      field.closest('[data-fields]').after(document.adoptNode(style));
-    }
-    field.replaceWith(document.adoptNode(next));
-    upgrade(next);
+    const next = swapField(field, fresh);
+    if (command === 'show') return next.querySelector('[data-multi] ~ * button, input, button')?.focus();
     const rows = all(next, '[data-item]').filter(row => /^\d+$/.test(row.id.slice(next.id.length + 1)));
     const row = rows[command === 'add' ? rows.length - 1 : command === 'up' ? at - 1 : Math.min(command === 'remove' ? at : +at + 1, rows.length - 1)];
     const moved = ['up', 'down'].includes(command) && (row.querySelector(`button[value^="${command} "]`) || row.querySelector('button[name="@rows"]'));
@@ -1214,6 +1299,10 @@ document.addEventListener('keydown', event => {
 
 document.addEventListener('click', event => {
   const link = event.target.closest?.('a[href]');
+  if (link?.dataset.create && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    event.preventDefault();
+    return openDialog(link, link.href, {}, () => open(link.href));
+  }
   const sidebar = document.getElementById('fi-main-sidebar');
   if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.target || link.hasAttribute('download')) return;
   if (link.closest('dialog') && link.hasAttribute('data-close')) link.closest('dialog').close();
@@ -1275,6 +1364,7 @@ document.addEventListener('change', ({ target }) => {
   if (table && target.matches('.fi-ta-page-checkbox, .fi-ta-group-checkbox')) rowsOf(target).forEach(box => { box.checked = target.checked; });
   if (table && target.matches('[data-row], .fi-ta-page-checkbox, .fi-ta-group-checkbox')) return countRows(table);
   if (target.matches('[data-inline]')) return saveCell(target, target.value);
+  if (target.name && target.form?.querySelector('[data-depends]')) redrawDependents(target.form, target.name);
   if (target.name && target.type !== 'search' && target.form?.matches('[data-tools], [data-filter]')) applyForm(target.form);
 });
 

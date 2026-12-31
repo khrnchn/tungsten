@@ -96,9 +96,9 @@ priv fn failed_write(panel: Panel, s: Session, error: marrow.Error) -> http.Resp
 priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Record,
     params: Map<str,str>, event: str, ability: Ability, only: str = "") -> http.Response needs { sql.Db } fails { marrow.Error } {
     if !(if row.id == 0 { r.offers(s, ability) } else { r.can(s, ability, row) }) { return denied(app.panel, s) }
-    let fields = schema(app, r, s)?
     let submitted = event == "saved" || event == "created"
-    let input = if submitted { form_input(fields, params, "") } else { params.clone() }
+    let input = if submitted { form_input(r.fields, params, "") } else { params.clone() }
+    let fields = schema(app, r, s, .Some(input.clone()))?
     // Stored values never include unsaved fields, so they cannot be checked here.
     if !submitted { fields.retain { f => f.saved } }
     for f in fields {
@@ -272,7 +272,7 @@ priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, sel
         inputs.push(hidden("revision","${selection[0].revision}"))
     }
     if !a.inputs.is_empty() {
-        content.push(render_fields(action_inputs(app,r,s,a)?,input,errors))
+        content.push(render_fields(action_inputs(app,r,s,a,input)?,input,errors))
     } else {
         for key in errors.keys_view() { content.push(alert(errors.get(key) ?? "")) }
     }
@@ -285,11 +285,11 @@ priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, sel
     page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, a.label, "", form))
 }
 
-priv fn action_inputs(app: Application, r: Resource, s: Session, a: Action) -> Vec<Field>
+priv fn action_inputs(app: Application, r: Resource, s: Session, a: Action, input: Map<str,str>) -> Vec<Field>
     needs { sql.Db } fails { marrow.Error } {
     let asked = r.clone()
     asked.fields = a.inputs.clone()
-    schema(app, asked, s)?
+    schema(app, asked, s, .Some(input.clone()))?
 }
 
 // An action is trusted configuration, so it may set a field that forms lock.
@@ -308,8 +308,8 @@ priv fn run_action(mut app: Application, r: Resource, s: Session, row: marrow.Re
         if !r.can(s, .Run(key.clone()), row) { return denied(app.panel,s) }
         if !applies(a, row) { return problem(app.panel,s,409,"This action does not apply to the record's current state.") }
         if !post { return confirm_action(app,r,s,a,[row.clone()],false,row.values,[])? }
-        let inputs = action_inputs(app,r,s,a)?
-        let submitted = form_input(inputs,params,"")
+        let submitted = form_input(a.inputs,params,"")
+        let inputs = action_inputs(app,r,s,a,submitted)?
         if params.lookup("@rows") is .Some(command) {
             return confirm_action(app,r,s,a,[row.clone()],false,change_rows(inputs,submitted,command),[])?
         }
@@ -321,7 +321,7 @@ priv fn run_action(mut app: Application, r: Resource, s: Session, row: marrow.Re
         let open = unlocked(r,changes)
         let input = row.values.clone()
         for name in changes.keys_view() { input.insert(name.clone(),changes.get(name) ?? "") }
-        let fields = schema(app,open,s)?
+        let fields = schema(app,open,s,.Some(input.clone()))?
         fields.retain { f => f.saved }
         let conflicts = validate(fields,input)
         if !conflicts.is_empty() { return confirm_action(app,r,s,a,[row.clone()],false,submitted,conflicts)? }
@@ -417,15 +417,16 @@ priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, pa
     let a = r.actions[index]
     if !r.offers(s, .Run(name.clone())) { return denied(app.panel,s) }
     let changes = a.changes()
-    let inputs = action_inputs(app,r,s,a)?
-    let input: Map<str,str> = []
+    let input = form_input(a.inputs,params,"")
+    let inputs = action_inputs(app,r,s,a,input)?
     let errors: Map<str,str> = []
     let pending: Vec<str> = []
     let command = params.get("@rows") ?? ""
     if !command.is_empty() {
-        input = change_rows(inputs,form_input(inputs,params,""),command)
-    } else if confirmed {
-        input = form_input(inputs,params,"")
+        input = change_rows(inputs,input,command)
+    } else if !confirmed {
+        input.clear()
+    } else {
         errors = validate(inputs,input)
     }
     // Adding or moving a row inside an input only redraws the page.

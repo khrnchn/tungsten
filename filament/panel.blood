@@ -136,6 +136,11 @@ pub fn Panel.valid(panel: Panel) -> bool {
             }
             if !identifier(f.name) || !names.insert(f.name.clone()) || f.name == "csrf" { return false }
         }
+        for f in r.fields {
+            let target = panel.resource(r.parents.get(f.name) ?? "")
+            if f.creatable && target.is_none() { return false }
+            if target is .Some(parent) && !f.depends.is_empty() && !parent.fields.any({ other => other.name == f.depends && other.saved }) { return false }
+        }
         for c in r.columns {
             let ranged = c.filter_kind == .Number && !r.fields.any({ f => f.name == c.name && (f.kind == "number" || f.kind == "range") })
             for value in c.icons.keys_view() {
@@ -177,18 +182,51 @@ priv fn record_title(r: Resource, row: marrow.Record) -> str {
     title
 }
 
+// How many linked records a form lists before people have to search.
+const LISTED: u64 = 50
+
 /// Resolve relationship choices for this user on every read AND every submit.
-priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field>
+/// The values of a `form` limit them to what it needs: the chosen records and
+/// the first ones that match its other values and its search.
+priv fn schema(app: Application, r: Resource, session: Session, form: Option<Map<str,str>> = .None) -> Vec<Field>
     needs { sql.Db } fails { marrow.Error } {
     let fields = r.fields.clone()
     for f in mut fields {
         let .Some(slug) = r.parents.lookup(f.name) else { continue }
         f.choices.clear()
         f.choice_labels.clear()
+        f.choice_groups.clear()
         let .Some(parent) = app.panel.resource(slug) else { continue }
-        for row in visible(app, parent, session).pick([parent.title.clone()]).get()? {
+        let picked: Vec<str> = [parent.title.clone()]
+        if !f.depends.is_empty() { picked.push(f.depends.clone()) }
+        let records = visible(app, parent, session).pick(picked)
+        let found: Vec<marrow.Record> = []
+        if form is .Some(values) {
+            let listed = records.clone().sort(parent.title).limit(LISTED + 1)
+            let group = ""
+            for other in r.fields { if other.name == f.depends { group = field_value(other, values, true) } }
+            if !f.depends.is_empty() { listed = listed.filter(f.depends, group) }
+            let term = (values.get("@find.${f.name}") ?? "").trim()
+            if !term.is_empty() { listed = listed.containing([parent.title.clone()], term) }
+            found = listed.get()?
+            f.searched = found.len() > LISTED || !term.is_empty()
+            if found.len() > LISTED { let _ = found.pop() catch { NotFound {} => continue } }
+            let value = values.get(f.name) ?? ""
+            let chosen: Vec<str> = if f.multi() { list_of(value) } else { [value] }
+            chosen.retain { id => !id.is_empty() && !found.any({ row => "${row.id}" == id }) }
+            if !chosen.is_empty() { for row in records.any_of("id", chosen).get()? { found.push(row.clone()) } }
+            if f.creatable && parent.offers(session, .Create) {
+                f.create_path = "${parent.base()}/create"
+                if parent.parents.contains(f.depends) && !group.is_empty() {
+                    f.create_path.push("?${f.depends}=")
+                    std.url.encode_component(mut f.create_path, group)
+                }
+            }
+        } else { found = records.get()? }
+        for row in found {
             f.choices.push("${row.id}")
             f.choice_labels.push(record_title(parent, row))
+            if !f.depends.is_empty() { f.choice_groups.push(row.values.get(f.depends) ?? "") }
         }
     }
     fields

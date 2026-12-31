@@ -16,6 +16,12 @@ pub struct Field {
     pub mandatory: bool = false
     pub choices: Vec<str> = []
     pub choice_labels: Vec<str> = []
+    pub choice_groups: Vec<str> = []
+    pub depends: str = ""
+    pub creatable: bool = false
+    // Set by the panel for linked records: where to create one, and whether the list is cut short.
+    priv create_path: str = ""
+    priv searched: bool = false
     pub max_length: u64 = 0
     pub lower: Option<i64> = .None
     pub upper: Option<i64> = .None
@@ -92,6 +98,18 @@ pub fn Field.options(move f: Field, values: Vec<str>) -> Field {
 
 pub fn Field.option_labels(move f: Field, labels: Vec<str>) -> Field {
     Field { choice_labels: labels.clone(), ..f }
+}
+
+/// Offer only the options whose group equals the value of an earlier field, with one group for each option.
+/// For linked records leave `groups` empty: their own field of that name is the group.
+pub fn Field.options_by(move f: Field, key: str, groups: Vec<str>) -> Field {
+    f.depends = key.clone()
+    Field { choice_groups: groups.clone(), ..f }
+}
+
+/// Let people who may do so create a linked record from this form.
+pub fn Field.create_option(move f: Field) -> Field {
+    Field { creatable: true, ..f }
 }
 
 pub fn Field.range(move f: Field, min: i64, max: i64) -> Field {
@@ -290,6 +308,10 @@ priv fn form_input(fields: Vec<Field>, params: Map<str, str>, prefix: str) -> Ma
             for i in 0..f.choices.len() {
                 if f.multi() && params.lookup("${name}.$i") is .Some(item) { items.push(item) }
             }
+            // Which linked records there are to choose from is only known later.
+            if f.multi() && f.choices.is_empty() {
+                for key in params.keys_view() { if key.starts_with("$name.") { items.push(params.get(key) ?? "") } }
+            }
             let unique: Vec<str> = []
             for item in items {
                 let text = item.trim()
@@ -309,7 +331,11 @@ priv fn form_input(fields: Vec<Field>, params: Map<str, str>, prefix: str) -> Ma
         }
         out.insert(f.name.clone(), move value)
     }
-    if prefix.is_empty() && params.lookup("@tab") is .Some(tab) { out.insert("@tab", tab) }
+    if !prefix.is_empty() { return out }
+    if params.lookup("@tab") is .Some(tab) { out.insert("@tab", tab) }
+    for f in fields {
+        if params.lookup("@find.${f.name}") is .Some(term) { out.insert("@find.${f.name}", term) }
+    }
     out
 }
 
@@ -318,6 +344,11 @@ priv fn change_rows(fields: Vec<Field>, input: Map<str, str>, command: str) -> M
     let out = input.clone()
     let parts = command.split(" ")
     if parts.len() != 3 { return out }
+    // Drawing a field again is enough to give it the options that fit the other values.
+    if parts[0] == "show" {
+        out.insert("@rows", parts[1].clone())
+        return out
+    }
     let at = std.num.parse_u64(parts[2]) ?? std.u64.MAX
     for f in fields {
         if f.name != parts[1] || f.locked || f.children.is_empty() { continue }
@@ -373,6 +404,26 @@ priv fn form_state(fields: Vec<Field>, input: Map<str, str>, initial: bool) -> M
         state.insert(f.name.clone(), field_value(f, input, initial))
     }
     state
+}
+
+// Leave out the options that belong to another value of the field they depend on.
+priv fn narrowed(fields: Vec<Field>, input: Map<str, str>, initial: bool) -> Vec<Field> {
+    let out = fields.clone()
+    for f in mut out {
+        if f.depends.is_empty() { continue }
+        let wanted = ""
+        for other in fields { if other.name == f.depends { wanted = field_value(other, input, initial) } }
+        let values: Vec<str> = []
+        let labels: Vec<str> = []
+        for i in 0..f.choices.len() {
+            if f.choice_groups.get_cloned(i) != .Some(wanted.clone()) { continue }
+            values.push(f.choices[i].clone())
+            labels.push(f.option_label(i))
+        }
+        f.choices = move values
+        f.choice_labels = move labels
+    }
+    out
 }
 
 /// Dehydrate editable fields only. Validate before saving, then merge the
@@ -554,9 +605,10 @@ priv fn grid_cell(content: str, wide: bool, marker: str, columns: u64 = 1) -> st
 }
 
 // One rendered cell per field, or an empty string for a field left out.
-priv fn render_cells(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, str>, prefix: str, scope: str,
+priv fn render_cells(all: Vec<Field>, input: Map<str, str>, errors: Map<str, str>, prefix: str, scope: str,
     mut styles: Set<str>, mut reported: Set<str>) -> Vec<str> {
     let initial = errors.len() == 0
+    let fields = narrowed(all, input, initial)
     let state = form_state(fields, input, initial)
     let cells: Vec<str> = []
     for i in 0..fields.len() {
@@ -678,15 +730,27 @@ priv fn render_cells(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
             control = render_control(f, id, name, value, error)
             boxed = !f.upload() && !f.boolean() && f.kind != "range" && (f.kind == "select" || !grouped)
         }
+        // The script does all of this from within the select.
+        let redraw = ""
+        if !f.locked && (f.searched || !f.depends.is_empty() || !f.create_path.is_empty()) {
+            let show = "<button class=\"fi-link fi-size-md fi-ac-link-action\" name=\"@rows\" value=\"show $name 0\" formaction=\"#$id\">${if f.searched { "Search" } else { "Update options" }}</button>"
+            if f.searched {
+                show = "<div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-content-ctn\"><input type=\"search\" class=\"fi-input\" name=\"@find.$name\" aria-label=\"Search ${esc(f.label)}\" placeholder=\"Search\" value=\"${esc(input.get("@find.${f.name}") ?? "")}\"></div><div class=\"fi-input-wrp-suffix\">$show</div></div>"
+            }
+            redraw = "<div${if f.multi() { "" } else { " data-redraw" }}>$show</div>"
+        }
         if boxed || !f.before_text.is_empty() || !f.after_text.is_empty() {
             let state_class = "${if f.locked { " fi-disabled" } else { "" }}${if error.is_empty() { "" } else { " fi-invalid" }}"
             let wrapped = "<div class=\"fi-input-wrp $class$state_class\">"
             if !f.before_text.is_empty() { wrapped.push("<div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-input-wrp-prefix-has-label\"><span id=\"$id-before\" class=\"fi-input-wrp-label\">${esc(f.before_text)}</span></div>") }
             wrapped.push("<div class=\"fi-input-wrp-content-ctn\">$control</div>")
             if !f.after_text.is_empty() { wrapped.push("<div class=\"fi-input-wrp-suffix fi-input-wrp-suffix-has-label\"><span id=\"$id-after\" class=\"fi-input-wrp-label\">${esc(f.after_text)}</span></div>") }
+            if !f.locked && !f.create_path.is_empty() {
+                wrapped.push("<div class=\"fi-input-wrp-suffix\"><div class=\"fi-input-wrp-actions\"><a class=\"fi-icon-btn fi-size-md fi-ac-icon-btn-action\" href=\"${esc(f.create_path)}\" target=\"_blank\" data-create=\"$name\" title=\"Create\" aria-label=\"Create ${esc(f.label)}\">${icon("m-plus")}</a></div></div>")
+            }
             control = "$wrapped</div>"
         }
-        let below = ""
+        let below = redraw
         if !f.help.is_empty() {
             below.push("<div class=\"fi-sc fi-inline fi-sc-has-gap\"><div><div class=\"fi-sc-component\"><span id=\"$id-help\" class=\"fi-sc-text\">${esc(f.help)}</span></div></div></div>")
         }
@@ -705,6 +769,8 @@ priv fn render_cells(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
             _ => "",
         }
         let anchor = if grouped { " id=\"$id\"" } else { "" }
+        if !f.depends.is_empty() { anchor.push(" data-depends=\"${esc(f.depends)}\"") }
+        if f.searched { anchor.push(" data-search") }
         let cell = "<div$anchor data-field-wrapper class=\"fi-fo-field$wrapper\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\">$heading</div></div>"
         if !body.is_empty() { cell.push("<div class=\"fi-fo-field-content-col\">$body</div>") }
         cell.push("</div>")

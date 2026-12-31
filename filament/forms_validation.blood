@@ -19,6 +19,15 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
             if icon_shape(f.display.icons.get(key) ?? "").is_empty() { return false }
         }
         if !f.rules_valid() { return false }
+        if !f.depends.is_empty() {
+            if !(f.kind is "select" | "radio" | "buttons" | "checkboxes") || f.choice_groups.len() != f.choices.len() { return false }
+            let reachable = false
+            for other in fields {
+                if other.name == f.name { break }
+                if other.name == f.depends { reachable = other.single_choice() || other.boolean() }
+            }
+            if !reachable { return false }
+        }
         if f.most > 0 && f.fewest > f.most { return false }
         for other in fields {
             if other.name != f.controller { continue }
@@ -45,7 +54,7 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
         for child in f.children {
             if !identifier(child.name) || !names.insert(child.name.clone()) { return false }
             if child.upload() || child.multi() || child.locked || !child.saved || !child.children.is_empty() { return false }
-            if !child.heading.is_empty() || !child.page.is_empty() { return false }
+            if !child.heading.is_empty() || !child.page.is_empty() || !child.depends.is_empty() || child.creatable { return false }
             if child.kind is "tags" | "hidden" | "password" | "repeater" | "keyvalue" { return false }
         }
         if !fields_valid(f.children) { return false }
@@ -55,7 +64,8 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
 
 /// Return at most one error per active field, keyed by storage name. Errors
 /// inside rows are keyed as name.0.child.
-pub fn validate(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
+pub fn validate(all: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
+    let fields = narrowed(all, input, false)
     let state = form_state(fields, input, false)
     let errors: Map<str, str> = Map.new()
     for f in fields {

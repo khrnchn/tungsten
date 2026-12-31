@@ -18,7 +18,12 @@ Tungsten ports Filament's admin panels to [Blood](https://blood-lang.org). You d
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/projects-dark.png">
-  <img src="docs/projects-light.png" alt="The projects table in the demo panel, with inline editing, filters, icons and tags">
+  <img src="docs/projects-light.png" alt="The projects table in the demo panel, grouped by client, with tabs, inline editing and totals">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/invoice-dark.png">
+  <img src="docs/invoice-light.png" alt="The first of three steps to create an invoice, with buttons that create a missing client or project">
 </picture>
 
 ## Try it

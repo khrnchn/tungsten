@@ -109,6 +109,7 @@ app.schema.query("projects").filter("status", "Active").between("budget", "5000"
 - **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters
 - **Panel:** notifications, navigation groups and badges, accent color, light and dark themes, and search across all resources
+- **Live updates:** a change shows on every other open page that lists it, usually within half a second. A page with unsaved input, an open menu or a selection shows a notice instead. Each session gets four live pages at a time
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
 Not here yet: file uploads, a rich text editor, nested repeaters, password reset by email, two-factor sign-in, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).

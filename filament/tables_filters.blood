@@ -128,95 +128,101 @@ priv fn table_filter_active(page: TableSelection, c: Column) -> Vec<str> {
     []
 }
 
-priv fn table_filter_select(c: Column, page: TableSelection, active: Vec<str>) -> str {
-    let html = "<select name=\"filter_${esc(c.name)}\" aria-label=\"Filter by ${esc(c.label)}\">"
-    html.push(table_option("", "All", active.is_empty()))
-    if c.filter_kind == .Ternary {
-        html.push(table_option("1", "Yes", active.contains("1")))
-        html.push(table_option("0", "No", active.contains("0")))
-    } else {
-        for choice in page.options.get(c.name) ?? [] {
-            html.push(table_option(choice.value, choice.label, active.contains(choice.value)))
-        }
-    }
-    html.push("</select>")
-    html
+// One labeled control in the filter panel, in the markup of a Filament form field.
+priv fn table_filter_field(id: str, label: str, control: str) -> str {
+    "<div class=\"fi-grid-col\" style=\"--col-span-default:span 1 / span 1\"><div class=\"fi-sc-component\"><div class=\"fi-fo-field\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\"><label for=\"$id\" class=\"fi-fo-field-label\"><span class=\"fi-fo-field-label-content\">${esc(label)}</span></label></div></div><div class=\"fi-fo-field-content-col\"><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-content-ctn\">$control</div></div></div></div></div></div>"
 }
 
-// Every filter and column search shares one panel.
-priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection) -> str {
+priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection, base: str) -> str {
     let body = ""
-    let used: u64 = 0
     for c in cols {
-        if c.can_target {
-            let text = esc(page.targeted.get(c.name) ?? "")
-            if !text.is_empty() { used += 1 }
-            body.push("<label>${esc(c.label)} contains <input name=\"search_${esc(c.name)}\" type=\"search\" value=\"$text\"></label>")
-        }
         if !c.can_filter { continue }
         let active = table_filter_active(page, c)
-        if !active.is_empty() { used += 1 }
-        if c.filter_kind == .Select || c.filter_kind == .Ternary {
-            body.push("<label>${esc(c.label)} ${table_filter_select(c, page, active)}</label>")
-            continue
-        }
         let key = "filter_${esc(c.name)}"
-        let class = if c.filter_kind == .Multiple { " class=\"ft-multi\"" } else { "" }
-        body.push("<fieldset$class><legend>${esc(c.label)}</legend>")
-        if c.filter_kind == .Multiple {
+        let id = "ft-form-$key"
+        if c.filter_kind == .Select || c.filter_kind == .Ternary {
+            let options = table_option("", "All", active.is_empty())
+            if c.filter_kind == .Ternary {
+                options.push(table_option("1", "Yes", active.contains("1")))
+                options.push(table_option("0", "No", active.contains("0")))
+            } else {
+                for choice in page.options.get(c.name) ?? [] {
+                    options.push(table_option(choice.value, choice.label, active.contains(choice.value)))
+                }
+            }
+            body.push(table_filter_field(id, c.label, "<select id=\"$id\" class=\"fi-select-input\" form=\"ft-form\" name=\"$key\">$options</select>"))
+        } else if c.filter_kind == .Multiple {
+            body.push("<div class=\"fi-grid-col\" style=\"--col-span-default:span 1 / span 1\"><div class=\"fi-sc-component\"><div class=\"fi-fo-field\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\"><div class=\"fi-fo-field-label\"><span class=\"fi-fo-field-label-content\">${esc(c.label)}</span></div></div></div>")
+            body.push("<div class=\"fi-fo-field-content-col\"><div class=\"fi-fo-checkbox-list\" role=\"group\" aria-label=\"${esc(c.label)}\" data-multi><div class=\"fi-fo-checkbox-list-options fi-grid\" style=\"--cols-default:repeat(1, minmax(0, 1fr))\">")
             let choices = page.options.get(c.name) ?? []
-            if choices.is_empty() { body.push("<span>No options</span>") }
+            if choices.is_empty() { body.push("<span class=\"fi-ta-placeholder\">No options</span>") }
             for i in 0..choices.len() {
                 let checked = if active.contains(choices[i].value) { " checked" } else { "" }
-                body.push("<label><input type=\"checkbox\" name=\"$key.$i\" value=\"${esc(choices[i].value)}\"$checked> ${esc(choices[i].label)}</label>")
+                body.push("<div class=\"fi-fo-checkbox-list-option-ctn\"><label class=\"fi-fo-checkbox-list-option\"><input type=\"checkbox\" class=\"fi-checkbox-input fi-valid\" form=\"ft-form\" name=\"$key.$i\" value=\"${esc(choices[i].value)}\"$checked><span class=\"fi-fo-checkbox-list-option-text\"><span class=\"fi-fo-checkbox-list-option-label\">${esc(choices[i].label)}</span></span></label></div>")
             }
+            body.push("</div></div></div></div></div></div>")
         } else {
             let kind = if c.filter_kind == .Date { "type=\"date\"" } else { "type=\"number\" step=\"any\"" }
             let low = esc(active.get_cloned(0) ?? "")
             let high = esc(active.get_cloned(1) ?? "")
-            body.push("<label>From <input $kind name=\"$key.min\" value=\"$low\"></label>")
-            body.push("<label>To <input $kind name=\"$key.max\" value=\"$high\"></label>")
+            body.push(table_filter_field("$id.min", "${c.label} from", "<input id=\"$id.min\" class=\"fi-input\" $kind form=\"ft-form\" name=\"$key.min\" value=\"$low\">"))
+            body.push(table_filter_field("$id.max", "${c.label} to", "<input id=\"$id.max\" class=\"fi-input\" $kind form=\"ft-form\" name=\"$key.max\" value=\"$high\">"))
         }
-        body.push("</fieldset>")
     }
     if body.is_empty() { return "" }
-    let count = if used > 0 { "<b>$used<span class=\"ft-sr\"> active</span></b>" } else { "" }
-    "<details class=\"ft-menu ft-filters\"><summary title=\"Filters\">${icon("filter")}<span class=\"ft-sr\">Filters</span><span data-sync=\"used\">$count</span></summary><div class=\"ft-panel\"><strong>Filters</strong>$body<button class=\"ft-apply\">Apply</button></div></details>"
+    let plain = page.clone()
+    plain.filters = []
+    let count = if page.filters.is_empty() { "" } else { "<span class=\"${table_colors("primary", "badge")}fi-badge fi-size-xs\">${page.filters.len()}<span class=\"fi-sr-only\"> active</span></span>" }
+    let html = "<details class=\"fi-dropdown fi-ta-filters-dropdown\" data-menu><summary class=\"fi-dropdown-trigger fi-icon-btn fi-size-md\" title=\"Filter\"><span class=\"fi-sr-only\">Filter</span>${icon("m-funnel")}<span class=\"fi-icon-btn-badge-ctn\" data-sync=\"used\">$count</span></summary>"
+    html.push("<div class=\"fi-dropdown-panel fi-width-xs\"><div class=\"fi-ta-filters\"><div class=\"fi-ta-filters-header\"><h2 class=\"fi-ta-filters-heading\">Filters</h2><div><a class=\"${table_colors("danger", "link")}fi-link fi-size-md\" data-sync=\"filters\" href=\"${table_query(base, plain, 1, page.sort, page.descending)}\">Reset</a></div></div>")
+    html.push("<div class=\"fi-sc fi-sc-has-gap fi-grid\" style=\"--cols-default:repeat(1, minmax(0, 1fr))\">$body</div><div class=\"fi-ta-filters-actions-ctn\" data-apply><button class=\"${btn("primary")}\" form=\"ft-form\">Apply filters</button></div></div></div></details>")
+    html
 }
 
 priv fn table_indicator(text: str, href: str) -> str {
-    "<a href=\"$href\">${esc(text)}<span aria-hidden=\"true\"> ×</span><span class=\"ft-sr\"> (remove filter)</span></a>"
+    "<span role=\"listitem\" class=\"${table_colors("primary", "badge")}fi-badge fi-size-md\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">${esc(text)}</span></span><a class=\"fi-badge-delete-btn\" href=\"$href\"><span aria-hidden=\"true\" class=\"fi-badge-delete-btn-icon\"></span><span class=\"fi-sr-only\">Remove filter ${esc(text)}</span></a></span>"
 }
 
 priv fn table_indicators(cols: Vec<Column>, page: TableSelection, base: str) -> str {
     let html = ""
-    for i in 0..page.filters.len() {
-        let c = page.filters[i].column
-        let values = page.filters[i].values
+    if !page.search.is_empty() {
         let without = page.clone()
-        if c.filter_kind == .Select || c.filter_kind == .Multiple {
-            for choice in page.options.get(c.name) ?? [] {
-                if !values.contains(choice.value) { continue }
-                without.filters = page.filters.clone()
-                without.filters[i].values.retain { v => v != choice.value }
-                if without.filters[i].values.is_empty() { let _ = without.filters.try_remove(i) }
-                html.push(table_indicator("${c.label}: ${choice.label}", table_query(base, without, 1, page.sort, page.descending)))
-            }
-            continue
-        }
-        let _ = without.filters.try_remove(i)
-        let text = if c.filter_kind == .Ternary { table_boolean(values[0]) }
-            else if values[1].is_empty() { "from ${values[0]}" }
-            else if values[0].is_empty() { "up to ${values[1]}" }
-            else { "${values[0]} to ${values[1]}" }
-        html.push(table_indicator("${c.label}: $text", table_query(base, without, 1, page.sort, page.descending)))
+        without.search = ""
+        html.push(table_indicator("Search: ${page.search}", table_query(base, without, 1, page.sort, page.descending)))
     }
     for c in cols {
         let .Some(text) = page.targeted.lookup(c.name) else { continue }
         let without = page.clone()
         let _ = without.targeted.remove(c.name)
-        html.push(table_indicator("${c.label} contains “$text”", table_query(base, without, 1, page.sort, page.descending)))
+        html.push(table_indicator("${c.label}: $text", table_query(base, without, 1, page.sort, page.descending)))
+    }
+    for i in 0..page.filters.len() {
+        let c = page.filters[i].column
+        let values = page.filters[i].values
+        let text = ""
+        if c.filter_kind == .Select || c.filter_kind == .Multiple {
+            let labels: Vec<str> = []
+            for choice in page.options.get(c.name) ?? [] {
+                if values.contains(choice.value) { labels.push(choice.label.clone()) }
+            }
+            for at in 0..labels.len() {
+                if at > 0 { text.push(if at + 1 == labels.len() { " & " } else { ", " }) }
+                text.push(labels[at])
+            }
+        } else {
+            text = if c.filter_kind == .Ternary { table_boolean(values[0]) }
+                else if values[1].is_empty() { "from ${values[0]}" }
+                else if values[0].is_empty() { "up to ${values[1]}" }
+                else { "${values[0]} to ${values[1]}" }
+        }
+        let without = page.clone()
+        let _ = without.filters.try_remove(i)
+        html.push(table_indicator("${c.label}: $text", table_query(base, without, 1, page.sort, page.descending)))
     }
     if html.is_empty() { return "" }
-    "<div class=\"ft-active\" role=\"group\" aria-label=\"Active filters\">$html</div>"
+    let plain = page.clone()
+    plain.search = ""
+    plain.targeted = []
+    plain.filters = []
+    "<div class=\"fi-ta-filter-indicators\"><div><span class=\"fi-ta-filter-indicators-label\">Active filters</span><div class=\"fi-ta-filter-indicators-badges-ctn\" role=\"list\" aria-label=\"Active filters\">$html</div></div><a class=\"fi-icon-btn fi-size-sm\" title=\"Remove all filters\" aria-label=\"Remove all filters\" href=\"${table_query(base, plain, 1, page.sort, page.descending)}\">${icon("m-x-mark")}</a></div>"
 }

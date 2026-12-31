@@ -13,7 +13,7 @@ priv fn problem(panel: Panel, s: Session, status: u16, message: str) -> http.Res
 
 priv fn create_link(r: Resource, s: Session, query: str) -> str {
     if !r.writable(s) { return "" }
-    "<a class=\"btn primary\" href=\"${r.base()}/create$query\">${icon("plus")} New ${esc(r.singular)}</a>"
+    "<a class=\"${btn("primary")}\" href=\"${r.base()}/create$query\">New ${esc(r.singular)}</a>"
 }
 
 priv fn dashboard(app: Application, s: Session, params: Map<str,str>)
@@ -59,6 +59,7 @@ priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let access = TableAccess {
         writable: r.writable(s), deletable: r.deletable(s), exportable: true, bulk: bulk_buttons(r, s),
+        singular: r.singular.clone(), plural: r.plural.clone(),
     }
     let content = render_table(visible(app, r, s), r.columns, params, r.base(), s.csrf, access, schema(app, r, s)?)?
     let tools = trash_link(app, r, s)?

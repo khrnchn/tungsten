@@ -66,9 +66,9 @@ pub fn Column.date_filter(move c: Column) -> Column { Column { can_filter: true,
 
 /// Show a JSON array of strings as separate tags. Other text stays as it is.
 pub fn Column.tags(move c: Column) -> Column { Column { as_tags: true, ..c } }
-/// Show a hexadecimal color next to its code.
+/// Show a hexadecimal color as a swatch, with its code as the title.
 pub fn Column.swatch(move c: Column) -> Column { Column { as_swatch: true, ..c } }
-/// Show another field of the same record under the main value.
+/// Show another field of the same record under the main value of a text column.
 pub fn Column.description(move c: Column, key: str) -> Column { Column { detail_key: key.clone(), ..c } }
 pub fn Column.prefix(move c: Column, text: str) -> Column { Column { before: text.clone(), ..c } }
 pub fn Column.suffix(move c: Column, text: str) -> Column { Column { after: text.clone(), ..c } }

@@ -105,10 +105,17 @@ priv fn error_from(e: sql.Error) -> Error {
     }
 }
 
+priv fn prepared(kind: sql.BatchKind, q: sql.Query) -> sql.BatchOp needs { sql.Db } fails { Error } {
+    let (text, params) = q.build(sql.Db.dialect()) catch { _ => fail .Invalid }
+    // Any number but 0 lets the database keep the prepared statement. It also compares the text.
+    let stmt_id = std.hash.wyhash(text, 0) | 1
+    sql.BatchOp { kind, sql: text, params, stmt_id }
+}
+
 priv fn run(scope: sql.TxScope, kind: sql.BatchKind, q: sql.Query) -> Vec<sql.Record>
     needs { sql.Db } fails { Error } {
-    let (text, params) = q.build(sql.Db.dialect()) catch { _ => fail .Invalid }
-    let out = sql.Db.run(scope, kind, text, params, 0) catch { e => fail error_from(e) }
+    let op = prepared(kind, q)?
+    let out = sql.Db.run(scope, kind, op.sql, op.params, op.stmt_id) catch { e => fail error_from(e) }
     match move out {
         .Rows { rows } => rows.items,
         .Exec { .. } => [],
@@ -132,12 +139,19 @@ priv fn text_of(v: sql.Val) -> str {
         .Text(text) => text.clone(),
         .Int(n) => "$n",
         .Real(n) => {
-            let exact = decimal.Decimal.parse("$n") ?? { return "$n" }
+            let text = "$n"
+            // Already in the form that the decimal below would give it.
+            if text.contains(".") && !text.ends_with("0") && !text.contains("e") { return text }
+            let exact = decimal.Decimal.parse(text) ?? { return text }
             exact.normalize().to_str()
         },
         .Bool(on) => if on { "1" } else { "0" },
         _ => "",
     }
+}
+
+priv fn whole_number(v: sql.Val) -> u64 {
+    if v is .Int(n) && n >= 0 { n.to_u64() } else { 0 }
 }
 
 // SQLite keeps about 15 digits of a fraction. Refuse a number that would come
@@ -152,8 +166,9 @@ priv fn value_for(c: Column, text: str) -> sql.Val fails { Error } {
         .Link(_) => .Int(std.num.parse_i64(text) ?? { fail .Invalid }),
         .Number => {
             if (try std.num.parse_i64(text)).ok() is .Some(n) { return .Int(n) }
-            let exact = decimal.Decimal.parse_exact(text) ?? { fail .Invalid }
             let near = sql.Val.Real(std.num.parse_f64(text) ?? { fail .Invalid })
+            if text.contains(".") && text_of(near) == text { return near }
+            let exact = decimal.Decimal.parse_exact(text) ?? { fail .Invalid }
             if text_of(near) != exact.normalize().to_str() { fail .Invalid }
             near
         },

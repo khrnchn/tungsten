@@ -19,7 +19,7 @@ pub fn Schema.history(s: Schema, table: str, id: u64) -> Vec<Revision> needs { s
         let values: Map<str, str> = std.json.decode(text_of(item.vals[4])) catch { _ => fail .Io }
         let withheld: Vec<str> = std.json.decode(text_of(item.vals[5])) catch { _ => fail .Io }
         out.push(Revision {
-            number: std.num.parse_u64(text_of(item.vals[0])) ?? 0, event: text_of(item.vals[1]),
+            number: whole_number(item.vals[0]), event: text_of(item.vals[1]),
             actor: text_of(item.vals[2]), at: text_of(item.vals[3]), values, withheld,
         })
     }

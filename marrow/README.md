@@ -33,6 +33,7 @@ provide { sql.sqlite.Open("library.db", .{}) } {
 | Relatives | `parents_of` and `children_of` load linked records in one read |
 | Typed reads | `get_as<T>` reads into your own `@derive(sql.Row)` struct |
 | Writes | Batches are saved together or not at all, and a stale revision is refused |
+| Updates | `update` sets a few columns on every match of a query and gives each record a new revision |
 | Trash | Deleted records can be restored, and give up their unique values until then |
 | History | Every past state of a record, who changed it, and undo for single fields |
 | Guards | Limit what a query may read, including the titles of linked records |

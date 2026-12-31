@@ -69,7 +69,7 @@ test "panel scopes navigation, lists, search, details and relation choices" {
         let editor = panel_actor("Editor")
         let admin = panel_actor("Administrator")
         let dashboard = panel_body(served(mut app, viewer, "/admin", false, []))
-        assert dashboard.contains("Posts (2)") && !dashboard.contains("Audit log")
+        assert dashboard.contains("Posts</span></div><div class=\"fi-wi-stats-overview-stat-value\">2</div>") && !dashboard.contains("Audit log")
         assert served(mut app, viewer, "/admin/log", false, []).status == 403
         assert served(mut app, editor, "/admin/log/export", false, []).status == 403
         assert served(mut app, admin, "/admin/log", false, []).status == 200
@@ -88,7 +88,11 @@ test "panel scopes navigation, lists, search, details and relation choices" {
         let shown = panel_body(served(mut app, admin, "/admin/search", false, search))
         let hidden = panel_body(served(mut app, viewer, "/admin/search", false, search))
         assert shown.contains("Secret Post") && shown.contains("Secret Log") && shown.contains("Secret Board")
-        assert hidden.contains("No matches") && !hidden.contains("Secret Post")
+        assert hidden.contains("No search results found.") && !hidden.contains("Secret Post")
+        // The script reads the live search list, new toasts and the inbox from these hooks.
+        for hook in ["data-results>", "<template data-toast-template>", "<template data-inbox-template>"] { assert shown.contains(hook) }
+        let trail = panel_body(served(mut app, admin, "/admin/posts/2/edit", false, [])).split("fi-breadcrumbs-list")[1].split("</nav>")[0]
+        assert trail.contains("href=\"/admin/posts\"") && trail.contains("href=\"/admin/posts/2\"") && trail.contains("Edit")
         let form = panel_body(served(mut app, editor, "/admin/posts/create", false, panel_values("board=1")))
         assert form.contains("value=\"1\" selected>Town Hall") && !form.contains("Secret Board")
     }
@@ -207,11 +211,11 @@ test "actions ask for input, set several fields and recheck their condition" {
         assert app.panel.valid()
         let editor = panel_actor("Editor")
         let detail = panel_body(served(mut app, editor, "/admin/jobs/1", false, []))
-        assert detail.contains("class=\"btn red\" href=\"/admin/jobs/1/action/hold\"") && !detail.contains("action/audit")
+        assert detail.contains("class=\"${btn("danger")}\" href=\"/admin/jobs/1/action/hold\"") && !detail.contains("action/audit")
         assert !panel_body(served(mut app, editor, "/admin/jobs/3", false, [])).contains("action/hold")
         let hold = "/admin/jobs/1/action/hold"
         let ask = panel_body(served(mut app, editor, hold, false, []))
-        assert ask.contains("Work stops &lt;now&gt;.") && ask.contains("name=\"reason\"") && ask.contains("class=\"btn red\"")
+        assert ask.contains("Work stops &lt;now&gt;.") && ask.contains("name=\"reason\"") && ask.contains("fi-btn fi-size-md fi-ac-btn-action fi-color fi-color-danger") && ask.contains("fi-modal-heading")
         let empty = served(mut app, editor, hold, true, panel_values("revision=1"))
         assert empty.status == 422 && panel_body(empty).contains("Why? is required.")
         assert served(mut app, editor, hold, true, panel_values("revision=1&reason=Rain")).status == 422

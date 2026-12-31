@@ -141,7 +141,7 @@ pub fn demo_panel() -> Panel {
         ],
         pages: [Page {
             slug: "reports", title: "Reports", icon: "page", sort: 10, group: "Workspace", roles: ["Administrator", "Editor"],
-            content: "<p class=\"card\">Budgets by due month and client.</p>",
+            content: "<p>Budgets by due month and client.</p>",
             filter: .Some(DashboardFilter { date_label: "Due" }),
             widgets: [
                 bar_chart("projects", "Budget due by month", "due_date").over(.Month).measure("budget", "RM ").filtered_by("due_date", ""),

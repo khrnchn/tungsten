@@ -1,47 +1,36 @@
 namespace filament
 
-/// Built-in icons for Column.icon. An unknown name shows a plain dot.
-pub fn table_icon(name: str) -> str {
-    let d = match name {
-        "check" => "M5 12.5l4.5 4.5L19 7.5",
-        "x" => "M6 6l12 12 M18 6L6 18",
-        "clock" => "M12 3a9 9 0 1 0 .01 0 M12 7v5l3.5 2",
-        "pencil" => "M4 20l1-4L16 5l3 3L8 19z M14 7l3 3",
-        "star" => "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z",
-        "flag" => "M5 21V4h13l-3 4.5L18 13H5",
-        "warning" => "M12 4l9 16H3z M12 10v4 M12 17v.01",
-        "info" => "M12 3a9 9 0 1 0 .01 0 M12 11v5 M12 8v.01",
-        "lock" => "M6 11h12v9H6z M8.5 11V8a3.5 3.5 0 0 1 7 0v3",
-        "eye" => "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z M12 9.5a2.5 2.5 0 1 0 .01 0",
-        "archive" => "M3 5h18v4H3z M5 9v10h14V9 M10 13h4",
-        "bolt" => "M13 3L5 14h6l-1 7 8-11h-6z",
-        "pause" => "M9 6v12 M15 6v12",
-        "up" => "M12 19V5 M6 11l6-6 6 6",
-        "down" => "M12 5v14 M6 13l6 6 6-6",
-        "minus" => "M6 12h12",
-        _ => "M12 11a1 1 0 1 0 .01 0",
-    }
-    "<svg aria-hidden=\"true\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"$d\"/></svg>"
-}
-
-// Return one of a fixed set of class names. Configured text never reaches a class attribute.
+// Return one of a fixed set of color names. Configured text never reaches a class attribute.
 priv fn table_tone(c: Column, stored: str, display: str) -> str {
     if c.tones.lookup(stored) is .Some(color) {
         return match color {
-            "success" => "good",
-            "warning" => "wait",
-            "danger" => "bad",
-            "info" => "info",
-            "primary" => "accent",
-            _ => "neutral",
+            "success" | "warning" | "danger" | "info" | "primary" => color,
+            _ => "gray",
         }
     }
     match std.text.lower(display) {
-        "published" | "approved" | "active" | "yes" | "paid" | "completed" | "done" => "good",
-        "pending" | "review" | "in progress" | "scheduled" | "processing" => "wait",
-        "rejected" | "overdue" | "failed" | "cancelled" | "blocked" => "bad",
-        _ => "neutral",
+        "published" | "approved" | "active" | "yes" | "paid" | "completed" | "done" => "success",
+        "pending" | "review" | "in progress" | "scheduled" | "processing" => "warning",
+        "rejected" | "overdue" | "failed" | "cancelled" | "blocked" => "danger",
+        _ => "gray",
     }
+}
+
+// Filament picks the first shades with enough contrast for a badge, an icon or a link.
+// Gray is the plain look of all three.
+priv fn table_colors(color: str, part: str) -> str {
+    let shades: (u64, u64) = match "$color $part" {
+        "primary badge" | "warning badge" => (700, 400),
+        "success badge" => (700, 300),
+        "danger badge" => (700, 200),
+        "info badge" => (600, 200),
+        "primary icon" | "warning icon" | "success icon" => (600, 600),
+        "danger icon" | "info icon" => (500, 600),
+        "primary link" => (700, 400),
+        "danger link" => (600, 300),
+        _ => return "",
+    }
+    "fi-color fi-color-$color fi-text-color-${shades.0} dark:fi-text-color-${shades.1} "
 }
 
 priv fn table_boolean(value: str) -> str {
@@ -71,24 +60,34 @@ priv fn table_hex_color(value: str) -> bool {
     true
 }
 
-priv fn table_cell(c: Column, value: str, stored: str = "") -> str {
-    let empty = "<span class=\"ft-faint\">${esc(c.fallback)}</span>"
+/// The content of a cell. `value` is what a list shows and `stored` the value behind it.
+priv fn table_cell(c: Column, value: str, stored: str = "", detail: str = "") -> str {
+    let align = if c.is_numeric { " fi-align-end" } else { "" }
+    let below = if detail.is_empty() { "" } else { "<p class=\"fi-ta-text-description\">${esc(detail)}</p>" }
+    let stacked = if below.is_empty() { "" } else { " fi-ta-text-has-descriptions" }
+    let empty = "<div class=\"fi-ta-text$stacked$align\"><p class=\"fi-ta-placeholder\">${esc(c.fallback)}</p>$below</div>"
     if value.is_empty() { return empty }
     let key = if stored.is_empty() { value.clone() } else { stored.clone() }
     if c.as_tags && table_tags(value) is .Some(tags) {
         if tags.is_empty() { return empty }
-        let html = "<span class=\"ft-tags\">"
-        for tag in tags { html.push("<span class=\"ft-pill ft-${table_tone(c, tag, "")}\">${esc(tag)}</span>") }
-        html.push("</span>")
+        let html = "<ul class=\"fi-ta-text fi-ta-text-has-badges\">"
+        for tag in tags { html.push("<li class=\"fi-ta-text-item\"><span class=\"${table_colors(table_tone(c, tag, ""), "badge")}fi-badge fi-size-sm\">${esc(tag)}</span></li>") }
+        html.push("</ul>")
         return html
     }
     let display = if c.as_boolean { table_boolean(value) } else { value.clone() }
-    if c.icons.lookup(key) is .Some(name) {
+    let symbol = c.icons.get_cloned(key) ?? ""
+    let color = table_tone(c, key, display)
+    if symbol.is_empty() && c.as_boolean && !c.as_badge && (display == "Yes" || display == "No") {
+        symbol = if display == "Yes" { "check" } else { "x" }
+        if !c.tones.contains(key) { color = if display == "Yes" { "success" } else { "danger" } }
+    }
+    if !symbol.is_empty() {
         let label = esc(display)
-        return "<span class=\"ft-icon ft-${table_tone(c, key, display)}\" title=\"$label\">${table_icon(name)}<span class=\"ft-sr\">$label</span></span>"
+        return "<div class=\"fi-ta-icon$align\" title=\"$label\">${icon(symbol, "lg", table_colors(color, "icon").trim())}<span class=\"fi-sr-only\">$label</span></div>"
     }
     if c.as_swatch && table_hex_color(value) {
-        return "<span class=\"ft-swatch\"><span aria-hidden=\"true\" style=\"background:$value\"></span>$value</span>"
+        return "<div class=\"fi-ta-color\"><div class=\"fi-ta-color-item\" role=\"img\" aria-label=\"$value\" title=\"$value\" style=\"background-color:$value\"></div></div>"
     }
     if c.is_numeric {
         if c.currency.is_empty() { display = grouped_number(value) }
@@ -96,6 +95,7 @@ priv fn table_cell(c: Column, value: str, stored: str = "") -> str {
     }
     if !c.date_format.is_empty() { display = table_date(value, c.date_format) }
     let text = esc(display)
+    let title = ""
     if c.max_length > 0 && display.len() > c.max_length {
         let end: u64 = 0
         let length: u64 = 0
@@ -104,10 +104,18 @@ priv fn table_cell(c: Column, value: str, stored: str = "") -> str {
             length += 1
         }
         if end < display.len() {
-            text = "<span title=\"$text\">${esc(display[0..end].clone())}…</span>"
+            title = " title=\"$text\""
+            text = "${esc(display[0..end].clone().trim_end())}..."
         }
     }
     text = "${esc(c.before)}$text${esc(c.after)}"
-    if c.as_badge || c.as_boolean { return "<span class=\"ft-pill ft-${table_tone(c, key, display)}\">$text</span>" }
-    text
+    let kind = " fi-size-sm"
+    let box = if c.is_numeric { " fi-numeric" } else { "" }
+    if c.as_badge {
+        text = "<span class=\"${table_colors(color, "badge")}fi-badge fi-size-sm\">$text</span>"
+        kind = ""
+        box = " fi-ta-text-has-badges"
+    }
+    if below.is_empty() { return "<div class=\"fi-ta-text$box$align fi-ta-text-item$kind\"$title>$text</div>" }
+    "<div class=\"fi-ta-text$box$align$stacked\"><p class=\"fi-ta-text-item$kind\"$title>$text</p>$below</div>"
 }

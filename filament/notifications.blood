@@ -71,24 +71,33 @@ priv fn finish(mut app: Application, event: str, subject: str, path: str) -> htt
     redirect(path)
 }
 
-priv fn note_link(note: Notification) -> str {
-    if !note.url.starts_with("/admin/") { return "" }
-    "<a href=\"${esc(note.url)}\">Open<span class=\"fn-sr\">: ${esc(note.title)}</span></a>"
+// The icon and the text of a message. `extra` follows the text, such as links.
+priv fn note_html(note: Notification, date: str, extra: str) -> str {
+    let (name, color, symbol) = match note.tone {
+        .Success => ("Success", "success", "o-check-circle"),
+        .Warning => ("Warning", "warning", "o-exclamation-circle"),
+        .Danger => ("Error", "danger", "o-x-circle"),
+    }
+    let out = "${icon(symbol, "lg", "fi-color fi-color-$color fi-no-notification-icon")}<div class=\"fi-no-notification-main\"><div class=\"fi-no-notification-text\"><h3 class=\"fi-no-notification-title\"><span class=\"fi-sr-only\">$name: </span>${esc(note.title)}</h3>"
+    if !date.is_empty() { out.push("<time class=\"fi-no-notification-date\">$date</time>") }
+    if !note.body.is_empty() { out.push("<div class=\"fi-no-notification-body\">${esc(note.body)}</div>") }
+    out.push("</div>$extra</div>")
+    out
 }
 
-priv fn tone_name(tone: Tone) -> str {
-    match tone { .Success => "Success", .Warning => "Warning", .Danger => "Error" }
+priv fn tone_status(tone: Tone) -> str {
+    match tone { .Success => "fi-status-success", .Warning => "fi-status-warning", .Danger => "fi-status-danger" }
 }
 
 priv fn flash_html(notes: Vec<Notification>) -> str {
-    if notes.is_empty() { return "" }
-    let out = "<div class=\"toasts\">"
+    let close = "<button type=\"button\" aria-label=\"Close\" title=\"Close\" class=\"fi-icon-btn fi-no-notification-close-btn\" data-dismiss>${icon("m-x-mark")}</button>"
+    // The script fills this one in when it has an error of its own to report.
+    let out = "<template data-toast-template><div class=\"fi-no-notification fi-status-danger\" role=\"alert\" data-toast>${note_html(Notification { title: "", body: " ", tone: .Danger }, "", "")}$close</div></template>"
+    if notes.is_empty() { return out }
+    out.push("<div class=\"fi-no fi-align-end fi-vertical-align-start\" data-toasts>")
     for note in notes {
         let role = if note.tone == .Danger { "alert" } else { "status" }
-        let name = tone_name(note.tone)
-        out.push("<div class=\"notice fn-$name\" role=\"$role\"><span class=\"fn-sr\">$name: </span><strong>${esc(note.title)}</strong>")
-        if !note.body.is_empty() { out.push(" <span class=\"muted\">${esc(note.body)}</span>") }
-        out.push("</div>")
+        out.push("<div class=\"fi-no-notification ${tone_status(note.tone)}\" role=\"$role\" data-toast>${note_html(note, "", "")}$close</div>")
     }
     out.push("</div>")
     out
@@ -96,34 +105,43 @@ priv fn flash_html(notes: Vec<Notification>) -> str {
 
 priv fn inbox_button(s: Session, act: str, id: u64, last: u64, label: str) -> str {
     let target = if id == 0 { hidden("through", "$last") } else { hidden("id", "$id") }
-    "<form method=\"post\" action=\"/admin/notifications/$act\">${hidden("csrf", s.csrf)}$target<button class=\"btn\">$label</button></form>"
+    let button = if act == "clear" && id != 0 { "<button class=\"fi-icon-btn fi-no-notification-close-btn\" aria-label=\"$label\" title=\"$label\">${icon("m-x-mark")}</button>" }
+        else {
+            let color = if act == "clear" { "fi-color-danger fi-text-color-600 hover:fi-text-color-600 dark:fi-text-color-300 dark:hover:fi-text-color-300" }
+                else { "fi-color-primary fi-text-color-700 hover:fi-text-color-700 dark:fi-text-color-400 dark:hover:fi-text-color-400" }
+            "<button class=\"fi-link fi-size-sm fi-ac-link-action fi-color $color\">$label</button>"
+        }
+    "<form method=\"post\" action=\"/admin/notifications/$act\">${hidden("csrf", s.csrf)}$target$button</form>"
 }
 
+// The script shows [data-inbox-actions] and [data-inbox-list] of this page in a slide-over.
 priv fn inbox_page(app: Application, s: Session) -> http.Response {
     let list = ""
     let last: u64 = 0
     for item in app.inbox.items {
         if item.role != s.role { continue }
         last = item.id
-        let name = tone_name(item.note.tone)
         let at = std.time.utc(std.time.Timestamp { ns: item.at })
         let time = std.time.format_civil(at, "%Y-%m-%d %H:%M")
-        let state = if item.read { "" } else { "<span class=\"navbadge\">Unread</span>" }
-        let entry = "<li class=\"item fn-item fn-$name\"><div><div class=\"horizontal\"><strong>${esc(item.note.title)}</strong>$state</div>"
-        if !item.note.body.is_empty() { entry.push("<p>${esc(item.note.body)}</p>") }
-        entry.push("<p class=\"muted\"><span class=\"fn-sr\">$name, </span>$time UTC</p></div><div class=\"controls\">${note_link(item.note)}")
-        entry.push(if item.read { inbox_button(s, "unread", item.id, 0, "Mark unread") } else { inbox_button(s, "read", item.id, 0, "Mark read") })
-        entry.push(inbox_button(s, "clear", item.id, 0, "Remove"))
-        entry.push("</div></li>")
+        let (state, unread) = if item.read { ("read", "") } else { ("unread", "<span class=\"fi-sr-only\">Unread</span>") }
+        let actions = "<div class=\"fi-ac fi-no-notification-actions\">"
+        // Following a message keeps to this panel, whatever address it was given.
+        if item.note.url.starts_with("/admin/") {
+            actions.push("<a href=\"${esc(item.note.url)}\" class=\"fi-link fi-size-sm fi-ac-link-action fi-color fi-color-primary fi-text-color-700 hover:fi-text-color-700 dark:fi-text-color-400 dark:hover:fi-text-color-400\">View<span class=\"fi-sr-only\">: ${esc(item.note.title)}</span></a>")
+        }
+        actions.push(if item.read { inbox_button(s, "unread", item.id, 0, "Mark as unread") } else { inbox_button(s, "read", item.id, 0, "Mark as read") })
+        actions.push("</div>")
+        let entry = "<div role=\"listitem\" class=\"fi-no-notification-$state-ctn\">$unread<div class=\"fi-no-notification fi-inline ${tone_status(item.note.tone)}\">${note_html(item.note, "$time UTC", actions)}${inbox_button(s, "clear", item.id, 0, "Remove")}</div></div>"
         list = "$entry$list"
     }
     if last == 0 {
-        return page(200, shell(app.panel, s, "notifications", "Notifications", "", "<p class=\"card\">No notifications.</p>"))
+        let empty = "<div class=\"fi-empty-state\" data-inbox-list><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-bell-slash", "lg")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">No notifications</h2><p class=\"fi-empty-state-description\">Please check again later.</p></div></div></div>"
+        return page(200, shell(app.panel, s, "notifications", "Notifications", "", empty))
     }
-    let tools = if s.unread > 0 { inbox_button(s, "read", 0, last, "Mark all read") } else { "" }
-    tools.push(inbox_button(s, "clear", 0, last, "Clear all"))
-    let body = "<p class=\"muted fn-count\">${s.unread} unread. Everyone signed in as ${esc(s.role)} shares this list.</p><ul class=\"card fn-list\">$list</ul>"
-    page(200, shell(app.panel, s, "notifications", "Notifications", tools, body))
+    let tools = if s.unread > 0 { inbox_button(s, "read", 0, last, "Mark all as read") } else { "" }
+    tools.push(inbox_button(s, "clear", 0, last, "Clear"))
+    let body = "<section class=\"fi-section fi-section-has-header fi-no-database\"><header class=\"fi-section-header\"><p class=\"fi-section-header-description\">${s.unread} unread. Everyone signed in as ${esc(s.role)} shares this list.</p></header><div class=\"fi-section-content-ctn\"><div class=\"fi-no-notifications\" role=\"list\" aria-label=\"Notifications\" data-inbox-list>$list</div></div></section>"
+    page(200, shell(app.panel, s, "notifications", "Notifications", "<span class=\"fi-ac\" data-inbox-actions>$tools</span>", body))
 }
 
 // "through" limits a bulk change to what the page showed, so a message that
@@ -141,14 +159,4 @@ priv fn inbox_change(mut app: Application, s: Session, act: str, params: Map<str
         }
     }
     redirect("/admin/notifications")
-}
-
-priv fn notification_css() -> str {
-    r#"
-.fn-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.fn-Success{--tone:light-dark(#087452,#5ee4ae)}.fn-Warning{--tone:light-dark(#925106,#f4bd63)}.fn-Danger,.fn-Error{--tone:var(--danger)}
-.notice[class*=fn-]{border-left-color:var(--tone)}
-.fn-count{margin-bottom:12px}.fn-list{list-style:none;padding-top:6px;padding-bottom:16px}.fn-item:first-child{border-top:0}
-.fn-item>div:first-child{border-left:3px solid var(--tone);padding-left:12px;flex:1 1 240px}
-"#
 }

@@ -14,18 +14,18 @@ test "badges count only visible records and groups follow the panel order" {
             NavLink { label: "Billing", url: "https://example.com/billing", roles: ["Administrator"] },
         ]
         assert app.panel.valid()
-        let badge = "<span class=\"navbadge\">"
+        let badge = "<span class=\"fi-sidebar-item-badge-ctn\"><span class=\"fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400 fi-badge fi-size-md\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">"
         let viewer = panel_body(served(mut app, panel_actor("Viewer"), "/admin", false, []))
-        assert viewer.contains("<span>Boards</span>${badge}1</span>") && viewer.contains("<span>Posts</span>${badge}2</span>")
+        assert viewer.contains("<span class=\"fi-sidebar-item-label\">Boards</span>${badge}1</span>") && viewer.contains("<span class=\"fi-sidebar-item-label\">Posts</span>${badge}2</span>")
         assert !viewer.contains("Billing") && !viewer.contains("Audit log")
-        assert viewer.contains("<details class=\"navgroup\"><summary class=\"group\">Editorial")
+        assert viewer.contains("<details><summary class=\"fi-sidebar-group-btn\"><span class=\"fi-sidebar-group-label\">Editorial")
         assert (viewer.find("Editorial") ?? 99999) < (viewer.find("Workspace") ?? 0)
-        assert (viewer.find("Docs &lt;1&gt;") ?? 99999) < (viewer.find("<span>Posts</span>") ?? 0)
-        assert viewer.contains("href=\"https://example.com/?a=1&amp;b=2\" class=\"navlink\" target=\"_blank\" rel=\"noopener noreferrer\"")
+        assert (viewer.find("Docs &lt;1&gt;") ?? 99999) < (viewer.find("<span class=\"fi-sidebar-item-label\">Posts</span>") ?? 0)
+        assert viewer.contains("href=\"https://example.com/?a=1&amp;b=2\" class=\"fi-sidebar-item-btn\" target=\"_blank\" rel=\"noopener noreferrer\"")
         let admin = panel_body(served(mut app, panel_actor("Administrator"), "/admin/posts", false, []))
-        assert admin.contains("<span>Boards</span>${badge}2</span>") && admin.contains("<span>Posts</span>${badge}3</span>")
-        assert admin.contains("Billing") && admin.contains("<span>Audit log</span>${badge}1</span>")
-        assert admin.contains("<details class=\"navgroup\" open><summary class=\"group\">Editorial")
+        assert admin.contains("<span class=\"fi-sidebar-item-label\">Boards</span>${badge}2</span>") && admin.contains("<span class=\"fi-sidebar-item-label\">Posts</span>${badge}3</span>")
+        assert admin.contains("Billing") && admin.contains("<span class=\"fi-sidebar-item-label\">Audit log</span>${badge}1</span>")
+        assert admin.contains("<li class=\"fi-sidebar-group fi-active fi-collapsible\"><details open><summary class=\"fi-sidebar-group-btn\"><span class=\"fi-sidebar-group-label\">Editorial")
     }
 }
 
@@ -42,16 +42,16 @@ test "custom pages check the role and scope their widgets" {
         assert app.panel.valid()
         let viewer = panel_actor("Viewer")
         let about = panel_body(served(mut app, viewer, "/admin/about", false, []))
-        assert about.contains("<p class=\"card\">Static</p>") && about.contains("<h1>About &lt;us&gt;</h1>")
-        assert about.contains("href=\"/admin/about\" class=\"navlink\" aria-current=\"page\"")
+        assert about.contains("<p class=\"card\">Static</p>") && about.contains("<h1 class=\"fi-header-heading\">About &lt;us&gt;</h1>")
+        assert about.contains("href=\"/admin/about\" class=\"fi-sidebar-item-btn\" aria-current=\"page\"")
         assert !about.contains("/admin/report")
         assert served(mut app, viewer, "/admin/report", false, []).status == 403
         assert served(mut app, viewer, "/admin/about", true, []).status == 405
         assert served(mut app, viewer, "/admin/about/1", false, []).status == 404
         let editor = panel_body(served(mut app, panel_actor("Editor"), "/admin/report", false, []))
-        assert editor.contains("All posts</dt><dd>2</dd>") && !editor.contains("Entries")
+        assert editor.contains("All posts</span></div><div class=\"fi-wi-stats-overview-stat-value\">2</div>") && !editor.contains("Entries")
         let admin = panel_body(served(mut app, panel_actor("Administrator"), "/admin/report", false, []))
-        assert admin.contains("All posts</dt><dd>3</dd>") && admin.contains("Entries</dt><dd>1</dd>")
+        assert admin.contains("All posts</span></div><div class=\"fi-wi-stats-overview-stat-value\">3</div>") && admin.contains("Entries</span></div><div class=\"fi-wi-stats-overview-stat-value\">1</div>")
     }
 }
 

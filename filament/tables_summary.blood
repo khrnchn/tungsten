@@ -45,34 +45,60 @@ priv fn summary_amount(c: Column, amount: str) -> str {
 }
 
 priv fn table_summary_html(c: Column, amounts: Vec<str>) -> str {
-    let label = esc(c.label)
     let .Some(totals) = table_summary(amounts) else {
-        return "<span>$label <b>Unavailable</b></span>"
+        return "<div class=\"fi-ta-text-summary\"><span class=\"fi-ta-text-summary-label\">Sum</span><span>Unavailable</span></div>"
     }
-    let html = "<span>$label <b>${summary_amount(c, totals.sum)}</b></span>"
+    let html = "<div class=\"fi-ta-text-summary\"><span class=\"fi-ta-text-summary-label\">Sum</span><span>${summary_amount(c, totals.sum)}</span></div>"
     if c.show_summary && totals.count > 0 {
-        html.push("<span>Average <b>${summary_amount(c, totals.average)}</b></span>")
-        html.push("<span>Count <b>${totals.count}</b></span>")
-        html.push("<span>Range <b>${summary_amount(c, totals.minimum)} – ${summary_amount(c, totals.maximum)}</b></span>")
+        html.push("<div class=\"fi-ta-text-summary\"><span class=\"fi-ta-text-summary-label\">Average</span><span>${summary_amount(c, totals.average)}</span></div>")
+        html.push("<div class=\"fi-ta-text-summary\"><span class=\"fi-ta-text-summary-label\">Count</span><span>${totals.count}</span></div>")
+        html.push("<div class=\"fi-ta-range-summary\"><span class=\"fi-ta-range-summary-label\">Range</span><span>${summary_amount(c, totals.minimum)} - ${summary_amount(c, totals.maximum)}</span></div>")
     }
     html
 }
 
-priv fn table_sums(cols: Vec<Column>, page: TableSelection) -> str {
-    let all = ""
-    let current = ""
-    for c in cols {
-        if !c.has_sum { continue }
-        all.push(table_summary_html(c, page.amounts.get(c.name) ?? []))
-        if c.show_summary && page.pages > 1 {
-            let shown: Vec<str> = []
-            for row in page.rows { shown.push(row.values.get(c.name) ?? "") }
-            current.push(table_summary_html(c, shown))
-        }
-    }
-    if all.is_empty() { return "" }
+// The rows after the records: this page and all matches, or one row when they are the same.
+priv fn table_sums(cols: Vec<Column>, page: TableSelection, selectable: bool, plural: str) -> str {
+    if !cols.any({ c => c.has_sum }) { return "" }
+    let paged = page.pages > 1
+    let start = if selectable { "<td></td>" } else { "" }
     let html = ""
-    if !current.is_empty() { html.push("<div class=\"ft-sums\">This page $current</div>") }
-    html.push("<div class=\"ft-sums\">Totals for all matches $all</div>")
+    if paged {
+        html.push("<tr class=\"fi-ta-row fi-ta-summary-header-row fi-striped\">$start")
+        for i in 0..cols.len() {
+            let align = if i > 0 && cols[i].is_numeric { "fi-align-end" } else { "fi-align-start" }
+            if i == 0 { html.push("<th scope=\"col\" class=\"fi-ta-cell fi-ta-summary-header-cell $align\">Summary</th>") }
+            else if cols[i].has_sum { html.push("<th scope=\"col\" class=\"fi-ta-cell fi-ta-summary-header-cell $align\">${esc(cols[i].label)}</th>") }
+            else { html.push("<td class=\"fi-ta-cell fi-ta-summary-header-cell\"></td>") }
+        }
+        html.push("<td></td></tr>")
+    }
+    // The heading reaches up to the first total.
+    let span: u64 = 1
+    while span < cols.len() && !cols[span].has_sum { span += 1 }
+    let parts: Vec<bool> = if paged { [false, true] } else { [true] }
+    for whole in parts {
+        let heading = if !paged { "Summary" } else if whole { "All ${esc(plural)}" } else { "This page" }
+        let stripe = if paged { "" } else { " fi-striped" }
+        html.push("<tr class=\"fi-ta-row fi-ta-summary-row$stripe\">$start<th scope=\"row\" colspan=\"$span\" class=\"fi-ta-cell fi-align-start fi-ta-summary-row-heading-cell\">$heading")
+        for i in 0..cols.len() {
+            let content = ""
+            if cols[i].has_sum {
+                let shown = page.amounts.get(cols[i].name) ?? []
+                if !whole {
+                    shown = []
+                    for row in page.rows { shown.push(row.values.get(cols[i].name) ?? "") }
+                }
+                content = table_summary_html(cols[i], shown)
+            }
+            // A total in the first column shares the cell of the heading.
+            if i == 0 { html.push("$content</th>") }
+            else if i >= span {
+                let align = if cols[i].is_numeric { "fi-align-end" } else { "fi-align-start" }
+                html.push("<td class=\"fi-ta-cell $align\">$content</td>")
+            }
+        }
+        html.push("<td></td></tr>")
+    }
     html
 }

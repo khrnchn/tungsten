@@ -313,7 +313,7 @@ pub fn Query.get_as<T: sql.Row>(q: Query) -> Vec<T> needs { sql.Db } fails { Err
 }
 
 pub fn Query.first(q: Query) -> Option<Record> needs { sql.Db } fails { Error } {
-    q.clone().limit(1).get()?.get_cloned(0)
+    q.clone().limit(1, q.skipped).get()?.get_cloned(0)
 }
 
 pub fn Query.find(q: Query, id: u64) -> Option<Record> needs { sql.Db } fails { Error } {

@@ -117,7 +117,7 @@ document.addEventListener('toggle', event => {
   if (!menu.open && at >= 0) closeTo(at);
   if (!menu.open || at >= 0) return;
   closeTo(around(menu));
-  const panel = menu.matches('[data-menu]') && menu.querySelector('.fi-dropdown-panel');
+  const panel = menu.querySelector('.fi-dropdown-panel');
   if (panel) {
     // A long panel scrolls inside instead of running off the screen.
     panel.classList.add('fi-scrollable');
@@ -132,6 +132,81 @@ document.addEventListener('toggle', event => {
     },
   });
 }, true);
+
+// Which option people mean by the letters they type in a row. The same letter again goes to
+// the next one. A space counts only inside a word, otherwise the answer is null.
+function typeahead() {
+  let typed = '', timer = 0;
+  return (key, labels, from) => {
+    if (key === ' ' && !typed) return null;
+    clearTimeout(timer);
+    timer = setTimeout(() => { typed = ''; }, 600);
+    typed += key.toLowerCase();
+    const same = [...typed].every(letter => letter === typed[0]), text = same ? typed[0] : typed;
+    const order = labels.map((_, i) => (Math.max(from + same, 0) + i) % labels.length);
+    return order.find(i => labels[i].toLowerCase().startsWith(text)) ?? -1;
+  };
+}
+
+// Tab goes around inside `scope` until someone closes it.
+function keepTab(event, scope) {
+  if (event.key !== 'Tab') return;
+  const stops = all(scope, 'a[href], button, input, select, summary, [tabindex="0"]').filter(el => el.tabIndex === 0 && !el.disabled && el.checkVisibility());
+  if (document.activeElement !== stops.at(event.shiftKey ? 0 : -1)) return;
+  event.preventDefault();
+  stops.at(event.shiftKey ? -1 : 0).focus();
+}
+
+// The account menu also holds a form and the theme buttons, so it has the keys of a menu but not the role.
+const menuOf = node => node.closest?.('[data-record-menu], [data-bulk] [data-menu], .fi-user-menu');
+const menuTrigger = menu => menu.querySelector('summary, [popovertarget]');
+const menuPanel = menu => menu.querySelector('.fi-dropdown-panel');
+const seekItem = typeahead();
+// The item to focus when a menu opens, or null for the panel when a pointer opened it.
+let startItem = null;
+
+document.addEventListener('click', event => {
+  const menu = menuOf(event.target);
+  if (menu && menuTrigger(menu).contains(event.target)) startItem = event.detail ? null : startItem ?? 0;
+});
+
+document.addEventListener('toggle', event => {
+  const menu = menuOf(event.target);
+  if (!menu) return;
+  const panel = menuPanel(menu), items = all(panel, 'a[href], button:enabled');
+  panel.tabIndex = -1;
+  if (panel.checkVisibility()) (startItem === null ? panel : items.at(startItem))?.focus();
+  startItem = null;
+}, true);
+
+document.addEventListener('keydown', event => {
+  const menu = menuOf(event.target), { key } = event;
+  if (!menu || event.ctrlKey || event.metaKey || event.altKey) return;
+  const trigger = menuTrigger(menu), panel = menuPanel(menu), items = all(panel, 'a[href], button:enabled');
+  if (trigger.contains(event.target)) {
+    if (key !== 'ArrowDown' && key !== 'ArrowUp') return;
+    event.preventDefault();
+    startItem = key === 'ArrowDown' ? 0 : -1;
+    if (panel.checkVisibility()) items.at(startItem)?.focus();
+    else trigger.click();
+    return;
+  }
+  const at = items.indexOf(document.activeElement);
+  const to = { ArrowDown: at + 1, ArrowUp: Math.max(at, 0) - 1, Home: 0, End: -1 }[key];
+  if (to !== undefined) items.at(to % items.length)?.focus();
+  else if (key === 'Tab') {
+    if (!panel.matches('[role=menu]')) return;
+    // The browser then moves on from the trigger.
+    if (panel.popover) panel.hidePopover();
+    else menu.open = false;
+    return trigger.focus();
+  } else if (key.length === 1) {
+    const found = seekItem(key, items.map(item => item.getAttribute('aria-label') || item.textContent.trim()), at);
+    if (found === null) items[at]?.click();
+    else items[found]?.focus();
+  } else return;
+  event.preventDefault();
+});
 
 // Show a panel next to its trigger. The top layer keeps it clear of scroll areas
 // while it stays a child of its control, where Filament's styles look for it.
@@ -158,6 +233,7 @@ function popover(anchor, trigger, panel, closed) {
   panel.addEventListener('click', event => event.preventDefault());
   for (const type of ['input', 'change']) panel.addEventListener(type, event => event.stopPropagation());
   panel.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.matches('input')) event.preventDefault(); });
+  if (panel.matches('[role=dialog]')) panel.addEventListener('keydown', event => keepTab(event, panel));
   panel.showPopover();
   place();
   trigger.setAttribute('aria-expanded', 'true');
@@ -188,7 +264,8 @@ function combobox(trigger, anchor, multiple, read, pick, ask) {
   const name = trigger.getAttribute('aria-label');
   const list = make('ul', { role: 'listbox', id: `ui-${++ids}`, class: 'fi-dropdown-list', 'aria-label': name, 'aria-multiselectable': multiple && 'true' });
   const none = make('div', { class: 'fi-select-input-message', role: 'status' }, 'No options match your search.');
-  let shown = [], active = -1, owner = trigger, place = null, typed = '', typing = 0, asking = 0;
+  let shown = [], active = -1, owner = trigger, place = null, asking = 0;
+  const seek = typeahead();
 
   trigger.setAttribute('role', 'combobox');
   trigger.setAttribute('aria-haspopup', 'listbox');
@@ -276,16 +353,12 @@ function combobox(trigger, anchor, multiple, read, pick, ask) {
     const moves = { ArrowDown: active + 1, ArrowUp: active - 1, PageDown: active + 8, PageUp: active - 8 };
     // In a search box with text these two move the caret.
     if (owner === trigger || !owner.value) Object.assign(moves, { Home: 0, End: shown.length - 1 });
+    const found = key.length === 1 && owner === trigger ? seek(key, shown.map(option => option.label), active) : null;
     if (key in moves) activate(moves[key]);
+    else if (found !== null) { if (found >= 0) activate(found); }
     else if (key === 'Enter' || (key === ' ' && owner === trigger)) choose(active);
     else if (key === 'Tab') return closeTo(around(anchor) - 1, true);
-    else if (letter && owner === trigger) {
-      clearTimeout(typing);
-      typing = setTimeout(() => { typed = ''; }, 600);
-      typed += key.toLowerCase();
-      const found = shown.findIndex(option => option.label.toLowerCase().startsWith(typed));
-      if (found >= 0) activate(found);
-    } else return;
+    else return;
     event.preventDefault();
   }
 
@@ -556,13 +629,16 @@ function upgradeDate(native) {
         input: () => { if (/^\d+$/.test(input.value) && Number(input.value) < size) store(Number(input.value)); },
         blur: () => { input.value = timeOf().split(':')[at] || ''; },
         keydown: event => {
-          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+          const now = Number(input.value || 0);
+          const next = { ArrowUp: now + 1, ArrowDown: now + size - 1, Home: 0, End: size - 1 }[event.key];
+          if (next === undefined) return;
           event.preventDefault();
-          store((Number(input.value || 0) + (event.key === 'ArrowUp' ? 1 : size - 1)) % size);
+          store(next % size);
           input.value = timeOf().split(':')[at];
         },
       });
       input.value = timeOf().split(':')[at] || '';
+      if (input.value) input.setAttribute('aria-valuenow', Number(input.value));
       return input;
     };
     const hour = hasTime && part('Hour', 24, 0), minute = hasTime && part('Minute', 60, 1);
@@ -570,15 +646,6 @@ function upgradeDate(native) {
     const clock = `${two(now.getHours())}:${two(now.getMinutes())}`;
     const panel = make('div', {
       class: 'ui-pop fi-fo-date-time-picker-panel', role: 'dialog', 'aria-label': `Choose ${name}`,
-      keydown: event => {
-        // Tab goes around inside the panel until someone closes it.
-        const stops = all(panel, 'button, input, select, [tabindex="0"]').filter(el => el.tabIndex === 0 && !el.disabled);
-        const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
-        if (event.key === 'Tab' && document.activeElement === edge) {
-          event.preventDefault();
-          (event.shiftKey ? stops[stops.length - 1] : stops[0]).focus();
-        }
-      },
     },
       hasDay ? make('div', { class: 'fi-fo-date-time-picker-panel-header' }, month, year) : null,
       hasDay ? about : null,
@@ -627,7 +694,7 @@ function hsvOf(hex) {
   return [hue * 60, high ? range / high : 0, high];
 }
 
-// The native control becomes the hex text field. Unlike before it can also be empty.
+// The native control becomes the hex text field, which can also be empty.
 function upgradeColor(native) {
   const name = nameOf(native);
   const start = native.getAttribute('value') || '';
@@ -691,7 +758,7 @@ function upgradeColor(native) {
       pointermove: drag,
       keydown: event => {
         const by = event.shiftKey ? 0.1 : 0.01;
-        const move = { ArrowLeft: [-by, 0], ArrowRight: [by, 0], ArrowUp: [0, by], ArrowDown: [0, -by] }[event.key];
+        const move = { ArrowLeft: [-by, 0], ArrowRight: [by, 0], ArrowUp: [0, by], ArrowDown: [0, -by], Home: [-1, 0], End: [1, 0] }[event.key];
         if (!move) return;
         event.preventDefault();
         saturation = unit(saturation + move[0]);
@@ -745,11 +812,14 @@ function upgradeMarkdown(native) {
     class: 'editor-toolbar', role: 'toolbar', 'aria-label': `Format ${nameOf(native)}`,
     mousedown: event => event.preventDefault(),
     keydown: event => {
-      const tools = all(bar, 'button'), step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-      if (!step) return;
+      const tools = all(bar, 'button'), at = tools.indexOf(document.activeElement);
+      const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: -1 }[event.key];
+      if (to === undefined) return;
       event.preventDefault();
-      tools[(tools.indexOf(document.activeElement) + step + tools.length) % tools.length].focus();
+      tools.at(to % tools.length).focus();
     },
+    // Tab comes back to the button that was used last.
+    focusin: event => all(bar, 'button').forEach(el => { el.tabIndex = el === event.target ? 0 : -1; }),
   },
     tool('bold', 'Bold', wrap('**', '**')), tool('italic', 'Italic', wrap('_', '_')), tool('link', 'Link', wrap('[', '](https://)')), gap(),
     tool('heading', 'Heading', lines(() => '## ')), gap(),
@@ -883,7 +953,7 @@ function rememberFocus(el) {
   const table = el?.closest('[data-table]');
   if (!native || native === document.body) return () => {};
   const index = all(document, '[data-table]').indexOf(table);
-  const key = node => [node.tagName, node.getAttribute('name'), node.getAttribute('form'), node.getAttribute('name') ? '' : node.textContent].join('|');
+  const key = node => [node.tagName, node.getAttribute('name'), node.getAttribute('form'), node.getAttribute('name') ? '' : node.getAttribute('aria-label') || node.textContent].join('|');
   const wanted = key(native), { selectionStart, selectionEnd } = native;
   return () => {
     const scope = all(document, '[data-table]')[index] || document.getElementById('main');
@@ -1194,6 +1264,9 @@ const targetOf = (form, submitter) => {
 };
 
 async function openDialog(trigger, url, options, giveUp) {
+  // An item cannot have the focus back once its menu is closed.
+  const menu = menuOf(trigger);
+  if (menu) trigger = menuTrigger(menu);
   if (trigger.getAttribute('aria-busy')) return;
   trigger.setAttribute('aria-busy', 'true');
   let fresh;
@@ -1249,6 +1322,9 @@ function fillDialog(dialog, fresh) {
   const heading = modal.querySelector('.fi-modal-heading');
   heading.id = `ui-${++ids}`;
   dialog.setAttribute('aria-labelledby', heading.id);
+  const about = modal.querySelector('.fi-modal-description');
+  if (about) dialog.setAttribute('aria-describedby', about.id = `ui-${++ids}`);
+  else dialog.removeAttribute('aria-describedby');
   dialog.replaceChildren(modal);
   upgrade(modal);
   const invalid = modal.querySelector('[aria-invalid=true]:not(.ui-native)');
@@ -1414,21 +1490,31 @@ async function changeRows(form, submitter) {
 
 // ---------------------------------------------------------------- Messages
 
+// Close a message. The focus moves to the next one, or to the page after the last.
+function dismiss(note) {
+  const region = note.parentElement, focused = note.contains(document.activeElement);
+  const next = note.nextElementSibling || note.previousElementSibling;
+  note.remove();
+  if (!next) region?.remove();
+  if (focused) (next?.querySelector('[data-dismiss]') || document.getElementById('main')).focus({ preventScroll: true });
+}
+
 function toasts(notes) {
   let region = document.querySelector('[data-toasts]');
-  if (!region) document.getElementById('main').prepend(region = make('div', { class: 'fi-no fi-align-end fi-vertical-align-start', 'data-toasts': '' }));
+  if (!region) document.getElementById('main').prepend(region = make('div', { class: 'fi-no fi-align-end fi-vertical-align-start', role: 'region', 'aria-label': 'Messages', 'data-toasts': '' }));
   region.append(...notes.map(note => document.adoptNode(note)));
   all(region, '[data-toast]').filter(note => !note.shown).forEach(note => {
     let timer = 0;
     const wait = () => {
       clearTimeout(timer);
       // Warnings and errors stay until someone closes them.
-      if (note.matches('.fi-status-success') && !note.matches(':hover, :focus-within')) timer = setTimeout(() => note.remove(), 6000);
+      if (note.matches('.fi-status-success') && !note.matches(':hover, :focus-within')) timer = setTimeout(() => dismiss(note), 6000);
     };
     note.shown = true;
     note.classList.add('fi-transition-enter-start');
     setTimeout(() => note.classList.remove('fi-transition-enter-start'), 20);
-    note.querySelector('[data-dismiss]').addEventListener('click', () => note.remove());
+    note.querySelector('[data-dismiss]').addEventListener('click', () => dismiss(note));
+    note.addEventListener('keydown', event => { if (event.key === 'Escape') dismiss(note); });
     for (const type of ['mouseenter', 'mouseleave', 'focusin']) note.addEventListener(type, wait);
     note.addEventListener('focusout', () => setTimeout(wait));
     wait();
@@ -1499,16 +1585,29 @@ function searchAll(input) {
     }
     list.replaceChildren(...fresh.doc.querySelector('[data-results]').childNodes);
     const count = all(list, 'a').length;
-    say(count ? `${count} results` : list.textContent);
+    say(count ? `${count} ${count === 1 ? 'result' : 'results'}` : list.textContent);
   }, 500);
 }
 
 document.addEventListener('keydown', event => {
-  const field = event.target.closest?.('.fi-global-search'), step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-  if (!field || !step) return;
-  const stops = [field.querySelector('input'), ...all(field, '[data-search-results] a')];
+  const field = event.target.closest?.('.fi-global-search');
+  if (!field) return;
+  const stops = [field.querySelector('input'), ...all(field, '[data-search-results] a')], at = stops.indexOf(document.activeElement);
+  const moves = { ArrowDown: at + 1, ArrowUp: at - 1 };
+  // In the text field these two move the caret.
+  if (at > 0) Object.assign(moves, { Home: 1, End: stops.length - 1 });
+  if (!(event.key in moves)) return;
   event.preventDefault();
-  stops[Math.max(0, Math.min(stops.indexOf(document.activeElement) + step, stops.length - 1))].focus();
+  stops[Math.max(0, Math.min(moves[event.key], stops.length - 1))].focus();
+});
+
+// The tabs of a form are radio buttons, which already have the arrow keys.
+document.addEventListener('keydown', event => {
+  if (!event.target.matches?.('[data-tab]') || !['Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const tab = all(event.target.closest('[role=radiogroup]'), '[data-tab]').at(event.key === 'Home' ? 0 : -1);
+  tab.focus();
+  tab.click();
 });
 
 // ---------------------------------------------------------------- Events
@@ -1531,15 +1630,20 @@ document.addEventListener('click', event => {
   else if (link.dataset.sidebar === 'open') {
     sidebar.classList.add('fi-sidebar-open');
     link.setAttribute('aria-expanded', 'true');
+    const stay = event => keepTab(event, sidebar);
+    sidebar.addEventListener('keydown', stay);
     layers.push({
       anchor: link,
       owns: node => sidebar.contains(node),
       close(refocus) {
         sidebar.classList.remove('fi-sidebar-open');
+        sidebar.removeEventListener('keydown', stay);
         link.setAttribute('aria-expanded', 'false');
         if (refocus) link.focus();
       },
     });
+    // It fades in, and nothing can have the focus in the first frame of that.
+    sidebar.getAnimations().find(change => change.transitionProperty === 'visibility')?.finish();
     sidebar.querySelector('a').focus();
   } else if (link.dataset.sidebar === 'close') closeTo(0);
   else if (link.hasAttribute('data-inbox')) fetchPage(link.href).then(fresh => openInbox(link, fresh), () => location.assign(link.href));
@@ -1564,8 +1668,7 @@ document.addEventListener('submit', event => {
     row.previousElementSibling?.before(row);
     (row.previousElementSibling ? submitter : row.querySelector('input[type=checkbox]')).focus();
     say('Column moved up');
-  }
-  else if (form.matches('[data-reorder]')) moveRecord(form, submitter.value, submitter.dataset.move);
+  } else if (form.matches('[data-reorder]')) moveRecord(form, submitter.value, submitter.dataset.move);
   // The answer is a file, so there is no page to wait for.
   else if (dialog && /\/export(\/options)?$/.test(targetOf(form, submitter))) return void setTimeout(() => dialog.close());
   else if (dialog?.matches('.fi-no-database')) changeInbox(dialog, form, submitter);
@@ -1663,6 +1766,14 @@ function upgrade(scope) {
     section.addEventListener('toggle', () => {
       try { localStorage.setItem(key, String(!section.open)); } catch {}
     });
+  });
+  // Without this script these are plain lists of links and buttons, so the server gives them no menu roles.
+  all(scope, '[data-record-menu], [data-bulk] [data-menu]').forEach(menu => {
+    const trigger = menuTrigger(menu), panel = menuPanel(menu);
+    trigger.setAttribute('aria-haspopup', 'menu');
+    panel.setAttribute('role', 'menu');
+    panel.setAttribute('aria-label', trigger.getAttribute('aria-label') || trigger.textContent.trim());
+    all(panel, 'a, button').forEach(item => { item.setAttribute('role', 'menuitem'); item.tabIndex = -1; });
   });
   // Filament keeps the browser's own select in and around tables.
   fresh('select:not([data-table] *)').forEach(upgradeSelect);

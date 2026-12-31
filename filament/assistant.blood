@@ -22,6 +22,9 @@ priv enum TurnKind { Person, Model, Tools, Problem }
 priv struct AssistantTurn {
     kind: TurnKind
     text: str = ""
+    // When a person asked. It goes with the question and not into the instructions,
+    // because Anthropic refuses its own answers after an earlier part has changed.
+    at: str = ""
     raw: str = "[]"
     results: Vec<ToolResult> = []
 }
@@ -145,7 +148,7 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
                 }
                 if error.is_empty() {
                     settle(mut talk, 0, .Dropped, "Not confirmed")
-                    talk.turns.push(AssistantTurn { kind: .Person, text })
+                    talk.turns.push(AssistantTurn { kind: .Person, text, at: s.now.clone() })
                     talk.questions += 1
                     a.last_id += 1
                     talk.run = a.last_id
@@ -326,16 +329,7 @@ priv fn conversation_html(talk: Conversation, s: Session, now: i64, error: str, 
 priv fn proposal_html(p: Proposal, url: str, s: Session, now: i64) -> str {
     let open = p.state == .Open && now < p.expires
     let note = if open { "Nothing is saved until you confirm." } else if p.state == .Open { "Expired" } else { esc(p.outcome) }
-    let content = ""
-    if !p.changes.is_empty() {
-        content.push("<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Field</th>${if p.record > 0 { "<th scope=\"col\">Before</th>" } else { "" }}<th scope=\"col\">After</th></tr></thead><tbody>")
-        for c in p.changes {
-            content.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(c.label)}</div>")}</td>")
-            if p.record > 0 { content.push("<td>${entry("Before", c.before)}</td>") }
-            content.push("<td>${entry("After", c.after)}</td></tr>")
-        }
-        content.push("</tbody></table></div>")
-    }
+    let content = if p.changes.is_empty() { "" } else { change_table(if p.record > 0 { "Before" } else { "" }, "After", p.changes) }
     if open {
         let label = if p.deletes { "Delete" } else if p.record > 0 { "Save changes" } else { "Create" }
         content.push("<div class=\"fi-ac fi-align-start\">${assistant_button(s, "confirm", p.id, if p.deletes { "danger" } else { "primary" }, label, p.title)}${assistant_button(s, "discard", p.id, "gray", "Discard", p.title)}</div>")

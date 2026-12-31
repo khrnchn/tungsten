@@ -83,6 +83,18 @@ test "bars and doughnuts count every group and escape labels" {
     }
 }
 
+test "a list of bars adds up the measured number" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let records: Vec<marrow.Record> = [
+            dated_record(1, "2027-01-01", "1", "Many"), dated_record(2, "2027-01-01", "2", "Many"), dated_record(3, "2027-01-01", "12", "Large"),
+        ]
+        let html = draw(chart("items", "By kind", "kind").measure("amount", "RM "), records)?
+        assert html.contains("<dt>Large</dt><dd>RM 12<") && html.contains("<dt>Many</dt><dd>RM 3<")
+        assert (html.find("Large") ?? 99999) < (html.find("Many") ?? 0)
+        assert draw(chart("items", "By kind", "kind").measure("amount", ""), [dated_record(1, "2027-01-01", "bad")])?.contains("Unavailable")
+    }
+}
+
 test "charts explain data they cannot draw" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let ring = doughnut_chart("items", "Ring", "kind").measure("amount", "")

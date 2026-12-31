@@ -99,15 +99,8 @@ priv fn row_menu(r: Resource, s: Session, base: str, row: marrow.Record, writabl
         items.push(menu_item(tag, a.label, a.color, a.symbol))
     }
     if r.can(s, .Delete, row) { items.push(menu_item("a href=\"$path/delete\" data-modal", "Delete", "danger", "m-trash")) }
-    action_menu(items, "Actions for record ${row.id}", "actions-${r.slug}-${row.id}")
-}
-
-priv fn action_menu(items: str, label: str, id: str = "") -> str {
-    let dots = icon("m-ellipsis-vertical")
-    if !id.is_empty() {
-        return "<div class=\"fi-dropdown\" data-record-menu><button class=\"fi-dropdown-trigger fi-icon-btn fi-size-md\" type=\"button\" popovertarget=\"$id\" aria-label=\"${esc(label)}\">$dots</button><div class=\"fi-dropdown-panel fi-scrollable\" id=\"$id\" popover><div class=\"fi-dropdown-list\">$items</div></div></div>"
-    }
-    "<details class=\"fi-dropdown\" data-menu><summary class=\"fi-dropdown-trigger ${btn("gray")}\">$dots<span>${esc(label)}</span></summary><div class=\"fi-dropdown-panel fi-width-xs\"><div class=\"fi-dropdown-list\">$items</div></div></details>"
+    let id = "actions-${r.slug}-${row.id}"
+    "<div class=\"fi-dropdown\" data-record-menu><button class=\"fi-dropdown-trigger fi-icon-btn fi-size-md\" type=\"button\" popovertarget=\"$id\" aria-label=\"Actions for record ${row.id}\">${icon("m-ellipsis-vertical")}</button><div class=\"fi-dropdown-panel fi-scrollable\" id=\"$id\" popover><div class=\"fi-dropdown-list\">$items</div></div></div>"
 }
 
 priv fn table_search(name: str, label: str, value: str) -> str {
@@ -125,7 +118,7 @@ priv fn table_toolbar(cols: Vec<Column>, page: TableSelection, base: str, access
     if access.exportable { bulk.push(bulk_item("$base/bulk/export", "Export selected", "gray", "down", false)) }
     if access.deletable { bulk.push(bulk_item("$base/bulk", "Delete selected", "danger", "m-trash", true)) }
     if !bulk.is_empty() {
-        let buttons = if page.rows.is_empty() { "" } else { action_menu(bulk, "Bulk actions") }
+        let buttons = if page.rows.is_empty() { "" } else { "<details class=\"fi-dropdown\" data-menu><summary class=\"fi-dropdown-trigger ${btn("gray")}\">${icon("m-ellipsis-vertical")}<span>Bulk actions</span></summary><div class=\"fi-dropdown-panel fi-width-xs\"><div class=\"fi-dropdown-list\">$bulk</div></div></details>" }
         start.push("<div class=\"fi-ta-actions fi-align-start fi-wrapped\" data-bulk data-sync=\"bulk\">$buttons</div>")
     }
     if access.exportable {

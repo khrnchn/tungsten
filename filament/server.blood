@@ -134,11 +134,12 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
     if host != "127.0.0.1:${gate.port}" && host != "localhost:${gate.port}" { return http.Response.status(400) }
     let post = req.method() == .Post
     let content = req.header("Content-Type") ?? ""
-    let multipart_form = post && std.text.eq_ignore_ascii_case(content.split(";")[0].trim(),"multipart/form-data")
+    let kind = std.text.lower(content.split(";")[0].trim())
+    let multipart_form = post && kind == "multipart/form-data"
     if post {
         let origin = req.header("Origin") ?? ""
         if !origin.is_empty() && origin != "http://$host" { return http.Response.status(403) }
-        if !multipart_form && content.split(";")[0] != "application/x-www-form-urlencoded" { return http.Response.status(415) }
+        if !multipart_form && kind != "application/x-www-form-urlencoded" { return http.Response.status(415) }
     }
     let path = std.text.from_utf8_slice(req.path()) ?? { return http.Response.status(400) }
     if path == "/panel.js" || path == "/filament.css" || path == "/inter.woff2" {

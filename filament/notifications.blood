@@ -16,9 +16,8 @@ pub struct Notification {
 priv fn finish(mut app: Application, event: str, subject: str, path: str) -> http.Response {
     let title = match event {
         "created" => "Record created.",
-        "saved" => "Changes saved.",
+        "saved" | "cell" => "Changes saved.",
         "deleted" => "Selection deleted.",
-        "cell" => "Changes saved.",
         "undone" => "Change undone.",
         "trashed" => "Selection moved to the trash.",
         "restored" => "Selection restored from the trash.",
@@ -56,7 +55,7 @@ priv fn flash_html(notes: Vec<Notification>) -> str {
     // The script fills this one in when it has an error of its own to report.
     let out = "<template data-toast-template><div class=\"fi-no-notification fi-status-danger\" role=\"alert\" data-toast>${note_html(Notification { title: "", body: " ", tone: .Danger }, "", "")}$close</div></template>"
     if notes.is_empty() { return out }
-    out.push("<div class=\"fi-no fi-align-end fi-vertical-align-start\" data-toasts>")
+    out.push("<div class=\"fi-no fi-align-end fi-vertical-align-start\" role=\"region\" aria-label=\"Messages\" data-toasts>")
     for note in notes {
         let role = if note.tone == .Danger { "alert" } else { "status" }
         out.push("<div class=\"fi-no-notification ${tone_status(note.tone)}\" role=\"$role\" data-toast>${note_html(note, "", "")}$close</div>")

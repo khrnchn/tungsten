@@ -8,7 +8,7 @@ priv fn problem(panel: Panel, s: Session, status: u16, message: str) -> http.Res
         413 => "Too many values",
         _ => "Unable to complete request",
     }
-    let content = "<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">${esc(message)}</p></div></div></div><div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"/admin\">Back to dashboard</a></div>"
+    let content = "${alert(message)}<div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"/admin\">Back to dashboard</a></div>"
     page(status, shell(panel, s, "-", title, "", content))
 }
 
@@ -127,13 +127,13 @@ priv fn newer_version(app: Application, r: Resource, fields: Vec<Field>, row: ma
         let who = if version.actor.is_empty() { "Someone" } else { version.actor.clone() }
         if !people.contains(who) { people.push(who) }
     }
-    let changes = ""
+    let changes: Vec<Change> = []
     for f in fields {
         if !disclosed(f) || (!withheld.contains(f.name) && field_value(f, started, false) == field_value(f, row.values, false)) { continue }
-        changes.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</div>")}</td><td>${entry("Saved now", history_value(r, f, row.values))}</td><td>${entry("Yours", history_value(r, f, input))}</td></tr>")
+        changes.push(Change { label: f.label.clone(), before: history_value(r, f, row.values), after: history_value(r, f, input) })
     }
     let table = if changes.is_empty() { "<p class=\"fi-sc-text\">No visible fields changed.</p>" }
-        else { "<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Saved now</th><th scope=\"col\">Yours</th></tr></thead><tbody>$changes</tbody></table></div>" }
+        else { change_table("Saved now", "Yours", changes) }
     let reload = "<a class=\"${btn("gray")}\" href=\"${r.base()}/${row.id}/edit\">Reload the record</a>"
     "${alert("${std.text.join(people, ", ")} changed this record while you were editing it. Your input is still below and nothing was saved.")}${page_section("Changed in the meantime", "Save anyway to replace these values with yours, or reload the record to drop your input.", reload, table)}"
 }
@@ -157,7 +157,7 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record,
         f.file_stored = row.values.get(f.name) ?? ""
     }
     let html = "<form class=\"fi-sc-form\" data-record-form$dirty novalidate method=\"post\"$encoding action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}$newer"
-    if !errors.is_empty() { html.push("<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">Check the highlighted fields.</p></div></div></div>") }
+    if !errors.is_empty() { html.push(alert("Check the highlighted fields.")) }
     for f in mut fields {
         if f.kind != "password" || f.locked { continue }
         let kept = stored_password(f, row.values)

@@ -146,7 +146,7 @@ priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.
     let input = params.clone()
     let active = form_state(r.fields,form_input(r.fields,params,""),false)
     // Without a save the form comes back first, so its files are neither judged nor stored.
-    let returning = !(params.get("@rows") ?? "").is_empty() || (creating && params.contains("@go")) || (!creating && revision(params) < row.revision)
+    let returning = !(params.get("@rows") ?? "").is_empty() || (creating && params.contains("@go")) || (!creating && sent_revision(params) < row.revision)
     let errors: Map<str,str> = []
     let accepted: Vec<(str, u64)> = []
     for f in r.fields {

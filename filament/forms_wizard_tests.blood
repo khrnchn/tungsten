@@ -73,3 +73,32 @@ test "wizard steps are refused where they could lose input" {
     panel.resources[0].actions.push(action("wizard", "Wizard").ask(field("name", "Name", "text").step("One")))
     assert !panel.valid()
 }
+
+test "a wizard stores files only when it saves" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let notes = Resource {
+            slug: "notes", title: "name", singular: "Note", plural: "Notes",
+            fields: [
+                field("name", "Name", "text").required().step("Note"),
+                field("doc", "Document", "file").accept(["text/plain"]).step("Files"),
+            ],
+            columns: [column("name", "Name")],
+        }
+        let panel = Panel { brand: "Notes", resources: [notes] }
+        assert panel.valid()
+        let app = panel.start()?
+        app.open_uploads(dir.join("files")?)?
+        let user = panel_actor("Administrator")
+        let doc: Vec<FilePart> = [FilePart { field: "doc", name: "a.txt", data: std.bytes.of_str("private") }]
+        let back = dispatch(mut app, user, "/admin/notes/create", true, panel_values("@step=1&@go=0&name=One"), doc)?
+        assert back.status == 200 && panel_body(back).contains("name=\"@step\" value=\"0\"")
+        assert std.sys.Fs.list(app.uploads)?.is_empty()
+        assert dispatch(mut app, user, "/admin/notes/create", true, panel_values("@step=1&name=One"), doc)?.status == 303
+        assert std.sys.Fs.list(app.uploads)?.len() == 1
+        // Only a new record has steps, so a save cannot use them to skip the checks of a file.
+        let bad: Vec<FilePart> = [FilePart { field: "doc", name: "a.png", data: std.bytes.of_str("no image") }]
+        assert dispatch(mut app, user, "/admin/notes/1/edit", true, panel_values("@go=1&revision=1&name=One"), bad)?.status == 422
+    }
+}

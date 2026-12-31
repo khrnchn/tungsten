@@ -3,7 +3,7 @@ namespace filament
 priv fn fetch_as(state: std.sync.Mutex<Runtime>, target: str, known: str) -> http.TestRes needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
     let questions = std.sync.Channel.new<AssistantJob>(0)
     defer questions.release()
-    provide { PanelServer(state, questions) } { http.call_exchange(http.TestReq.get(target).host("127.0.0.1:9000").header("If-None-Match", known)) }
+    provide { http.SseHub.None, PanelServer(state, questions) } { http.call_exchange(http.TestReq.get(target).host("127.0.0.1:9000").header("If-None-Match", known)) }
 }
 
 test "the script is served once, checked on every use and allowed by the policy" {

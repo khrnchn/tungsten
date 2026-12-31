@@ -46,6 +46,8 @@ dialog{width:100%;height:100%;max-width:none;max-height:none;background:none;col
 dialog .fi-modal-window{animation:ui-window .3s}dialog .fi-modal-close-overlay{animation:ui-fade .3s}
 @keyframes ui-window{from{scale:.95;opacity:0}}@keyframes ui-fade{from{opacity:0}}
 dialog [aria-busy] .fi-modal-footer{opacity:.7;pointer-events:none}
+.ui-progress{position:fixed;inset:0 0 auto;z-index:60;height:3px;background:var(--primary-500);transform-origin:0 0;animation:ui-progress 8s cubic-bezier(.1,.7,.2,1) forwards}@keyframes ui-progress{from{scale:0 1}to{scale:.95 1}}
+[data-news] .fi-no-notification-actions{display:flex}
 @media(pointer:coarse){.fi-fo-date-time-picker-calendar-day{min-height:2.25rem;align-content:center}.fi-fo-date-time-picker-panel{min-width:20rem}}
 @media(forced-colors:active){.fi-tabs-item:has(:checked),.fi-select-input-option[data-active]{outline:2px solid Highlight;outline-offset:-2px}input.fi-toggle{appearance:auto}}
 

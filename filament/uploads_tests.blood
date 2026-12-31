@@ -189,7 +189,7 @@ priv fn upload_request(state: std.sync.Mutex<Runtime>, move req: http.TestReq) -
     needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Random } {
     let questions = std.sync.Channel.new<AssistantJob>(0)
     defer questions.release()
-    provide { PanelServer(state, questions) } { http.call_exchange(req) }
+    provide { http.SseHub.None, PanelServer(state, questions) } { http.call_exchange(req) }
 }
 
 test "uploads never serve a symlink or content changed after the save" {

@@ -827,7 +827,7 @@ priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, error
             let header = "<div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h3 class=\"fi-section-header-heading\">${esc(first.heading)}</h3>$about</div></div>"
             let body = "<div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><div $grid>$content</div></div></div>"
             let aside = if first.container == "aside" { " fi-aside" } else { "" }
-            let persist = if first.remember && !wrong && !changed { " data-collapse=\"${esc(first.name)}${esc(key)}\"" } else { "" }
+            let persist = if first.remember && !wrong && !changed { " data-remember=\"${esc(first.name)}${esc(key)}\"" } else { "" }
             let open = if first.folding == "open" || wrong || changed { " open" } else { "" }
             let section = if first.folding.is_empty() { "<section class=\"fi-section fi-section-has-header$aside\"><header class=\"fi-section-header\">$header</header>$body</section>" }
                 else { "<details class=\"fi-section fi-section-has-header$aside fi-collapsible\"$open$persist><summary class=\"fi-section-header\">$header<span class=\"fi-icon-btn fi-size-md fi-section-collapse-btn\">${icon("m-chevron-up")}</span></summary>$body</details>" }

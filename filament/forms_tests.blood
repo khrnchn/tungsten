@@ -549,10 +549,10 @@ test "layout groups share spans, fieldsets, notices and persistent sections" {
         assert html.contains("fi-sc-fieldset fi-fieldset\"><legend>Address &amp; area</legend>")
         assert html.contains("--cols-lg: repeat(3,") && html.contains("--col-span-lg: span 2 / span 2")
         assert html.contains("fi-callout-heading\">Check &lt;post&gt;") && html.contains("No &lt;markup&gt;")
-        assert html.contains("fi-section-has-header fi-collapsible\" data-collapse=\"more\"")
+        assert html.contains("fi-section-has-header fi-collapsible\" data-remember=\"more\"")
     }
     let failed = render_fields(fields, values, validate(fields,values))
-    assert failed.contains("fi-collapsible\" open>") && !failed.contains("data-collapse=")
+    assert failed.contains("fi-collapsible\" open>") && !failed.contains("data-remember=")
     assert render_fields([field("x","X","text").section("Side").aside()], [], []).contains("fi-section-has-header fi-aside\"><header")
     assert !fields_valid([field("x","X","text").columns(3).column_span(4)])
     assert !fields_valid([field("x","X","text").section("Side").aside().collapsible()])

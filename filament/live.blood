@@ -1,0 +1,88 @@
+namespace filament
+
+const STREAM_ROUTE: u32 = 1000
+const STREAMS: u64 = 96
+// Browsers open six connections to a server at most, so the last two stay free for pages.
+const STREAMS_PER_SESSION: u64 = 4
+// A client that leaves this many bytes unread is cut off.
+const STREAM_QUEUE: u64 = 4096
+const STREAM_CHECK_MS: u64 = 2000
+
+priv struct LiveStream {
+    conn: http.ConnId
+    session: u64
+}
+
+/// The open pages that hear about changes. They only learn which resource
+/// changed, and ask for their own page again, with their own access.
+priv struct Live {
+    // Counts the changes. A page carries the number it was made at.
+    version: u64 = 0
+    streams: Vec<LiveStream> = []
+}
+
+/// What to tell the streams once the lock is free.
+priv struct News {
+    version: u64
+    topics: Vec<str>
+    opened: Option<http.ConnId>
+    ended: Vec<http.ConnId> = []
+}
+
+// GET /live, after the same checks as a page. Whoever may list a resource hears about it.
+priv fn open_stream(mut app: Application, s: Session, conn: http.ConnId) -> http.Response needs { http.SseHub } {
+    let mine = app.live.streams.count { stream => stream.session == s.id }
+    if mine >= STREAMS_PER_SESSION || app.live.streams.len() >= STREAMS { return http.Response.status(503) }
+    app.live.streams.push(LiveStream { conn, session: s.id })
+    // While the lock is held, or a change right after this would reach nobody.
+    let _ = http.SseHub.subscribe(conn, "notifications/${s.account.id}")
+    if s.account.role == "Administrator" { let _ = http.SseHub.subscribe(conn, "users") }
+    for r in app.panel.resources {
+        if r.offers(s, .List) { let _ = http.SseHub.subscribe(conn, r.slug) }
+    }
+    http.Response.status(200).with_content_type("text/event-stream")
+}
+
+/// Collect what the current request changed. `check` also looks for streams whose session is over.
+priv fn take_news(mut app: Application, check: bool) -> News needs { std.sys.Clock, sql.Db } fails { marrow.Error } {
+    let topics = std.mem.take(mut app.changed)
+    topics.sort()
+    topics.dedup()
+    if !topics.is_empty() { app.live.version += 1 }
+    let ended: Vec<http.ConnId> = []
+    if check && !app.live.streams.is_empty() {
+        let now = std.time.wall_ns() / 1000000000
+        let open: Set<u64> = Set.new()
+        for row in app.accounts.schema.query("panel_sessions").pick(["account"])
+            .where_sql(sql"t.expires > $now and exists (select 1 from panel_accounts a where a.id = t.account and a.disabled = 0)").get()? {
+            let _ = open.insert(row.id)
+        }
+        for stream in app.live.streams { if !open.contains(stream.session) { ended.push(stream.conn) } }
+        app.live.streams.retain { stream => open.contains(stream.session) }
+    }
+    News { version: app.live.version, topics, opened: .None, ended }
+}
+
+/// Call this without the lock, because it wakes the thread of the server.
+priv fn tell(news: News) needs { http.SseHub } {
+    let id = "${news.version}"
+    if news.opened is .Some(conn) { let _ = http.SseHub.push_to(conn, http.SseFrame { event: "ready", id: id.clone(), data: "" }) }
+    for conn in news.ended {
+        http.SseHub.unsubscribe_all(conn)
+        let _ = http.SseHub.push_to(conn, http.SseFrame { event: "ended", data: "session" })
+        // The server closes a stream only for a full queue, so this fills it.
+        let _ = http.SseHub.push_to(conn, http.SseFrame.data(std.text.repeat(".", STREAM_QUEUE)))
+    }
+    for topic in news.topics {
+        let _ = http.SseHub.publish(topic, http.SseFrame { event: "change", id: id.clone(), data: topic.split("/")[0].clone() })
+    }
+}
+
+/// Ends the streams of sessions that ran out while nobody sent anything.
+priv layer StreamCheck(state: std.sync.Mutex<Runtime>): http.Ticker needs { std.sys.Clock, sql.Db, http.SseHub } {
+    fn on_tick(now_ms: u64) -> http.TickAction {
+        let news = try { state.with { mut run => take_news(mut run.app, true)? } }
+        if news.ok() is .Some(found) { tell(found) }
+        .Continue
+    }
+}

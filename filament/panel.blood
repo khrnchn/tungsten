@@ -70,6 +70,9 @@ pub struct Application {
     priv table_views: Map<u64,Map<str,str>> = []
     // Messages from the current request. The server empties this after every request.
     priv outbox: Vec<Notification> = []
+    // Resources that the current request wrote to. The server empties this too.
+    priv changed: Vec<str> = []
+    priv live: Live = Live {}
 }
 
 pub fn Panel.start(move panel: Panel) -> Application needs { sql.Db } fails { std.sys.IoError } {

@@ -37,16 +37,19 @@ pub fn Action.ask(move a: Action, move f: Field) -> Action {
 }
 
 pub fn Action.confirm(move a: Action, text: str) -> Action { Action { prompt: text.clone(), ..a } }
-pub fn Action.destructive(move a: Action) -> Action { Action { danger: true, ..a } }
+pub fn Action.destructive(move a: Action) -> Action { Action { danger: true, color: "danger", ..a } }
 pub fn Action.admin_only(move a: Action) -> Action { Action { admins_only: true, ..a } }
 pub fn Action.bulk(move a: Action) -> Action { Action { for_selection: true, ..a } }
 
+/// Icon and color show in menus. See icon_key for the names.
 pub fn Action.icon(move a: Action, name: str) -> Action { Action { symbol: name.clone(), ..a } }
 pub fn Action.tone(move a: Action, color: str) -> Action { Action { color: color.clone(), ..a } }
 pub fn Action.tooltip(move a: Action, hint: str) -> Action { Action { hint: hint.clone(), ..a } }
+/// Leave the action out while the record holds this value.
 pub fn Action.hidden_when(move a: Action, key: str, value: str) -> Action {
     Action { hidden_if: .Some((key.clone(),value.clone())), ..a }
 }
+/// Show the action but refuse it while the record holds this value.
 pub fn Action.disabled_when(move a: Action, key: str, value: str) -> Action {
     Action { disabled_if: .Some((key.clone(),value.clone())), ..a }
 }
@@ -248,12 +251,12 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
     if all {
         let query = visible(app,r,s)
         let target = if export { "${r.base()}/bulk/export" } else { "${r.base()}/bulk/delete" }
-        if across_pages(mut app,r,s,query,r.columns,target,ability,confirmed,mut chosen,{ _ => true })? is .Some(response) { return response }
+        if across_pages(app,r,s,query,r.columns,r.tabs,target,ability,confirmed,mut chosen,{ _ => true })? is .Some(response) { return response }
         if export {
             if confirmed { return csv_download(app,r,s,params_of(std.bytes.of_str(chosen.get("@scope") ?? "")) ?? [])? }
             let form = modal(Modal {
                 target, cancel: r.base(), inputs: "${hidden("csrf",s.csrf)}${selection_inputs(chosen)}",
-                heading: "Export ${chosen.get("@all") ?? ""} matching records?", submit: "Export selected",
+                heading: "Export ${(chosen.get("@all") ?? "").split(":")[0]} matching records?", submit: "Export selected",
             })
             return page(200,shell(app.panel,s,r.slug,"Export selected","",form))
         }
@@ -291,7 +294,7 @@ priv fn bulk_buttons(r: Resource, s: Session) -> str {
     let out = ""
     for a in r.actions {
         if !a.for_selection || !r.offers(s, .Run(a.name.clone())) { continue }
-        out.push(bulk_item("${r.base()}/bulk/ask/${a.name}", a.label, if a.danger { "danger" } else { a.color.clone() }, a.symbol, true))
+        out.push(bulk_item("${r.base()}/bulk/ask/${a.name}", a.label, a.color, a.symbol, true))
     }
     out
 }
@@ -491,7 +494,7 @@ priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, pa
     let chosen = params.clone()
     if params.contains("@all") {
         let query = visible(app,r,s)
-        if across_pages(mut app,r,s,query,r.columns,"${r.base()}/bulk/action/$name",.Run(name.clone()),confirmed,mut chosen,{ row => applies(a,row) && !disabled(a,row) })? is .Some(response) { return response }
+        if across_pages(app,r,s,query,r.columns,r.tabs,"${r.base()}/bulk/action/$name",.Run(name.clone()),confirmed,mut chosen,{ row => applies(a,row) && !disabled(a,row) })? is .Some(response) { return response }
     }
     let batch = plan_batch(app,r,s,chosen,changes,pending,.Run(name.clone()), { row =>
         if applies(a,row) && !disabled(a,row) { "" } else { "This action does not apply to its current state." }
@@ -522,13 +525,10 @@ priv fn replica(app: Application, r: Resource, s: Session, row: marrow.Record) -
 
 priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    if post && (!app.table_views.is_empty() || !app.selections.is_empty()) && session.id != 0 {
+    if post && !app.table_views.is_empty() && session.id != 0 {
         let live = app.accounts.live_sessions()?
         for id in app.table_views.keys() {
             if !live.contains(id) { let _ = app.table_views.remove(id) }
-        }
-        for id in app.selections.keys() {
-            if !live.contains(id) { let _ = app.selections.remove(id) }
         }
     }
     let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id)?, ..session.clone() }

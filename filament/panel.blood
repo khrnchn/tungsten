@@ -63,9 +63,8 @@ pub struct Application {
     pub accounts: Accounts
     /// Off unless its config holds a key.
     pub assistant: Assistant = Assistant {}
-    // One pending cross-page selection per session. Only a digest is retained.
+    // The last state of each list that asks for it, by session.
     priv table_views: Map<u64,Map<str,str>> = []
-    priv selections: Map<u64,str> = []
     // Messages from the current request. The server empties this after every request.
     priv outbox: Vec<Notification> = []
 }

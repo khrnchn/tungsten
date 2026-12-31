@@ -5,8 +5,9 @@ pub struct TableAccess {
     pub writable: bool = false
     pub deletable: bool = false
     pub exportable: bool = false
-    // Trusted submit buttons for the selected rows. Each sets its own formaction.
+    // Offer to select every matching record. Each bulk action must then handle "@all".
     pub across_pages: bool = false
+    // Trusted submit buttons for the selected rows. Each sets its own formaction.
     pub bulk: str = ""
     // A titled table shows its own header with these trusted links.
     pub heading: str = ""
@@ -314,7 +315,7 @@ pub fn render_table(
     html.push("<div class=\"$frame\">")
     html.push(if bulk { "<form class=\"fi-ta-main\" method=\"post\">$hidden_inputs" } else { "<div class=\"fi-ta-main\">" })
     if access.across_pages && selectable && page.pages > 1 {
-        top.push("<div class=\"fi-ta-selection-indicator\" data-across><div><label class=\"${table_colors("primary","link")}fi-link fi-size-md\"><input type=\"checkbox\" class=\"fi-checkbox-input\" name=\"@all\" value=\"${page.total}\">Select all ${page.total}</label></div></div>")
+        top.push("<div class=\"fi-ta-selection-indicator\" data-across><div><label class=\"${table_colors("primary","link")}fi-link fi-size-md\"><input type=\"checkbox\" class=\"fi-checkbox-input\" name=\"@all\" value=\"${selection_stamp(table_matches(query, cols, page).values("id")?)}\">Select all ${page.total}</label></div></div>")
     }
     html.push("$top${table_indicators(cols, page, base)}<div class=\"fi-ta-content-ctn\"><table class=\"fi-ta-table\" aria-label=\"${esc(plural)}\">")
     let visible: Vec<Column> = []

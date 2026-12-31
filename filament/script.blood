@@ -947,7 +947,8 @@ function applyForm(form, typed) {
 
 function countRows(table) {
   const boxes = all(table, '[data-row]'), across = table.querySelector('[name="@all"]');
-  const count = across?.checked ? Number(across.value) : boxes.filter(box => box.checked).length;
+  const total = parseInt(across?.value);
+  const count = across?.checked ? total : boxes.filter(box => box.checked).length;
   boxes.forEach(box => box.closest('tr').classList.toggle('fi-selected', box.checked));
   all(table, '.fi-ta-page-checkbox, .fi-ta-group-checkbox').forEach(master => {
     const mine = rowsOf(master), on = mine.filter(box => box.checked).length;
@@ -971,14 +972,14 @@ function countRows(table) {
         boxes.forEach(box => { box.checked = true; });
         countRows(table);
         clear.focus();
-      } }, 'Select all ' + across.value);
+      } }, `Select all ${total}`);
+      select.dataset.all = '';
       clear.before(select);
-      select.dataset.acrossButton = '';
     }
     table.querySelector('.fi-ta-header-ctn').after(bar);
   }
   const text = `${count} ${count === 1 ? 'record' : 'records'} selected`, shown = bar.querySelector('span');
-  if (across) bar.querySelector('[data-across-button]').hidden = across.checked || count !== boxes.length;
+  if (across) bar.querySelector('[data-all]').hidden = across.checked;
   if (shown.textContent !== text) shown.textContent = text;
 }
 
@@ -1329,9 +1330,11 @@ document.addEventListener('submit', event => {
     return;
   }
   if (submitter?.name === '@rows') changeRows(form, submitter);
+  // The answer is a file, so there is no page to wait for.
+  else if (dialog && targetOf(form, submitter).endsWith('/export')) return void setTimeout(() => dialog.close());
   else if (dialog?.matches('.fi-no-database')) changeInbox(dialog, form, submitter);
   else if (dialog) submitDialog(dialog, form, submitter);
-  else if (submitter?.hasAttribute('data-modal')) openDialog(submitter, targetOf(form, submitter), post(form, submitter), () => submitNatively(form, submitter));
+  else if (submitter?.hasAttribute('data-modal') || submitter?.closest('[data-bulk]') && form.elements['@all']?.checked) openDialog(submitter, targetOf(form, submitter), post(form, submitter), () => submitNatively(form, submitter));
   else if (form.matches('[data-tools], [data-filter]')) applyForm(form);
   else if (form.matches('[data-table] > [id^="cell-"]')) {
     const control = submitter?.matches('[data-inline]') ? submitter : document.querySelector(`[data-inline][form="${form.getAttribute('id')}"]`);

@@ -148,7 +148,7 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     if params.contains("@all") {
         let query = visible(app,child,s).filter(key,current)
         let columns = child.columns.filter { c => c.name != key }
-        if across_pages(mut app,child,s,query,columns,path,.Edit,params.contains("@confirm"),mut chosen,{ _ => true })? is .Some(response) { return response }
+        if across_pages(app,child,s,query,columns,[],path,.Edit,params.contains("@confirm"),mut chosen,{ _ => true })? is .Some(response) { return response }
     }
     let batch = plan_batch(app, child, s, chosen, changes, [], .Edit, { item =>
         if (item.values.get(key) ?? "") == current { "" }

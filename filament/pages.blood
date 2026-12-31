@@ -78,7 +78,7 @@ priv fn list_page(mut app: Application, r: Resource, s: Session, params: Map<str
         data.insert("configured","1")
         let state = table_state(r.columns,fields,data,r.tabs)
         let saved = table_url("",state,1,state.sort,state.descending)
-        views.insert(key,saved[1..].clone())
+        if !s.unseen { views.insert(key,saved[1..].clone()) }
         app.table_views.insert(s.id,views)
     }
     let content = render_table(visible(app, r, s), r.columns, data, r.base(), s.csrf, access, fields)?

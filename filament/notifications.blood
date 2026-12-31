@@ -28,6 +28,7 @@ priv fn finish(mut app: Application, event: str, subject: str, path: str) -> htt
         "detached" => "Selection detached.",
         _ => "Action completed.",
     }
+    app.changed.push(path.split("/")[2].clone())
     app.outbox.push(Notification { title: title.clone(), body: subject.clone(), url: path.clone() })
     redirect(path)
 }

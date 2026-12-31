@@ -129,7 +129,7 @@ priv fn shell(panel: Panel, s: Session, active: str, title: str, controls: str, 
         "<div class=\"fi-icon-btn-badge-ctn\"><span class=\"fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400 fi-badge fi-size-xs\">${s.unread}<span class=\"fi-sr-only\"> unread</span></span></div>"
     }
     out.push("<a href=\"/admin/notifications\" class=\"fi-icon-btn fi-size-md fi-topbar-database-notifications-btn\" data-inbox><span class=\"fi-sr-only\">Notifications</span>${icon("o-bell", "lg")}$unread</a>")
-    out.push("${user_menu(panel, s)}</div></nav></div><div class=\"fi-layout\"><a href=\"#main\" aria-label=\"Close sidebar\" tabindex=\"-1\" class=\"fi-sidebar-close-overlay\" data-sidebar=\"close\"></a>")
+    out.push("${user_menu(panel, s)}</div></nav></div><div class=\"fi-layout\"${if s.version == 0 { "" } else { " data-version=\"${s.version}\"" }}><a href=\"#main\" aria-label=\"Close sidebar\" tabindex=\"-1\" class=\"fi-sidebar-close-overlay\" data-sidebar=\"close\"></a>")
     out.push("<div id=\"fi-main-sidebar\" class=\"fi-sidebar fi-main-sidebar\"><div class=\"fi-sidebar-header-ctn\"><header class=\"fi-sidebar-header\"><div class=\"fi-sidebar-header-logo-ctn\"><a href=\"/admin\">$brand</a></div></header></div><nav aria-label=\"Main\" class=\"fi-sidebar-nav\">${nav_menu(panel, s, active)}</nav></div>")
     out.push("<div class=\"fi-main-ctn\" style=\"display:flex;opacity:1\"><main id=\"main\" class=\"fi-main fi-width-7xl\" tabindex=\"-1\">${flash_html(s.flash)}<div class=\"fi-page\"><div class=\"fi-page-header-main-ctn\">")
     let crumbs = ""

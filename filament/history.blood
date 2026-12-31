@@ -28,6 +28,24 @@ priv fn page_section(heading: str, about: str, action: str, content: str) -> str
     "<section class=\"fi-section fi-section-has-header\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 class=\"fi-section-header-heading\">${esc(heading)}</h2>$description</div>$after</div></header>$body</section>"
 }
 
+/// What changed, field by field. Without a name for `before` there is one column of values,
+/// and a change without an `after` spans both.
+priv fn change_table(before: str, after: str, changes: Vec<Change>) -> str {
+    let first = if before.is_empty() { "" } else { "<th scope=\"col\">$before</th>" }
+    let out = "<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Field</th>$first<th scope=\"col\">$after</th></tr></thead><tbody>"
+    for c in changes {
+        out.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(c.label)}</div>")}</td>")
+        if c.after.is_empty() {
+            out.push("<td colspan=\"2\">${c.before}</td></tr>")
+            continue
+        }
+        if !before.is_empty() { out.push("<td>${entry(before, c.before)}</td>") }
+        out.push("<td>${entry(after, c.after)}</td></tr>")
+    }
+    out.push("</tbody></table></div>")
+    out
+}
+
 priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Record, step: str, post: bool, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     if !r.can(s,.History,row) { return denied(app.panel,s) }
@@ -80,17 +98,17 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Reco
         let before: Map<str,str> = if n > 1 { versions[n - 2].values.clone() } else { [] }
         let after = versions[n - 1].values
         let withheld = versions[n - 1].withheld
-        let changes = ""
+        let changes: Vec<Change> = []
         let undoable = false
         for f in fields {
             if !disclosed(f) { continue }
             if withheld.contains(f.name) {
-                changes.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</div>")}</td><td colspan=\"2\"><p class=\"fi-sc-text\">Changed. The values were not kept.</p></td></tr>")
+                changes.push(Change { label: f.label.clone(), before: "<p class=\"fi-sc-text\">Changed. The values were not kept.</p>", after: "" })
                 continue
             }
             if field_value(f,before,false) == field_value(f,after,false) { continue }
             if !f.locked { undoable = true }
-            changes.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</div>")}</td><td>${entry("Before", history_value(r,f,before))}</td><td>${entry("After", history_value(r,f,after))}</td></tr>")
+            changes.push(Change { label: f.label.clone(), before: history_value(r,f,before), after: history_value(r,f,after) })
         }
         let origin = versions[n - 1]
         let title = match origin.event {
@@ -99,11 +117,10 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Reco
             "created" => "Created",
             _ => "Changed",
         }
-        if !changes.is_empty() {
-            changes = "<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Before</th><th scope=\"col\">After</th></tr></thead><tbody>$changes</tbody></table></div>"
-        } else if origin.event == "updated" { changes = "<p class=\"fi-sc-text\">No visible fields changed.</p>" }
+        let content = if !changes.is_empty() { change_table("Before", "After", changes) }
+            else if origin.event == "updated" { "<p class=\"fi-sc-text\">No visible fields changed.</p>" } else { "" }
         let undo = if n > 1 && undoable && r.can(s,.Edit,row) { "<a class=\"${btn("gray")}\" href=\"$path/history/$n\" aria-label=\"Undo this change from revision $n\">Undo this change</a>" } else { "" }
-        body.push(page_section(title, "Revision $n, by ${history_origin(origin)}", undo, changes))
+        body.push(page_section(title, "Revision $n, by ${history_origin(origin)}", undo, content))
     }
     let pages = ""
     if last < versions.len() { pages.push("<a class=\"${btn("gray")}\" href=\"$path/history?upto=${std.num.min(last + 20, versions.len())}\">Newer changes</a>") }

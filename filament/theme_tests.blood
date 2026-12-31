@@ -1,34 +1,68 @@
 namespace filament
 
+// WCAG 2 relative luminance of an oklch() color, clipped to sRGB.
+priv fn luminance(l: f64, c: f64, hue: f64) -> f64 {
+    let a = c * std.f64.cos(hue * 3.141592653589793 / 180.0)
+    let b = c * std.f64.sin(hue * 3.141592653589793 / 180.0)
+    let x = std.f64.pow(l + 0.3963377774 * a + 0.2158037573 * b, 3.0)
+    let y = std.f64.pow(l - 0.1055613458 * a - 0.0638541728 * b, 3.0)
+    let z = std.f64.pow(l - 0.0894841775 * a - 1.291485548 * b, 3.0)
+    let red = std.f64.clamp(4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z, 0.0, 1.0)
+    let green = std.f64.clamp(0.0 - 1.2684380046 * x + 2.6097574011 * y - 0.3413193965 * z, 0.0, 1.0)
+    let blue = std.f64.clamp(0.0 - 0.0041960863 * x - 0.7034186147 * y + 1.707614701 * z, 0.0, 1.0)
+    0.2126 * red + 0.7152 * green + 0.0722 * blue
+}
+
+// The luminance of a custom property that holds an oklch() color.
+priv fn shade(css: str, name: str) -> f64 {
+    let start = (css.find("$name:oklch(") ?? { return -1.0 }) + name.len() + 7
+    let end = (css[start..].find(")") ?? 0) + start
+    let parts: Vec<f64> = []
+    for part in css[start..end].clone().split(" ") { parts.push(std.num.parse_f64(part) ?? -1.0) }
+    luminance(parts[0], parts[1], parts[2])
+}
+
+priv fn contrast(a: f64, b: f64) -> f64 {
+    (std.f64.max(a, b) + 0.05) / (std.f64.min(a, b) + 0.05)
+}
+
 test "accent colors accept only six digit hex" {
     assert parse_hex("#7C3aed").is_some()
     for bad in ["", "#fff", "7c3aed0", "#7c3aeg", "#7c3aed;", "red", "#é3aed"] {
         assert parse_hex(bad).is_none()
         assert accent_css(bad).is_empty()
     }
-    let black = parse_hex("#000000") ?? Rgb { r: 9.0, g: 9.0, b: 9.0 }
-    let white = parse_hex("#ffffff") ?? Rgb { r: 9.0, g: 9.0, b: 9.0 }
-    assert css_hex(white) == "#ffffff" && css_hex(black) == "#000000"
+    assert accent_css("#7c3aed").contains("--primary-500:oklch(0.683 0.17 293);")
+    assert accent_css("#7f7f7f").contains("--primary-500:oklch(0.683 0 ")
+    let black = luminance(0.0, 0.0, 0.0)
+    let white = luminance(1.0, 0.0, 0.0)
     assert contrast(black, white) > 20.99 && contrast(black, white) < 21.01
 }
 
 test "every accent keeps readable text in both themes" {
-    for accent in ["#000000", "#ffffff", "#ffff00", "#0000ff", "#7f7f7f", "#7c3aed", "#0f766e", "#ff0055"] {
+    let base = palette_css()
+    for accent in ["#000000", "#ffffff", "#ffff00", "#0000ff", "#7f7f7f", "#7c3aed", "#0f766e", "#00ffff", "#ff0055"] {
         let css = accent_css(accent)
-        let pairs: Vec<str> = []
-        for name in ["--accent:light-dark(", "--soft:light-dark(", "--brand:", "--on-brand:", "--brand-hover:"] {
-            let at = (css.find(name) ?? 0) + name.len()
-            pairs.push(css[at..at + 7].clone())
-            if name.ends_with("(") { pairs.push(css[at + 8..at + 15].clone()) }
+        let white: f64 = 1.0
+        // Links and the current page in the sidebar, then the same in the dark.
+        let surfaces: Vec<f64> = [white, shade(base, "--gray-100"), shade(css, "--primary-50")]
+        for surface in surfaces {
+            assert contrast(shade(css, "--primary-700"), surface) >= 4.5
         }
-        let colors: Vec<Rgb> = []
-        for hex in pairs {
-            let .Some(c) = parse_hex(hex) else { assert false; return }
-            colors.push(move c)
+        for text in ["--primary-300", "--primary-400"] {
+            assert contrast(shade(css, text), shade(base, "--gray-800")) >= 4.5
         }
-        assert contrast(colors[0], colors[2]) >= 4.5
-        assert contrast(colors[1], colors[3]) >= 4.5
-        assert contrast(colors[4], colors[5]) >= 4.5
-        assert contrast(colors[6], colors[5]) >= 4.5
+        // Buttons at rest and under the pointer. Each pair is named in the rule for buttons.
+        for pair in [("--bg", "--text"), ("--hover-bg", "--hover-text")] {
+            let (back, text) = pair
+            let found: Vec<f64> = []
+            for name in [back.clone(), text.clone()] {
+                let at = (css.find("$name:var(") ?? 0) + name.len() + 5
+                found.push(shade(css, css[at..at + 13]))
+            }
+            assert contrast(found[0], found[1]) >= 4.5
+        }
+        assert css.contains("--dark-bg:var(--primary-700);--dark-hover-bg:var(--primary-800);--dark-text:#fff;--dark-hover-text:#fff")
+        assert contrast(shade(css, "--primary-700"), white) >= 4.5 && contrast(shade(css, "--primary-800"), white) >= 4.5
     }
 }

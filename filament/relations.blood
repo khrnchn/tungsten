@@ -52,8 +52,9 @@ priv fn embed_table(html: str, base: str, path: str, anchor: str, prefix: str, o
         for key in others.keys_view() { result.push(hidden(key, others.get(key) ?? "")) }
         result.push(filters[i][end..])
     }
-    // The page size sits outside the form and names it by ID.
-    result.replace("form=\"ft-form\" name=\"", "form=\"ft-form-$prefix\" name=\"$prefix").replace("\"ft-form\"", "\"ft-form-$prefix\"")
+    // The other controls sit outside the form and name it by ID. Their own IDs start with the same text.
+    result.replace("form=\"table-form\" name=\"", "form=\"table-form-$prefix\" name=\"$prefix")
+        .replace("\"table-form-filter_", "\"table-form-${prefix}filter_").replace("\"table-form\"", "\"table-form-$prefix\"")
 }
 
 /// One table for each relationship that points at this record.
@@ -90,19 +91,18 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
                 if f.name == key && child.parents.len() > 1 { title.push(" (${f.label})") }
             }
             let tools = ""
-            let access = TableAccess { writable: child.writable(s) }
+            let bulk = ""
             if child.writable(s) && optional_link(child, key) {
-                access.bulk = "<div class=\"ft-acts\"><button formaction=\"$path/detach/$relation\">Detach selected</button></div>"
-                tools.push("<a class=\"btn\" href=\"$path/attach/$relation\">Attach</a>")
+                bulk = "<button class=\"${btn("danger")}\" formaction=\"$path/detach/$relation\">${icon("m-x-mark")}Detach selected</button>"
+                tools.push("<a class=\"${btn("gray")}\" href=\"$path/attach/$relation\">Attach</a>")
             }
             tools.push(create_link(child, s, "?$key=${row.id}"))
+            let access = TableAccess { writable: child.writable(s), bulk, heading: title.clone(), tools, singular: child.singular.clone(), plural: child.plural.clone() }
             let columns = child.columns.filter { c => c.name != key }
             // An inline edit would leave this page for the full list.
             for c in mut columns { c.can_edit = false }
             let table = render_table(visible(app, child, s).filter(key, "${row.id}"), columns, own, child.base(), s.csrf, access, schema(app, child, s)?)?
-            out.push("<section class=\"relation\" id=\"$relation\"><div class=\"head\"><h2>${esc(title)}</h2><div class=\"controls\">$tools</div></div>")
-            out.push(embed_table(table, child.base(), path, "#$relation", prefix, others))
-            out.push("</section>")
+            out.push("<section class=\"fi-resource-relation-manager\" id=\"$relation\" aria-label=\"${esc(title)}\">${embed_table(table, child.base(), path, "#$relation", prefix, others)}</section>")
         }
     }
     out
@@ -122,12 +122,12 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let path = "$parent/${if attach { "attach" } else { "detach" }}/$relation"
     if !post {
         if !attach { return http.Response.status(405) }
-        let bulk = "<div class=\"ft-acts\"><button formaction=\"$path\">Attach selected</button></div>"
+        let bulk = "<button class=\"${btn("primary")}\" formaction=\"$path\">Attach selected</button>"
         let columns = child.columns.filter { c => c.name != key }
         // An inline edit would leave this page for the full list.
         for c in mut columns { c.can_edit = false }
-        let table = render_table(visible(app, child, s).filter(key, ""), columns, params, child.base(), s.csrf, TableAccess { bulk }, schema(app, child, s)?)?
-        let back = "<a class=\"btn\" href=\"$parent\">Back to record</a>"
+        let table = render_table(visible(app, child, s).filter(key, ""), columns, params, child.base(), s.csrf, TableAccess { bulk, singular: child.singular.clone(), plural: child.plural.clone() }, schema(app, child, s)?)?
+        let back = "<a class=\"${btn("gray")}\" href=\"$parent\">Back to record</a>"
         let title = "Attach ${child.plural} to ${record_title(r, row)}"
         return page(200, shell(app.panel, s, r.slug, title, back, embed_table(table, child.base(), path, "", "", [])))
     }

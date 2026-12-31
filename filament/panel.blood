@@ -130,6 +130,9 @@ pub fn Panel.valid(panel: Panel) -> bool {
         }
         for c in r.columns {
             let ranged = c.filter_kind == .Number && !r.fields.any({ f => f.name == c.name && (f.kind == "number" || f.kind == "range") })
+            for value in c.icons.keys_view() {
+                if icon_shape(c.icons.get(value) ?? "").is_empty() { return false }
+            }
             if ranged || (!names.contains(c.name) && !marrow.system_column(c.name)) { return false }
         }
         if !r.scope_key.is_empty() && !names.contains(r.scope_key) { return false }

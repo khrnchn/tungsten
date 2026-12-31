@@ -112,7 +112,7 @@ test "Table escapes user input in cells, options, labels, group headings, and fo
         let rows: Vec<marrow.Record> = [sample_row(1, hostile, hostile, "100.00")]
         let html = render_table(sample(rows)?, sample_cols(), params, "/admin/posts", hostile, TableAccess { writable: true, deletable: true })?
         assert !html.contains("<script>")
-        assert html.contains("ft-group")
+        assert html.contains("fi-ta-group-header-row")
         assert html.contains("&lt;script&gt;")
         assert html.contains("title=\"&quot;&gt;")
         params.insert("q", hostile)
@@ -144,7 +144,7 @@ test "Table groups rows and summarizes the whole filtered selection across page 
         assert page.pages == 2
         let html = render_table(sample(rows)?, sample_cols(), params, "/admin/posts", "csrf", TableAccess {})?
         assert html.contains("7.00")
-        assert html.contains("Showing <b>6–7</b>")
+        assert html.contains("Showing 6 to 7 of 7 results")
         assert html.contains("rel=\"prev\"")
         assert !html.contains("rel=\"next\"")
         assert html.contains("Test 4")
@@ -155,10 +155,10 @@ test "Table groups rows and summarizes the whole filtered selection across page 
 test "Table styles and formats booleans, badges, money, and empty values" {
     assert table_cell(column("a", "A").boolean(), "1").contains("Yes")
     assert table_cell(column("a", "A").boolean(), "0").contains("No")
-    assert table_cell(column("a", "A").money("MYR"), "4.1") == "MYR 4.10"
+    assert table_cell(column("a", "A").money("MYR"), "4.1").contains(">MYR 4.10<")
     assert table_cell(column("a", "A").placeholder("Missing"), "").contains("Missing")
-    assert table_cell(column("a", "A").badge(), "published").contains("ft-good")
-    assert table_cell(column("a", "A").limit(2), "é🌷z").contains("é🌷…")
+    assert table_cell(column("a", "A").badge(), "published").contains("fi-color-success")
+    assert table_cell(column("a", "A").limit(2), "é🌷z").contains("é🌷...")
 }
 
 test "CSV selection includes later pages, respects filters and excludes private attributes" {
@@ -199,11 +199,11 @@ test "CSV quotes line breaks and separators, neutralizes spreadsheet expressions
 
 test "Table empty states distinguish no records from a filter miss" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        assert render_table(sample([])?, sample_cols(), [], "/admin", "", TableAccess {})?.contains("No records yet")
+        assert render_table(sample([])?, sample_cols(), [], "/admin", "", TableAccess { writable: true, singular: "Post", plural: "Posts" })?.contains("No posts</h2><p class=\"fi-ta-empty-state-description\">Create a post to get started.")
         let params: Map<str,str> = []
         params.insert("filter_status", "missing")
         let html = render_table(sample(sample_rows())?, sample_cols(), params, "/admin", "", TableAccess { deletable: true })?
-        assert html.contains("No matching records")
+        assert html.contains("Nothing matches the search and filters.")
         assert html.contains("Reset")
         assert !html.contains("/bulk")
     }
@@ -254,7 +254,7 @@ test "Table visibility hides only toggleable column cells and never expands acce
         let html = render_table(sample(sample_rows())?, cols, params, "/records", "", TableAccess {})?
         assert html.contains("Cookbook")
         assert !html.contains("École")
-        assert !html.contains("data-label=\"Total\"")
+        assert !html.contains("fi-ta-header-cell-total") && !html.contains("fi-ta-cell-total") && html.contains("fi-ta-cell-title")
         assert html.contains("name=\"hide_total\" value=\"1\" checked")
         assert !html.contains("name=\"hide_title\"")
         assert !html.contains("internal")
@@ -314,5 +314,51 @@ test "Filament conformance list-search.json, including rejected arguments" {
             assert ids == expected
         }
         assert count == 14
+    }
+}
+
+test "Page links keep both ends and the pages around the current one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let rows: Vec<marrow.Record> = []
+        for i in 1..=100 { rows.push(sample_row(i, "Post $i", "draft", "1")) }
+        let cases: Vec<(u64, str)> = [
+            (1, "[1] 2 3 4 ... 9 10"), (4, "1 2 3 [4] ... 9 10"), (5, "1 2 ... [5] ... 9 10"),
+            (6, "1 2 ... [6] ... 9 10"), (7, "1 2 ... [7] 8 9 10"), (10, "1 2 ... 7 8 9 [10]"),
+        ]
+        for (page, expected) in cases {
+            let html = render_table(sample(rows)?, sample_cols(), panel_values("page=$page"), "/x", "", TableAccess {})?
+            let shown = ""
+            for item in html.split("<li class=\"fi-pagination-item") {
+                let start = item.find("fi-pagination-item-label\">") ?? continue
+                let text = item[start + 26..].clone()
+                let inner = text[..text.find("</span></") ?? 0].clone()
+                let label = inner.replace("<span class=\"fi-sr-only\">Page </span>", "")
+                shown.push(if item.starts_with(" fi-active") { "[$label] " } else { "$label " })
+            }
+            assert shown == "$expected "
+        }
+    }
+}
+
+test "Selection markup exists only where rows can be selected" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let access = TableAccess { deletable: true, plural: "Posts" }
+        let html = render_table(sample(sample_rows())?, sample_cols(), panel_values("group=status"), "/x", "", access)?
+        assert html.contains("data-master") && html.contains("data-group>") && html.contains("fi-ta-group-header-row-with-selection")
+        assert html.contains("aria-label=\"posts\"")
+        let plain = render_table(sample(sample_rows())?, sample_cols(), panel_values("group=status"), "/x", "", TableAccess {})?
+        assert !plain.contains("data-master") && !plain.contains("data-group>") && !plain.contains("data-bulk") && !plain.contains("method=\"post\"")
+    }
+}
+
+test "Summary rows name the page and the whole list only when they differ" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let rows: Vec<marrow.Record> = []
+        for i in 1..=7 { rows.push(sample_row(i, "Post $i", "draft", "2")) }
+        let access = TableAccess { plural: "Posts" }
+        let paged = render_table(sample(rows)?, sample_cols(), panel_values("per_page=5"), "/x", "", access)?
+        assert paged.contains("This page") && paged.contains("All posts") && paged.contains("10.00") && paged.contains("14.00")
+        let whole = render_table(sample(rows)?, sample_cols(), [], "/x", "", access)?
+        assert whole.contains("Summary") && !whole.contains("This page") && !whole.contains("All posts") && whole.contains("14.00")
     }
 }

@@ -38,7 +38,7 @@ test "relation tables keep separate state and stay inside the parent" {
         let editor = panel_actor("Editor")
         let html = panel_body(served(mut app, editor, "/admin/people/1", false,
             panel_values("cards.owner.sort=title&cards.owner.page=2&cards.checker.q=loose&q=nothing&evil=1")))
-        assert html.contains("<b>11–12</b> of <b>12</b>") && html.contains("Card 22") && !html.contains(">Card 12<")
+        assert html.contains("Showing 11 to 12 of 12 results") && html.contains("Card 22") && !html.contains(">Card 12<")
         assert html.contains("Loose &amp; free") && !html.contains("Private card")
         assert html.contains("name=\"cards.owner.q\"") && html.contains("name=\"cards.checker.q\" value=\"loose\"")
         assert html.contains("name=\"cards.owner.page\" value=\"2\"")
@@ -50,7 +50,7 @@ test "relation tables keep separate state and stay inside the parent" {
         assert !html.contains("/cell/") && !html.contains("name=\"value\"")
         assert html.contains("name=\"csrf\"") && html.contains("name=\"row_12\"")
         let other = panel_body(served(mut app, editor, "/admin/people/2", false, []))
-        assert other.contains("Cards (Checker)") && other.contains("of <b>12</b>") && other.contains("No records yet")
+        assert other.contains("Cards (Checker)") && other.contains("of 12 results") && other.contains("No cards</h2><p class=\"fi-ta-empty-state-description\">Create a card to get started.")
         let viewer = panel_body(served(mut app, panel_actor("Viewer"), "/admin/people/1", false, []))
         assert viewer.contains("Card 22") && !viewer.contains("/attach/") && !viewer.contains("/edit") && !viewer.contains("row_12")
     }
@@ -61,6 +61,9 @@ test "attach and detach only move optional links the user may change" {
         let app = relation_fixture()?
         let editor = panel_actor("Editor")
         let attach = "/admin/people/2/attach/cards.owner"
+        // A mandatory link cannot be attached, so the record does not offer it.
+        let record = panel_body(served(mut app, editor, "/admin/people/2", false, []))
+        assert record.contains(attach) && !record.contains("/attach/cards.checker")
         let detach = "/admin/people/1/detach/cards.owner"
         let page = panel_body(served(mut app, editor, attach, false, panel_values("q=free")))
         assert page.contains("Loose &amp; free") && !page.contains("Card 11") && !page.contains("Private card")
@@ -83,6 +86,6 @@ test "attach and detach only move optional links the user may change" {
         let trashed = rows(app, "cards")?[11]
         app.schema.trash("cards", [trashed.clone()])?
         assert served(mut app, editor, detach, true, panel_values("row_12=1")).status == 409
-        assert panel_body(served(mut app, editor, "/admin/people/1", false, [])).contains("of <b>9</b>")
+        assert panel_body(served(mut app, editor, "/admin/people/1", false, [])).contains("of 9 results")
     }
 }

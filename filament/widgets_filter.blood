@@ -49,22 +49,25 @@ priv fn filter_applies(f: FilterValues, w: Widget) -> bool {
 
 priv fn filter_html(form: DashboardFilter, f: FilterValues, path: str) -> str {
     let out = ""
-    if !f.error.is_empty() { out.push("<div class=\"notice bad\" role=\"alert\">Filter not applied. ${esc(f.error)}</div>") }
-    out.push("<form class=\"card fw-filter\" method=\"get\" action=\"$path\" aria-label=\"Filters\">")
-    out.push("<label>${esc(form.date_label)} from<input type=\"date\" name=\"from\" value=\"${esc(f.from)}\"></label>")
-    out.push("<label>${esc(form.date_label)} until<input type=\"date\" name=\"until\" value=\"${esc(f.until)}\"></label>")
+    if !f.error.is_empty() {
+        out.push("<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><h4 class=\"fi-callout-heading\">Filter not applied.</h4><p class=\"fi-callout-description\">${esc(f.error)}</p></div></div></div>")
+    }
+    out.push("<form class=\"fi-sc-form\" method=\"get\" action=\"$path\" aria-label=\"Filters\" data-filter><section class=\"fi-section\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><div class=\"fi-sc fi-sc-has-gap fi-grid lg:fi-grid-cols\" style=\"--cols-default:repeat(1,minmax(0,1fr));--cols-lg:repeat(${if form.options.is_empty() { "2" } else { "3" }},minmax(0,1fr))\">")
+    for day in [("from", f.from.clone()), ("until", f.until.clone())] {
+        let (name, value) = day
+        out.push("<div class=\"fi-grid-col\" style=\"--col-span-default:span 1/span 1\"><div class=\"fi-fo-field\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\"><label for=\"filter-$name\" class=\"fi-fo-field-label\"><span class=\"fi-fo-field-label-content\">${esc(form.date_label)} $name</span></label></div></div><div class=\"fi-fo-field-content-col\"><div class=\"fi-input-wrp fi-fo-date-time-picker\"><div class=\"fi-input-wrp-content-ctn\"><input id=\"filter-$name\" type=\"date\" name=\"$name\" class=\"fi-input\" value=\"${esc(value)}\"></div></div></div></div></div>")
+    }
     if !form.options.is_empty() {
-        out.push("<label>${esc(form.label)}<select name=\"pick\"><option value=\"\">All</option>")
+        out.push("<div class=\"fi-grid-col\" style=\"--col-span-default:span 1/span 1\"><div class=\"fi-fo-field fi-fo-select-wrp\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\"><label for=\"filter-pick\" class=\"fi-fo-field-label\"><span class=\"fi-fo-field-label-content\">${esc(form.label)}</span></label></div></div><div class=\"fi-fo-field-content-col\"><div class=\"fi-input-wrp fi-fo-select\"><div class=\"fi-input-wrp-content-ctn\"><select id=\"filter-pick\" name=\"pick\" class=\"fi-select-input\"><option value=\"\">All</option>")
         for i in 0..form.options.len() {
             let option = form.options[i]
             let selected = if option == f.pick { " selected" } else { "" }
             out.push("<option value=\"${esc(option)}\"$selected>${esc(form.option_labels.get_cloned(i) ?? option.clone())}</option>")
         }
-        out.push("</select></label>")
+        out.push("</select></div></div></div></div></div>")
     }
-    out.push("<div class=\"horizontal\"><button class=\"btn primary ft-apply\">Apply</button><span data-sync=\"reset\">")
-    if !(f.from.is_empty() && f.until.is_empty() && f.pick.is_empty()) { out.push("<a class=\"btn\" href=\"$path\">Reset</a>") }
-    out.push("</span></div></form>")
+    let reset = if f.from.is_empty() && f.until.is_empty() && f.pick.is_empty() { "" } else { "<a class=\"${btn("gray")}\" href=\"$path\">Reset</a>" }
+    out.push("</div></div></div></section><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\" data-apply>Apply</button><span data-sync=\"reset\">$reset</span></div></form>")
     out
 }
 

@@ -19,34 +19,38 @@ priv fn inline_field(c: Column, fields: Vec<Field>, values: Map<str,str>) -> Opt
 
 // The surrounding table may already sit in the selection form, so controls name
 // their own form by ID. That form is rendered after the table.
-priv fn inline_control(c: Column, f: Field, id: str, row: marrow.Record) -> str {
+priv fn inline_control(c: Column, f: Field, id: str, row: marrow.Record, detail: str) -> str {
     let value = table_stored(row, c.name)
     let label = "${esc(c.label)} for record ${row.id}"
+    let below = if detail.is_empty() { "" } else { "<div class=\"fi-ta-text fi-inline\"><p class=\"fi-ta-text-description\">${esc(detail)}</p></div>" }
     if f.kind == "toggle" || f.kind == "checkbox" {
         let on = table_boolean(value) == "Yes"
         let next = if on { "0" } else { "1" }
-        return "<button class=\"ft-toggle\" type=\"submit\" form=\"$id\" role=\"switch\" aria-checked=\"$on\" aria-label=\"$label\" name=\"value\" value=\"$next\"></button>"
+        let look = if on { "fi-toggle-on fi-color fi-color-primary fi-bg-color-600 fi-text-color-600 dark:fi-bg-color-600" } else { "fi-toggle-off" }
+        return "<div class=\"fi-ta-toggle\"><button class=\"fi-toggle $look\" data-inline type=\"submit\" form=\"$id\" role=\"switch\" aria-checked=\"$on\" aria-label=\"$label\" name=\"value\" value=\"$next\"><div><div aria-hidden=\"true\"></div><div aria-hidden=\"true\"></div></div></button>$below</div>"
     }
-    let attrs = "form=\"$id\" name=\"value\" aria-label=\"$label\""
+    let attrs = "data-inline form=\"$id\" name=\"value\" aria-label=\"$label\""
     if f.mandatory { attrs.push(" required") }
-    let html = "<span class=\"ft-inline\">"
+    let kind = "fi-ta-text-input"
+    let control = ""
     if f.single_choice() {
-        html.push("<select $attrs>")
+        kind = "fi-ta-select"
+        control = "<select class=\"fi-select-input\" $attrs>"
         let known = f.choices.contains(value)
         if !known || !f.mandatory {
             let blank = if value.is_empty() || known { "None" } else { "Unavailable" }
-            html.push(table_option("", blank, !known))
+            control.push(table_option("", blank, !known))
         }
-        for i in 0..f.choices.len() { html.push(table_option(f.choices[i], f.choice_labels.get_cloned(i) ?? f.choices[i].clone(), f.choices[i] == value)) }
-        html.push("</select>")
+        for i in 0..f.choices.len() { control.push(table_option(f.choices[i], f.choice_labels.get_cloned(i) ?? f.choices[i].clone(), f.choices[i] == value)) }
+        control.push("</select>")
     } else {
         if f.max_length > 0 { attrs.push(" maxlength=\"${f.max_length}\"") }
         if f.lower is .Some(min) { attrs.push(" min=\"$min\"") }
         if f.upper is .Some(max) { attrs.push(" max=\"$max\"") }
-        html.push("<input type=\"${f.kind}\" $attrs value=\"${esc(value)}\">")
+        control = "<input class=\"fi-input\" type=\"${f.kind}\" $attrs value=\"${esc(value)}\">"
     }
-    html.push("<button class=\"ft-save\" type=\"submit\" form=\"$id\" title=\"Save\" aria-label=\"Save $label\">${table_icon("check")}</button></span>")
-    html
+    let save = "<div class=\"fi-input-wrp-suffix\" data-apply><button class=\"fi-icon-btn fi-size-sm\" type=\"submit\" form=\"$id\" title=\"Save\" aria-label=\"Save $label\">${icon("c-check", "sm")}</button></div>"
+    "<div class=\"$kind\"><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-content-ctn\">$control</div>$save</div>$below</div>"
 }
 
 priv fn save_cell(mut app: Application, r: Resource, s: Session, row: marrow.Record, name: str, params: Map<str,str>)

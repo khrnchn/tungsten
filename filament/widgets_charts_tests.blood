@@ -105,7 +105,7 @@ test "stat trends compare the latest two periods" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let w = stat("items", "Sales").sum("amount", "RM ").trend("date").describe("All <regions>")
         let html = draw(w, [dated_record(1, "2026-12-05", "10.50"), dated_record(2, "2027-01-05", "8.25"), dated_record(3, "2027-01-06", "0.25")])?
-        assert html.contains("<dd>RM 19</dd>") && html.contains("All &lt;regions&gt;")
+        assert html.contains("stat-value\">RM 19</div>") && html.contains("All &lt;regions&gt;")
         assert html.contains("Down RM 2 in Jan 2027 from Dec 2026")
         assert html.contains("aria-label=\"Trend: Dec 2026 RM 10.50, Jan 2027 RM 8.50\"")
         assert draw(w, [dated_record(1, "2026-12-05", "1")])?.contains("All in Dec 2026")
@@ -120,7 +120,7 @@ test "table widgets show the newest records in their own columns" {
         let html = draw(w, [dated_record(3, "", "1"), dated_record(9, "", "1500", "<i>"), dated_record(5, "", "2")])?
         assert html.contains("href=\"/admin/items/9\"") && html.contains("RM 1,500.00") && html.contains("&lt;i&gt;")
         assert html.contains("href=\"/admin/items/5\"") && !html.contains("href=\"/admin/items/3\"")
-        assert html.contains("Newest 2 of 3") && html.contains("--span:8") && !html.contains("fw-half")
+        assert html.contains("Newest 2 of 3") && html.contains("--col-span-lg:span 8/span 8")
         assert draw(w, [])?.contains("No records yet")
     }
 }
@@ -132,16 +132,16 @@ test "dashboard filters apply only to widgets that opt in" {
         let both = stat("items", "Both").filtered_by("date", "kind")
         let january = filter_values(form, panel_values("from=2027-01-01&until=2027-01-31&pick=A"))
         assert january.error.is_empty()
-        assert draw(both, records, january)?.contains("<dd>2</dd>") && draw(both, records, january)?.contains("Filtered")
+        assert draw(both, records, january)?.contains("stat-value\">2</div>") && draw(both, records, january)?.contains("Filtered")
         let plain = draw(stat("items", "Plain"), records, january)?
-        assert plain.contains("<dd>5</dd>") && !plain.contains("Filtered")
-        assert draw(stat("items", "Kind").filtered_by("", "kind"), records, january)?.contains("<dd>4</dd>")
-        assert draw(both, records, filter_values(form, panel_values("from=2027-02-01")))?.contains("<dd>1</dd>")
+        assert plain.contains("stat-value\">5</div>") && !plain.contains("Filtered")
+        assert draw(stat("items", "Kind").filtered_by("", "kind"), records, january)?.contains("stat-value\">4</div>")
+        assert draw(both, records, filter_values(form, panel_values("from=2027-02-01")))?.contains("stat-value\">1</div>")
         for bad in ["from=2027-02-30", "from=2027-02-01T10:00", "from=2027-02-02&until=2027-02-01", "pick=%3Cscript%3E"] {
             let values = filter_values(form, panel_values(bad))
-            assert !values.error.is_empty() && draw(both, records, values)?.contains("<dd>5</dd>")
+            assert !values.error.is_empty() && draw(both, records, values)?.contains("stat-value\">5</div>")
             let html = filter_html(form, values, "/admin")
-            assert html.contains("role=\"alert\"") && !html.contains("script")
+            assert html.contains("role=\"alert\"") && !html.contains("<script") && !html.contains("script&gt;")
         }
         let shown = filter_html(form, january, "/admin/report")
         assert shown.contains("action=\"/admin/report\"") && shown.contains("value=\"2027-01-31\"") && shown.contains("<option value=\"A\" selected>")
@@ -169,7 +169,7 @@ test "filters compare stored values while charts show labels" {
         let blue = widgets(app, s, [colors.clone()], FilterValues { pick: "b" })?
         assert blue.contains("Red, Blue</th>") && !blue.contains("Unspecified</th>")
         assert widgets(app, s, [states.clone()], FilterValues { pick: "In draft" })?.contains("No records yet")
-        assert widgets(app, s, [stat("items", "Drafts").matching("state", "In draft")], FilterValues {})?.contains("<dd>1</dd>")
+        assert widgets(app, s, [stat("items", "Drafts").matching("state", "In draft")], FilterValues {})?.contains("stat-value\">1</div>")
         let form = DashboardFilter { options: ["draft", "b"], option_labels: ["In draft", "Blue"] }
         let select = filter_html(form, filter_values(form, panel_values("pick=b")), "/admin")
         assert select.contains("<option value=\"b\" selected>Blue</option>")

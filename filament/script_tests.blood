@@ -16,11 +16,14 @@ test "the script is served once, checked on every use and allowed by the policy"
         let again = fetch_as(state, "/panel.js", tag)
         assert again.status == 304 && (again.body_text() ?? "").is_empty()
         assert fetch_as(state, "/panel.js", "\"older\"").status == 200
+        let font = fetch_as(state, "/inter.woff2", "")
+        assert font.status == 200 && font.header("Content-Type") == .Some("font/woff2")
+        assert std.enc.hex_str(font.body[0..4]) == "774f4632"
         let page = fetch_as(state, "/login", "")
         assert (page.body_text() ?? "").contains("<script src=\"/panel.js\"></script>")
         assert page.header("Cache-Control") == .Some("no-store")
         let policy = (page.header("Content-Security-Policy") ?? "").to_owned()
-        assert policy.contains("default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline';")
+        assert policy.contains("default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self';")
     }
 }
 
@@ -33,14 +36,15 @@ test "the script builds no HTML from text and runs no text as code" {
 
 test "filters sit in one panel that counts the active ones" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        let cols: Vec<Column> = [column("title", "Title").individually_searchable(), column("total", "Total").toggleable().sortable()]
+        let cols: Vec<Column> = [column("title", "Title").individually_searchable(), column("total", "Total").toggleable().sortable().range_filter()]
         let params: Map<str,str> = []
         let plain = render_table(sample(sample_rows())?, cols, params, "/records", "", TableAccess {}, sample_fields())?
-        assert plain.contains("<span data-sync=\"used\"></span>") && plain.contains("name=\"search_title\"")
+        assert plain.contains("data-sync=\"used\"></span>") && plain.contains("name=\"search_title\"")
         params.insert("search_title", "cook")
+        params.insert("filter_total.min", "1")
         let used = render_table(sample(sample_rows())?, cols, params, "/records", "", TableAccess {}, sample_fields())?
-        assert used.contains("<b>1<span class=\"ft-sr\"> active</span></b>")
-        assert used.contains(" id=\"ft-form\"") && used.contains("form=\"ft-form\" name=\"per_page\"")
+        assert used.contains("fi-badge fi-size-xs\">1<span class=\"fi-sr-only\"> active</span></span></span>")
+        assert used.contains(" id=\"table-form\"") && used.contains("form=\"table-form\" name=\"per_page\"")
         assert used.contains("data-column=\"Total\"") && !used.contains("data-column=\"Title\"")
     }
 }
@@ -50,9 +54,9 @@ test "a relation table has its own form for the page size" {
         let app = relation_fixture()?
         let html = panel_body(served(mut app, panel_actor("Editor"), "/admin/people/1", false, []))
         for prefix in ["cards.owner.", "cards.checker."] {
-            assert html.contains(" id=\"ft-form-$prefix\"") && html.contains("form=\"ft-form-$prefix\" name=\"${prefix}per_page\"")
+            assert html.contains(" id=\"table-form-$prefix\"") && html.contains("form=\"table-form-$prefix\" name=\"${prefix}per_page\"")
         }
-        assert !html.contains("\"ft-form\"")
+        assert !html.contains("\"table-form\"")
     }
 }
 

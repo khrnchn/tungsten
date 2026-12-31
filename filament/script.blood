@@ -9,6 +9,12 @@ priv fn panel_script() -> str {
 const page = document.documentElement;
 page.classList.add('js');
 
+// The server cannot know the setting of the system, so this follows it before anything shows.
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+const followSystem = () => { if (page.dataset.theme === 'system') page.classList.toggle('dark', systemDark.matches); };
+systemDark.addEventListener('change', followSystem);
+followSystem();
+
 // ---------------------------------------------------------------- Elements
 
 let ids = 0;
@@ -25,17 +31,14 @@ function make(tag, attributes, ...children) {
   return el;
 }
 
-function icon(name) {
-  const paths = {
-    down: 'M6 9l6 6 6-6', left: 'M15 6l-6 6 6 6', right: 'M9 6l6 6-6 6', close: 'M7 7l10 10 M17 7L7 17', check: 'M5 12.5l4.5 4.5L19 7.5',
-    calendar: 'M4 6h16v14H4z M4 10.5h16 M8.5 3.5v4 M15.5 3.5v4', clock: 'M12 4a8 8 0 1 0 .01 0 M12 8v4.5l3 1.5',
-  };
+// Heroicon's outlined cross, the only icon that exists just for the script.
+function cross() {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('class', 'ui-icon');
+  const shape = { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'aria-hidden': 'true', class: 'fi-icon fi-size-lg' };
+  for (const name in shape) svg.setAttribute(name, shape[name]);
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('d', paths[name]);
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('d', 'M6 18 18 6M6 6l12 12');
   svg.append(path);
   return svg;
 }
@@ -45,8 +48,8 @@ const button = (attributes, ...children) => make('button', { type: 'button', ...
 // Announce a change that only sighted people would notice.
 function say(text) {
   const host = document.querySelector('dialog[open]') || document.body;
-  let live = host.querySelector(':scope > .ui-live');
-  if (!live) host.append(live = make('div', { class: 'ui-live', 'aria-live': 'polite' }));
+  let live = host.querySelector(':scope > [data-live]');
+  if (!live) host.append(live = make('div', { class: 'fi-sr-only', 'data-live': true, 'aria-live': 'polite' }));
   live.textContent = '';
   setTimeout(() => { live.textContent = text; }, 60);
 }
@@ -54,10 +57,10 @@ function say(text) {
 // The visible label of a native control, without its required mark or the control itself.
 function nameOf(control) {
   if (control.getAttribute('aria-label')) return control.getAttribute('aria-label');
-  const label = control.labels?.[0] || control.closest('fieldset')?.querySelector('legend');
+  const label = control.labels?.[0] || document.getElementById(control.closest('[aria-labelledby]')?.getAttribute('aria-labelledby'));
   if (!label) return '';
   const copy = label.cloneNode(true);
-  all(copy, '[aria-hidden], input, select, button').forEach(el => el.remove());
+  all(copy, '[aria-hidden], .fi-sr-only, input, select, button, [data-box]').forEach(el => el.remove());
   return copy.textContent.trim().replace(/\s+/g, ' ');
 }
 
@@ -66,7 +69,7 @@ const fire = (control, type) => control.dispatchEvent(new Event(type, { bubbles:
 // Hide a native control behind its replacement. It keeps the name and the value,
 // so the form and the CSS that reads it work as before.
 function standIn(native, box, focusable, draw) {
-  native.classList.add('ui-native');
+  native.classList.add('ui-native', 'fi-sr-only');
   native.tabIndex = -1;
   native.setAttribute('aria-hidden', 'true');
   native.addEventListener('focus', () => focusable.focus());
@@ -109,11 +112,17 @@ document.addEventListener('keydown', event => {
 
 document.addEventListener('toggle', event => {
   const menu = event.target;
-  if (!(menu instanceof HTMLDetailsElement) || !menu.matches('.user, .mobile, .ft-menu')) return;
+  if (!(menu instanceof HTMLDetailsElement) || !menu.matches('[data-menu]')) return;
   const at = layers.findIndex(layer => layer.anchor === menu);
   if (!menu.open && at >= 0) closeTo(at);
   if (!menu.open || at >= 0) return;
   closeTo(around(menu));
+  const panel = menu.matches('[data-menu]') && menu.querySelector('.fi-dropdown-panel');
+  if (panel) {
+    // A long panel scrolls inside instead of running off the screen.
+    panel.classList.add('fi-scrollable');
+    panel.style.maxHeight = `${Math.max(240, innerHeight - panel.getBoundingClientRect().top - 16)}px`;
+  }
   layers.push({
     anchor: menu,
     owns: node => menu.contains(node),
@@ -124,25 +133,31 @@ document.addEventListener('toggle', event => {
   });
 }, true);
 
-// Show a panel next to its trigger. The top layer keeps it clear of scroll areas,
-// and a panel inside an open dialog must be its child or it could not be used.
+// Show a panel next to its trigger. The top layer keeps it clear of scroll areas
+// while it stays a child of its control, where Filament's styles look for it.
 function popover(anchor, trigger, panel, closed) {
   const place = event => {
     if (event && panel.contains(event.target)) return;
-    const box = anchor.getBoundingClientRect();
+    const box = (anchor.closest('.fi-input-wrp') || anchor).getBoundingClientRect();
+    const list = panel.matches('.fi-dropdown-panel'), gap = list ? 4 : 8;
     if (box.bottom < 0 || box.top > innerHeight) return closeTo(around(anchor) - 1);
     panel.style.maxHeight = '';
-    panel.style.minWidth = `${Math.min(box.width, innerWidth - 16)}px`;
+    if (list) panel.style.width = `${Math.min(box.width, innerWidth - 16)}px`;
     const below = innerHeight - box.bottom - 12;
     const above = box.top - 12;
     const up = panel.offsetHeight > below && above > below;
-    panel.style.maxHeight = `${Math.max(140, up ? above : below)}px`;
+    panel.style.maxHeight = `${Math.max(140, Math.min(up ? above : below, list ? 240 : Infinity))}px`;
     panel.style.left = `${Math.max(8, Math.min(box.left, page.clientWidth - panel.offsetWidth - 8))}px`;
-    panel.style.top = `${Math.max(4, up ? box.top - panel.offsetHeight - 5 : box.bottom + 5)}px`;
+    panel.style.top = `${Math.max(4, up ? box.top - panel.offsetHeight - gap : box.bottom + gap)}px`;
   };
   closeTo(around(anchor));
   panel.popover = 'manual';
-  (anchor.closest('dialog') || document.body).append(panel);
+  anchor.append(panel);
+  // The control may sit inside a label and a form. Neither may react to what
+  // happens in the panel: only the native control reports a new value.
+  panel.addEventListener('click', event => event.preventDefault());
+  for (const type of ['input', 'change']) panel.addEventListener(type, event => event.stopPropagation());
+  panel.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.matches('input')) event.preventDefault(); });
   panel.showPopover();
   place();
   trigger.setAttribute('aria-expanded', 'true');
@@ -170,7 +185,8 @@ function popover(anchor, trigger, panel, closed) {
 // `pick` toggles or selects one of them.
 function combobox(trigger, anchor, multiple, read, pick) {
   const name = trigger.getAttribute('aria-label');
-  const list = make('ul', { role: 'listbox', id: `ui-${++ids}`, class: 'ui-list', 'aria-label': name, 'aria-multiselectable': multiple && 'true' });
+  const list = make('ul', { role: 'listbox', id: `ui-${++ids}`, class: 'fi-dropdown-list', 'aria-label': name, 'aria-multiselectable': multiple && 'true' });
+  const none = make('div', { class: 'fi-select-input-message', role: 'status' }, 'No options match your search.');
   let shown = [], active = -1, owner = trigger, place = null, typed = '', typing = 0;
 
   trigger.setAttribute('role', 'combobox');
@@ -179,37 +195,39 @@ function combobox(trigger, anchor, multiple, read, pick) {
 
   const activate = index => {
     active = shown.length ? Math.max(0, Math.min(index, shown.length - 1)) : -1;
-    shown.forEach((option, i) => option.item.classList.toggle('ui-active', i === active));
+    shown.forEach((option, i) => option.item.toggleAttribute('data-active', i === active));
     const item = shown[active]?.item;
     if (!item) return owner.removeAttribute('aria-activedescendant');
     owner.setAttribute('aria-activedescendant', item.id);
-    if (item.offsetTop < list.scrollTop) list.scrollTop = item.offsetTop;
-    const end = item.offsetTop + item.offsetHeight - list.clientHeight;
-    if (end > list.scrollTop) list.scrollTop = end;
+    item.scrollIntoView({ block: 'nearest' });
   };
 
   const render = query => {
-    shown = read().map((option, index) => ({ ...option, index })).filter(option => option.label.toLowerCase().includes(query));
+    shown = read().map((option, index) => ({ ...option, index })).filter(option => !(multiple && option.on) && option.label.toLowerCase().includes(query));
     list.replaceChildren(...shown.map((option, i) => {
       option.item = make('li', {
         role: 'option', id: `ui-${++ids}`, 'aria-selected': String(option.on),
+        class: `fi-dropdown-list-item fi-select-input-option${option.on ? ' fi-selected' : ''}`,
         click: () => choose(i), mousemove: () => { if (active !== i) activate(i); },
-      }, make('span', null, option.label), icon('check'));
+      }, make('span', null, option.label));
       return option.item;
     }));
-    if (!shown.length) list.append(make('li', { class: 'ui-none', role: 'presentation' }, 'No matches'));
+    list.hidden = !shown.length;
+    none.hidden = shown.length > 0;
   };
 
   const open = last => {
     render('');
-    const search = shown.length > 7 ? make('input', {
-      type: 'text', role: 'combobox', class: 'ui-search', placeholder: 'Search', autocomplete: 'off',
+    const search = read().length > 7 ? make('input', {
+      type: 'text', role: 'combobox', class: 'fi-input', placeholder: 'Start typing to search...', autocomplete: 'off',
       'aria-label': `Search ${name}`, 'aria-autocomplete': 'list', 'aria-expanded': 'true', 'aria-controls': list.id,
       keydown: onkey,
       input: () => { render(search.value.trim().toLowerCase()); activate(0); },
     }) : null;
     // Keep the focus on the trigger while the pointer works in the list.
-    const panel = make('div', { class: 'ui-pop ui-options', mousedown: event => { if (event.target !== search) event.preventDefault(); } }, search, list);
+    const panel = make('div', { class: 'ui-pop fi-dropdown-panel fi-scrollable', mousedown: event => { if (event.target !== search) event.preventDefault(); } },
+      search && make('div', { class: 'fi-select-input-search-ctn' }, search), list, none);
+    if (search) panel.style.scrollPaddingTop = '3rem';
     owner = search || trigger;
     trigger.setAttribute('aria-controls', list.id);
     place = popover(anchor, trigger, panel, () => {
@@ -226,8 +244,10 @@ function combobox(trigger, anchor, multiple, read, pick) {
     if (!shown[index]) return;
     pick(shown[index].index);
     if (!multiple) return closeTo(around(anchor) - 1, true);
-    const now = read();
-    shown.forEach(option => option.item.setAttribute('aria-selected', String(now[option.index].on)));
+    // What is already picked leaves the list.
+    const at = active;
+    render(owner === trigger ? '' : owner.value.trim().toLowerCase());
+    activate(at);
     if (place) place();
   };
 
@@ -265,38 +285,42 @@ function combobox(trigger, anchor, multiple, read, pick) {
 function upgradeSelect(native) {
   const name = nameOf(native);
   // In a form the first empty option is a placeholder. Elsewhere it is a choice such as All.
-  const blank = native.closest('.fi-field') && native.options[0]?.value === '' ? native.options[0] : null;
+  const blank = native.closest('[data-field-wrapper]') && native.options[0]?.value === '' ? native.options[0] : null;
   const options = [...native.options].filter(option => option !== blank);
   const optional = blank && native.getAttribute('aria-required') !== 'true';
-  const text = make('span', { class: 'ui-text' });
-  const trigger = button({ class: 'ui-trigger', 'aria-label': name }, text, icon('down'));
+  const text = make('span');
+  const trigger = button({ class: 'fi-select-input-btn', 'aria-label': name }, make('div', { class: 'fi-select-input-value-ctn' }, text));
   const set = index => {
     if (native.selectedIndex === index) return;
     native.selectedIndex = index;
     fire(native, 'input');
     fire(native, 'change');
   };
-  const clear = optional ? button({ class: 'ui-clear', 'aria-label': `Clear ${name}`, click: () => { set(0); trigger.focus(); } }, icon('close')) : null;
-  const box = make('span', { class: 'ui-box' }, trigger, clear);
+  const clear = optional ? button({ class: 'fi-select-input-value-remove-btn', 'aria-label': `Clear ${name}`, click: () => { set(0); trigger.focus(); } }) : null;
+  const inner = make('div', { class: 'fi-select-input-ctn' }, trigger, clear);
+  const box = make('div', { class: 'fi-select-input', 'data-box': true }, inner);
   combobox(trigger, box, false,
     () => options.map(option => ({ label: option.text, on: option.selected })),
     index => set(options[index].index));
   standIn(native, box, trigger, () => {
     text.textContent = native.selectedOptions[0]?.text || '';
-    box.classList.toggle('ui-blank', native.selectedOptions[0] === blank);
-    if (clear) clear.hidden = native.disabled || native.selectedOptions[0] === blank;
+    const empty = native.selectedOptions[0] === blank;
+    text.className = empty ? 'fi-select-input-placeholder' : 'fi-select-input-value-label';
+    if (clear) clear.hidden = native.disabled || empty;
+    inner.classList.toggle('fi-select-input-ctn-clearable', !!clear && !clear.hidden);
   });
 }
 
-// Checkboxes that share a legend become chips with a list.
+// Checkboxes that share a label become badges with a list.
 function upgradeChoices(native) {
   const boxes = all(native, 'input[type=checkbox]');
   if (!boxes.length) return;
   const labels = boxes.map(box => box.labels[0].textContent.trim());
-  const text = make('span', { class: 'ui-text' });
-  const chips = make('span', { class: 'ui-chips' });
-  const trigger = button({ class: 'ui-trigger', 'aria-label': nameOf(native) }, text, icon('down'));
-  const box = make('div', { class: 'ui-box ui-many', click: event => { if (event.target === box || event.target === chips) trigger.click(); } }, chips, trigger);
+  const wanted = native.querySelector('.fi-select-input-placeholder')?.textContent || 'All';
+  const text = make('span', { class: 'fi-sr-only' });
+  const chosen = make('div', { class: 'fi-select-input-value-ctn' });
+  const trigger = button({ class: 'fi-select-input-btn', 'aria-label': nameOf(native) }, text);
+  const box = make('div', { class: 'fi-select-input', 'data-box': true }, make('div', { class: 'fi-select-input-ctn fi-select-input-ctn-multiple' }, trigger, chosen));
   const set = (index, on) => {
     boxes[index].checked = on;
     fire(boxes[index], 'input');
@@ -304,10 +328,10 @@ function upgradeChoices(native) {
   };
   const draw = () => {
     const on = boxes.map((_, index) => index).filter(index => boxes[index].checked);
-    chips.replaceChildren(...on.map(index => chip(labels[index], boxes[index].disabled, () => { set(index, false); trigger.focus(); })));
-    const count = make('span', { class: 'fn-sr' }, `${on.length} selected`);
-    text.replaceChildren(on.length ? count : native.querySelector('.fi-none')?.textContent || 'All');
-    box.classList.toggle('ui-blank', !on.length);
+    text.textContent = on.length ? `${on.length} selected` : wanted;
+    chosen.replaceChildren(on.length
+      ? make('div', { class: 'fi-select-input-value-badges-ctn' }, ...on.map(index => badge(labels[index], boxes[index].disabled, () => { set(index, false); trigger.focus(); })))
+      : make('span', { class: 'fi-select-input-placeholder' }, wanted));
   };
   combobox(trigger, box, true,
     () => boxes.map((input, index) => ({ label: labels[index], on: input.checked })),
@@ -319,19 +343,22 @@ function upgradeChoices(native) {
   describe(boxes[0], trigger);
   native.hidden = true;
   native.addEventListener('change', draw);
-  native.after(box);
+  // A form field already has the frame. A table filter is a plain list of boxes.
+  native.after(native.closest('.fi-input-wrp') ? box : make('div', { class: 'fi-input-wrp fi-fo-select' }, make('div', { class: 'fi-input-wrp-content-ctn' }, box)));
   draw();
 }
 
-function chip(label, locked, remove) {
-  return make('span', { class: 'ui-chip' }, make('span', null, label), locked ? null : button({ 'aria-label': `Remove ${label}`, click: remove }, icon('close')));
+function badge(label, locked, remove) {
+  return make('span', { class: 'fi-badge fi-size-md fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400' },
+    make('span', { class: 'fi-badge-label-ctn' }, make('span', { class: 'fi-badge-label fi-wrapped' }, label)),
+    locked ? null : button({ class: 'fi-badge-delete-btn', 'aria-label': `Remove ${label}`, click: remove }, make('span', { class: 'fi-badge-delete-btn-icon', 'aria-hidden': 'true' })));
 }
 
 function upgradeTags(native) {
   const name = nameOf(native);
   const limit = Number(native.dataset.tags) || null;
   let tags = native.value.split(',').map(tag => tag.trim()).filter(Boolean);
-  const chips = make('span', { class: 'ui-chips' });
+  const chips = make('div', { class: 'fi-fo-tags-input-tags-ctn' });
   const write = () => {
     native.value = tags.join(', ');
     fire(native, 'input');
@@ -347,7 +374,7 @@ function upgradeTags(native) {
     say(`Added ${fresh.join(', ')}`);
   };
   const entry = make('input', {
-    type: 'text', class: 'ui-entry', 'aria-label': name, autocomplete: 'off', maxlength: limit,
+    type: 'text', class: 'fi-input', 'aria-label': name, autocomplete: 'off', maxlength: limit,
     keydown: event => {
       if (event.isComposing) return;
       if (event.key === 'Enter' || event.key === ',') {
@@ -366,20 +393,21 @@ function upgradeTags(native) {
       event.preventDefault();
       add(entry.value + text.replace(/\s*\n\s*/g, ','));
     },
-    // Save the text at once, but draw its chip later. A button that moves under the pointer gets no click.
+    // Save the text at once, but draw its badge later. A button that moves under the pointer gets no click.
     blur: () => {
       native.value = [...tags, ...parse(entry.value)].join(', ');
       setTimeout(() => { if (document.activeElement !== entry) add(entry.value); }, 200);
     },
   });
   const box = make('div', {
-    class: 'ui-box ui-many',
+    'data-box': true,
     mousedown: event => { if (event.target !== entry) event.preventDefault(); },
-    click: event => { if (event.target === box || event.target === chips) entry.focus(); },
-  }, chips, entry);
+    click: event => { if (event.target === chips) entry.focus(); },
+  }, entry, chips);
   standIn(native, box, entry, () => {
-    chips.replaceChildren(...tags.map((tag, i) => chip(tag, native.disabled, () => { tags.splice(i, 1); write(); entry.focus(); })));
-    entry.placeholder = tags.length ? '' : native.placeholder;
+    chips.replaceChildren(...tags.map((tag, i) => badge(tag, native.disabled, () => { tags.splice(i, 1); write(); entry.focus(); })));
+    chips.hidden = !tags.length;
+    entry.placeholder = native.placeholder;
   });
 }
 
@@ -389,7 +417,7 @@ const DAY = 864e5;
 const isoDay = time => new Date(time).toISOString().slice(0, 10);
 const two = number => String(number).padStart(2, '0');
 // Dates are calendar days, so all arithmetic stays in UTC. Only "today" is local.
-const dateText = (day, options) => new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', ...options }).format(Date.parse(day));
+const dateText = (day, options) => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', ...options }).format(Date.parse(day));
 
 function addMonths(day, count) {
   const [year, month, date] = day.split('-').map(Number);
@@ -400,18 +428,18 @@ function addMonths(day, count) {
 function upgradeDate(native) {
   const name = nameOf(native);
   const hasDay = native.type !== 'time', hasTime = native.type !== 'date';
-  const wanted = hasDay ? (hasTime ? 'Select a date and time' : 'Select a date') : 'Select a time';
   const isDay = text => /^\d{4}-\d\d-\d\d/.test(text || '');
   const first = isDay(native.min) ? native.min.slice(0, 10) : '1000-01-01';
   const last = isDay(native.max) ? native.max.slice(0, 10) : '9999-12-31';
   const within = day => day < first ? first : day > last ? last : day;
   const dayOf = () => hasDay ? native.value.slice(0, 10) : '';
   const timeOf = () => hasDay ? native.value.slice(11, 16) : native.value.slice(0, 5);
-  const text = make('span', { class: 'ui-text' });
-  const trigger = button({ class: 'ui-trigger', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, text, icon(hasDay ? 'calendar' : 'clock'));
-  const clear = native.getAttribute('aria-required') === 'true' || native.required ? null
-    : button({ class: 'ui-clear', 'aria-label': `Clear ${name}`, click: () => { if (opened) closeTo(around(box) - 1); set(''); fire(native, 'change'); trigger.focus(); } }, icon('close'));
-  const box = make('span', { class: 'ui-box ui-date' }, trigger, clear);
+  const trigger = make('input', {
+    type: 'text', readonly: true, role: 'combobox', class: 'fi-fo-date-time-picker-trigger fi-fo-date-time-picker-display-text-input',
+    'aria-label': name, 'aria-haspopup': 'dialog', 'aria-expanded': 'false', placeholder: native.getAttribute('placeholder'),
+  });
+  const optional = native.getAttribute('aria-required') !== 'true' && !native.required;
+  const box = make('div', { class: 'fi-fo-date-time-picker', 'data-box': true }, trigger);
   let opened = false;
 
   const set = value => {
@@ -421,28 +449,26 @@ function upgradeDate(native) {
   };
   const draw = () => {
     const day = dayOf(), time = timeOf();
-    const shown = [day && dateText(day, { day: 'numeric', month: 'short', year: 'numeric' }), hasTime && time].filter(Boolean).join(', ');
-    text.textContent = shown || wanted;
-    trigger.setAttribute('aria-label', `${name}: ${shown || 'empty'}`);
-    box.classList.toggle('ui-blank', !shown);
-    if (clear) clear.hidden = native.disabled || !shown;
+    trigger.value = [day && dateText(day, { day: 'numeric', month: 'short', year: 'numeric' }), hasTime && time].filter(Boolean).join(' ');
   };
 
   const open = () => {
     const now = new Date();
     const today = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
     const before = native.value;
-    let cursor = within(dayOf() || today), months = false;
+    let cursor = within(dayOf() || today);
 
-    const body = make('div');
-    const title = button({ class: 'ui-month', 'aria-label': 'Choose a month', click: () => { months = !months; render(); body.querySelector('[tabindex="0"]').focus(); } });
+    const body = make('div', { role: 'grid', class: 'fi-fo-date-time-picker-calendar' });
+    const about = make('div', { class: 'fi-fo-date-time-picker-calendar-description', 'aria-live': 'polite' });
+    const month = make('select', {
+      class: 'fi-fo-date-time-picker-month-select', 'aria-label': 'Month',
+      change: () => move(addMonths(cursor, month.selectedIndex + 1 - Number(cursor.slice(5, 7)))),
+    }, ...Array.from({ length: 12 }, (_, i) => make('option', null, dateText(`2000-${two(i + 1)}-01`, { month: 'long' }))));
     const year = make('input', {
-      class: 'ui-year', type: 'text', inputmode: 'numeric', maxlength: '4', 'aria-label': 'Year',
+      class: 'fi-fo-date-time-picker-year-input', type: 'text', inputmode: 'numeric', maxlength: '4', 'aria-label': 'Year',
       input: () => { if (/^[1-9]\d{3}$/.test(year.value)) move(`${year.value}${cursor.slice(4, 8)}01`); },
       blur: () => { year.value = cursor.slice(0, 4); },
     });
-    const step = (label, symbol, count) => button({ class: 'ui-step', 'aria-label': label, click: () => { move(addMonths(cursor, months ? count * 12 : count)); say(dateText(cursor, { month: 'long', year: 'numeric' })); } }, icon(symbol));
-
     const move = (day, focus) => {
       cursor = within(day);
       render();
@@ -457,45 +483,34 @@ function upgradeDate(native) {
     };
 
     const render = () => {
-      title.textContent = dateText(cursor, { month: 'long' });
-      title.setAttribute('aria-expanded', String(months));
+      month.selectedIndex = Number(cursor.slice(5, 7)) - 1;
       if (document.activeElement !== year) year.value = cursor.slice(0, 4);
-      if (months) {
-        return body.replaceChildren(make('div', { class: 'ui-months', role: 'group', 'aria-label': 'Months' }, ...Array.from({ length: 12 }, (_, i) => {
-          const day = `${cursor.slice(0, 4)}-${two(i + 1)}-01`, here = i + 1 === Number(cursor.slice(5, 7));
-          return button({
-            tabindex: here ? '0' : '-1', 'aria-pressed': String(here), 'data-month': i,
-            click: () => { months = false; move(day, true); },
-          }, dateText(day, { month: 'short' }));
-        })));
-      }
+      about.textContent = dateText(cursor, { month: 'long', year: 'numeric' });
+      body.setAttribute('aria-label', about.textContent);
       const start = Date.parse(`${cursor.slice(0, 8)}01`);
       const lead = (new Date(start).getUTCDay() + 6) % 7;
-      const weeks = Array.from({ length: 6 }, (_, week) => make('tr', null, ...Array.from({ length: 7 }, (_, i) => {
-        const day = isoDay(start + (week * 7 + i - lead) * DAY);
-        return make('td', {
+      const days = new Date(Date.parse(addMonths(`${cursor.slice(0, 8)}01`, 1)) - DAY).getUTCDate();
+      const weeks = Array.from({ length: Math.ceil((lead + days) / 7) }, (_, week) => make('div', { role: 'row', class: 'fi-fo-date-time-picker-calendar-week' }, ...Array.from({ length: 7 }, (_, i) => {
+        const at = week * 7 + i - lead;
+        if (at < 0 || at >= days) return make('div', { role: 'gridcell' });
+        const day = isoDay(start + at * DAY), closed = day < first || day > last;
+        return make('div', {
           role: 'gridcell', tabindex: day === cursor ? '0' : '-1', 'data-day': day,
-          class: day.slice(0, 7) === cursor.slice(0, 7) ? null : 'ui-other',
+          class: ['fi-fo-date-time-picker-calendar-day', day === today && 'fi-fo-date-time-picker-calendar-day-today', day === cursor && 'fi-focused', day === dayOf() && 'fi-selected', closed && 'fi-disabled'].filter(Boolean).join(' '),
           'aria-label': dateText(day, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
-          'aria-selected': String(day === dayOf()), 'aria-current': day === today && 'date', 'aria-disabled': (day < first || day > last) && 'true',
+          'aria-selected': String(day === dayOf()), 'aria-current': day === today && 'date', 'aria-disabled': closed && 'true',
           click: () => choose(day),
-        }, String(Number(day.slice(8))));
+        }, String(at + 1));
       })));
-      body.replaceChildren(make('table', { role: 'grid', 'aria-label': dateText(cursor, { month: 'long', year: 'numeric' }) },
-        make('thead', null, make('tr', null, ...['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => make('th', { scope: 'col' }, day)))),
-        make('tbody', null, ...weeks)));
+      body.replaceChildren(
+        make('div', { role: 'row', class: 'fi-fo-date-time-picker-calendar-header' }, ...['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => make('div', { role: 'columnheader', class: 'fi-fo-date-time-picker-calendar-header-day' }, day))),
+        ...weeks);
     };
 
     body.addEventListener('keydown', event => {
       const { key } = event;
       const weekday = (new Date(cursor).getUTCDay() + 6) % 7;
       const by = days => isoDay(Date.parse(cursor) + days * DAY);
-      if (months) {
-        const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -3, ArrowDown: 3, PageUp: -12, PageDown: 12 }[key];
-        if (!step) return;
-        event.preventDefault();
-        return move(addMonths(cursor, step), true);
-      }
       const target = {
         ArrowLeft: () => by(-1), ArrowRight: () => by(1), ArrowUp: () => by(-7), ArrowDown: () => by(7),
         Home: () => by(-weekday), End: () => by(6 - weekday),
@@ -536,10 +551,10 @@ function upgradeDate(native) {
     const finish = value => { set(value); closeTo(around(box) - 1, true); };
     const clock = `${two(now.getHours())}:${two(now.getMinutes())}`;
     const panel = make('div', {
-      class: 'ui-pop ui-calendar', role: 'dialog', 'aria-label': `Choose ${name}`,
+      class: 'ui-pop fi-fo-date-time-picker-panel', role: 'dialog', 'aria-label': `Choose ${name}`,
       keydown: event => {
-        // The panel sits at the end of the page, so Tab must go around inside it.
-        const stops = all(panel, 'button, input, [tabindex="0"]').filter(el => el.tabIndex === 0 && !el.disabled);
+        // Tab goes around inside the panel until someone closes it.
+        const stops = all(panel, 'button, input, select, [tabindex="0"]').filter(el => el.tabIndex === 0 && !el.disabled);
         const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
         if (event.key === 'Tab' && document.activeElement === edge) {
           event.preventDefault();
@@ -547,13 +562,14 @@ function upgradeDate(native) {
         }
       },
     },
-      hasDay ? make('div', { class: 'ui-head' }, step('Previous', 'left', -1), title, year, step('Next', 'right', 1)) : null,
+      hasDay ? make('div', { class: 'fi-fo-date-time-picker-panel-header' }, month, year) : null,
+      hasDay ? about : null,
       hasDay ? body : null,
-      hasTime ? make('div', { class: 'ui-time' }, hour, ':', minute) : null,
+      hasTime ? make('div', { class: 'fi-fo-date-time-picker-time-inputs' }, hour, make('span', { class: 'fi-fo-date-time-picker-time-input-separator' }, ':'), minute) : null,
       make('div', { class: 'ui-foot' },
-        button({ disabled: hasDay && (today < first || today > last), click: () => finish([hasDay && today, hasTime && clock].filter(Boolean).join('T')) }, hasTime ? 'Now' : 'Today'),
-        clear ? button({ click: () => finish('') }, 'Clear') : null,
-        hasTime ? button({ class: 'ui-done', click: () => closeTo(around(box) - 1, true) }, 'Done') : null));
+        button({ class: 'fi-link fi-size-sm', disabled: hasDay && (today < first || today > last), click: () => finish([hasDay && today, hasTime && clock].filter(Boolean).join('T')) }, hasTime ? 'Now' : 'Today'),
+        optional ? button({ class: 'fi-link fi-size-sm', click: () => finish('') }, 'Clear') : null,
+        hasTime ? button({ class: 'fi-link fi-size-sm', click: () => closeTo(around(box) - 1, true) }, 'Done') : null));
     if (hasDay) render();
     opened = true;
     popover(box, trigger, panel, () => {
@@ -565,9 +581,13 @@ function upgradeDate(native) {
 
   trigger.addEventListener('click', () => { if (opened) closeTo(around(box) - 1, true); else open(); });
   trigger.addEventListener('keydown', event => {
-    if (event.key !== 'ArrowDown' || opened) return;
+    if (opened || native.disabled) return;
+    if ((event.key === 'Backspace' || event.key === 'Delete') && optional) {
+      set('');
+      fire(native, 'change');
+    } else if (['ArrowDown', 'Enter', ' '].includes(event.key)) open();
+    else return;
     event.preventDefault();
-    open();
   });
   standIn(native, box, trigger, draw);
 }
@@ -594,17 +614,19 @@ function upgradeColor(native) {
   const name = nameOf(native);
   const start = native.getAttribute('value') || '';
   const valid = () => /^#[0-9a-f]{6}$/i.test(native.value);
-  const swatch = button({ class: 'ui-swatch', 'aria-label': `Pick ${name}`, 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, make('span'));
-  const box = make('span', { class: 'ui-box ui-color' });
-  const draw = () => { swatch.firstChild.style.background = valid() ? native.value : ''; };
+  const swatch = button({ class: 'fi-fo-color-picker-preview', 'aria-label': `Pick ${name}`, 'aria-haspopup': 'dialog', 'aria-expanded': 'false' });
+  const box = make('div', { class: 'fi-fo-color-picker', 'data-box': true }, make('div', { class: 'fi-input-wrp-content' }));
+  const draw = () => {
+    swatch.style.backgroundColor = valid() ? native.value : '';
+    swatch.classList.toggle('fi-empty', !valid());
+  };
   native.type = 'text';
   native.value = start;
   native.maxLength = 7;
-  native.placeholder = '#000000';
   native.spellcheck = false;
   native.autocomplete = 'off';
   native.before(box);
-  box.append(swatch, native);
+  box.firstChild.append(native, swatch);
   swatch.disabled = native.disabled;
   native.addEventListener('input', draw);
   native.addEventListener('change', () => {
@@ -628,6 +650,8 @@ function upgradeColor(native) {
       area.setAttribute('aria-valuenow', Math.round(saturation * 100));
       area.setAttribute('aria-valuetext', `Saturation ${Math.round(saturation * 100)}%, brightness ${Math.round(value * 100)}%`);
       slider.value = hue;
+      slider.style.setProperty('--hue', `hsl(${hue} 100% 50%)`);
+      for (const preset of presets) preset.classList.toggle('fi-active', preset.getAttribute('aria-label') === native.value);
     };
     const apply = () => {
       native.value = hexOf(hue, saturation, value);
@@ -659,10 +683,12 @@ function upgradeColor(native) {
     }, dot);
     const slider = make('input', { type: 'range', class: 'ui-hue', min: '0', max: '359', 'aria-label': 'Hue', input: () => { hue = Number(slider.value); apply(); } });
     const presets = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#14b8a6', '#3b82f6', '#6366f1', '#a855f7', '#ec4899', '#71717a'].map(hex => button({
-      'aria-label': hex, style: `background:${hex}`,
-      click: () => { [hue, saturation, value] = hsvOf(hex); apply(); native.value = hex; draw(); },
+      class: 'fi-fo-color-picker-preset-color', 'aria-label': hex, style: `background-color:${hex}`,
+      click: () => { [hue, saturation, value] = hsvOf(hex); apply(); native.value = hex; draw(); show(); },
     }));
-    const panel = make('div', { class: 'ui-pop ui-picker', role: 'dialog', 'aria-label': `Pick ${name}` }, area, slider, make('div', { class: 'ui-presets' }, ...presets));
+    const panel = make('div', { class: 'ui-pop fi-fo-color-picker-panel fi-fo-color-picker-panel-has-controls', role: 'dialog', 'aria-label': `Pick ${name}` },
+      make('div', null, area, slider),
+      make('div', { class: 'fi-fo-color-picker-controls' }, make('div', { class: 'fi-fo-color-picker-preset-colors' }, ...presets)));
     show();
     opened = true;
     popover(box, swatch, panel, () => {
@@ -671,6 +697,50 @@ function upgradeColor(native) {
     });
     area.focus({ preventScroll: true });
   });
+}
+
+// ---------------------------------------------------------------- Markdown
+
+// A toolbar for the text field. It offers only what the server can turn into HTML.
+function upgradeMarkdown(native) {
+  // insertText keeps the browser's own undo, which setting the value would clear.
+  const put = (from, to, text, start, end) => {
+    native.focus();
+    native.setSelectionRange(from, to);
+    document.execCommand('insertText', false, text);
+    native.setSelectionRange(from + start, from + end);
+  };
+  const wrap = (before, after) => () => {
+    const { selectionStart: from, selectionEnd: to, value } = native;
+    const text = value.slice(from, to);
+    put(from, to, before + text + after, before.length, before.length + text.length);
+  };
+  const lines = mark => () => {
+    const from = native.value.lastIndexOf('\n', native.selectionStart - 1) + 1;
+    const text = native.value.slice(from, native.selectionEnd).split('\n').map((line, i) => mark(i) + line).join('\n');
+    put(from, native.selectionEnd, text, text.length, text.length);
+  };
+  const repeat = command => () => { native.focus(); document.execCommand(command); };
+  const tool = (name, label, click) => button({ class: name, title: label, 'aria-label': label, disabled: native.disabled, click });
+  const gap = () => make('i', { class: 'separator' });
+  const bar = make('div', {
+    class: 'editor-toolbar', role: 'toolbar', 'aria-label': `Format ${nameOf(native)}`,
+    mousedown: event => event.preventDefault(),
+    keydown: event => {
+      const tools = all(bar, 'button'), step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      tools[(tools.indexOf(document.activeElement) + step + tools.length) % tools.length].focus();
+    },
+  },
+    tool('bold', 'Bold', wrap('**', '**')), tool('italic', 'Italic', wrap('_', '_')), tool('link', 'Link', wrap('[', '](https://)')), gap(),
+    tool('heading', 'Heading', lines(() => '## ')), gap(),
+    tool('code', 'Code block', wrap('\n```\n', '\n```\n')), tool('unordered-list', 'Bullet list', lines(() => '- ')), tool('ordered-list', 'Numbered list', lines(i => `${i + 1}. `)), gap(),
+    tool('undo', 'Undo', repeat('undo')), tool('redo', 'Redo', repeat('redo')));
+  all(bar, 'button').forEach((el, i) => { el.tabIndex = i ? -1 : 0; });
+  const box = make('div', { class: 'EasyMDEContainer', 'data-box': true }, bar);
+  native.parentElement.before(box);
+  box.append(native.parentElement);
 }
 
 // ---------------------------------------------------------------- Pages from the server
@@ -699,14 +769,14 @@ function setAddress(url, replace) {
 
 // Remember the focus and the caret, so the same control can have them again in new markup.
 function rememberFocus(el) {
-  const native = !el?.getAttribute('name') && el?.closest('.ui-box')?.previousElementSibling || el;
-  const table = el?.closest('.ft-table');
+  const native = !el?.getAttribute('name') && el?.closest('[data-box]')?.previousElementSibling || el;
+  const table = el?.closest('[data-table]');
   if (!native || native === document.body) return () => {};
-  const index = all(document, '.ft-table').indexOf(table);
+  const index = all(document, '[data-table]').indexOf(table);
   const key = node => [node.tagName, node.getAttribute('name'), node.getAttribute('form'), node.getAttribute('name') ? '' : node.textContent].join('|');
   const wanted = key(native), { selectionStart, selectionEnd } = native;
   return () => {
-    const scope = all(document, '.ft-table')[index] || document.getElementById('main');
+    const scope = all(document, '[data-table]')[index] || document.getElementById('main');
     const found = all(scope, native.tagName).find(node => key(node) === wanted);
     const target = found?.classList.contains('ui-native') ? found.nextElementSibling.querySelector('button, input') : found || scope;
     if (target === scope) scope.tabIndex = -1;
@@ -759,7 +829,7 @@ async function newest(url) {
 }
 
 async function load(url, keep, replace) {
-  const region = keep?.parentElement;
+  const region = keep?.closest('[data-table]') || keep?.parentElement;
   region?.setAttribute('aria-busy', 'true');
   const fresh = await newest(url);
   if (!fresh) return;
@@ -769,51 +839,62 @@ async function load(url, keep, replace) {
   swap(fresh.doc, keep);
 }
 
-// Put new tables in place of the old ones. `keep` is a form that someone may still
-// be using, so only its marked parts change.
+// Put new tables in place of the old ones. `keep` is a toolbar or form that someone may
+// still be using, so it stays where it is and only its marked parts change.
 function swap(doc, keep) {
-  const selector = keep?.matches('.fw-filter') ? '#main' : '#main .ft-table';
+  const selector = keep?.matches('[data-filter]') ? '.fi-page-content' : '#main [data-table]';
   const olds = all(document, selector), news = all(doc, selector);
   if (!olds.length || olds.length !== news.length) return location.reload();
-  const refocus = keep?.contains(document.activeElement) || !document.activeElement?.closest('#main') ? () => {} : rememberFocus(document.activeElement);
+  const active = document.activeElement;
+  const typed = active?.matches('[data-table] input[type=search]') && active.value;
+  const refocus = keep?.contains(active) || !active?.closest('#main') ? () => {} : rememberFocus(active);
   const kept = olds.map(old => ({
-    left: old.querySelector('.ft-scroll')?.scrollLeft || 0,
-    rows: all(old, 'tbody .ft-select input:checked').map(box => box.name),
-    drafts: all(old, '.ft-inline input:not(.ui-native)').filter(input => input.name && input.value !== input.defaultValue)
+    left: old.querySelector('.fi-ta-content-ctn')?.scrollLeft || 0,
+    rows: all(old, '[data-row]:checked').map(box => box.name),
+    drafts: all(old, 'input[data-inline]:not(.ui-native)').filter(input => input.value !== input.defaultValue)
       .map(input => [input.getAttribute('form'), input.value, input.sent]),
   }));
   olds.forEach((old, i) => {
     const fresh = document.adoptNode(news[i]);
-    const twin = keep && old.contains(keep) && [...fresh.children].find(child => child.className === keep.className);
+    const twin = keep && old.contains(keep) && fresh.querySelector(keep.matches('[data-filter]') ? '[data-filter]' : '[data-toolbar]');
     if (!twin) return old.replaceWith(fresh);
     all(keep, '[data-sync]').forEach(part => {
       if (!part.contains(document.activeElement)) part.replaceWith(twin.querySelector(`[data-sync="${part.dataset.sync}"]`));
     });
-    const at = [...fresh.children].indexOf(twin);
-    const before = [...fresh.children].slice(0, at), after = [...fresh.children].slice(at + 1);
-    [...old.children].forEach(child => { if (child !== keep) child.remove(); });
-    keep.before(...before);
-    keep.after(...after);
+    // Replace everything around the kept part, level by level up to the table itself.
+    for (let mine = keep, other = twin; mine !== old; mine = mine.parentElement, other = other.parentElement) {
+      const siblings = [...other.parentElement.children], at = siblings.indexOf(other);
+      [...mine.parentElement.children].forEach(child => { if (child !== mine) child.remove(); });
+      mine.before(...siblings.slice(0, at));
+      mine.after(...siblings.slice(at + 1));
+      mine.parentElement.className = other.parentElement.className;
+    }
   });
   // Close popovers whose control is gone.
   const gone = layers.findIndex(layer => !layer.anchor.isConnected);
   if (gone >= 0) closeTo(gone);
   upgrade(document.getElementById('main'));
   all(document, selector).forEach((table, i) => {
-    for (const box of all(table, 'tbody .ft-select input')) box.checked = kept[i].rows.includes(box.name);
+    for (const box of all(table, '[data-row]')) box.checked = kept[i].rows.includes(box.name);
     for (const [form, value, sent] of kept[i].drafts) {
-      const input = table.querySelector(`.ft-inline input[form="${form}"]`);
+      const input = table.querySelector(`input[data-inline][form="${form}"]`);
       if (input) Object.assign(input, { value, sent });
     }
-    const scroll = table.querySelector('.ft-scroll');
+    const scroll = table.querySelector('.fi-ta-content-ctn');
     if (scroll) scroll.scrollLeft = kept[i].left;
     countRows(table);
   });
-  const links = all(doc, '.bell, .navlink');
-  all(document, '.bell, .navlink').forEach((link, i, list) => { if (list.length === links.length) link.replaceChildren(...links[i].childNodes); });
+  const links = all(doc, '[data-inbox], .fi-sidebar-item-btn');
+  all(document, '[data-inbox], .fi-sidebar-item-btn').forEach((link, i, list) => { if (list.length === links.length) link.replaceChildren(...links[i].childNodes); });
   refocus();
-  const table = keep?.matches('.ft-tools') && keep.parentElement;
-  if (table) say(table.querySelector('.ft-page > span, .ft-empty')?.textContent || '');
+  // A column search was replaced with its table, so give back what was typed meanwhile.
+  const field = document.activeElement;
+  if (typeof typed === 'string' && field !== active && field?.type === 'search' && field.value !== typed) {
+    field.value = typed;
+    fire(field, 'input');
+  }
+  const table = keep?.closest('[data-table]');
+  if (table) say(table.querySelector('.fi-pagination-overview, .fi-ta-empty-state-heading')?.textContent || '');
 }
 
 // Apply the search, filters, grouping or page size of a table, or a dashboard filter.
@@ -826,19 +907,40 @@ function applyForm(form, typed) {
   const url = new URL(`${path}${query.size ? `?${query}` : ''}${hash ? `#${hash}` : ''}`, location.href).href;
   if (!loading && addressOf(url) === addressOf(location.href)) return;
   // One search is one step back, however many pauses it was typed with.
-  load(url, form, typed && lastTyped === typed);
+  load(url, form.closest('[data-table]')?.querySelector('[data-toolbar]') || form, typed && lastTyped === typed);
   lastTyped = typed;
 }
 
 function countRows(table) {
-  const boxes = all(table, 'tbody .ft-select input'), master = table.querySelector('thead .ft-select input');
-  const count = boxes.filter(box => box.checked).length;
-  if (!master) return;
-  master.checked = count > 0 && count === boxes.length;
-  master.indeterminate = count > 0 && count < boxes.length;
-  const text = `${count} selected`;
-  const shown = table.querySelector('.ui-count');
-  if (shown && shown.textContent !== text) shown.textContent = text;
+  const boxes = all(table, '[data-row]'), count = boxes.filter(box => box.checked).length;
+  boxes.forEach(box => box.closest('tr').classList.toggle('fi-selected', box.checked));
+  all(table, '.fi-ta-page-checkbox, .fi-ta-group-checkbox').forEach(master => {
+    const mine = rowsOf(master), on = mine.filter(box => box.checked).length;
+    master.checked = on > 0 && on === mine.length;
+    master.indeterminate = on > 0 && on < mine.length;
+  });
+  let bar = table.querySelector('.fi-ta-selection-indicator');
+  if (!count) return bar?.remove();
+  if (!bar) {
+    const clear = button({ class: 'fi-color fi-color-danger fi-text-color-600 dark:fi-text-color-300 fi-link fi-size-md', click: () => {
+      all(table, '[data-row]').forEach(box => { box.checked = false; });
+      (table.querySelector('.fi-ta-page-checkbox') || table).focus();
+      countRows(table);
+    } }, 'Deselect all');
+    bar = make('div', { role: 'status', class: 'fi-ta-selection-indicator' }, make('div', null, make('span')),
+      make('div', null, make('div', { class: 'fi-ta-selection-indicator-actions-ctn' }, clear)));
+    table.querySelector('.fi-ta-header-ctn').after(bar);
+  }
+  const text = `${count} ${count === 1 ? 'record' : 'records'} selected`, shown = bar.querySelector('span');
+  if (shown.textContent !== text) shown.textContent = text;
+}
+
+// The rows a header checkbox stands for: the whole page, or the group below it.
+function rowsOf(master) {
+  if (master.matches('.fi-ta-page-checkbox')) return all(master.closest('table'), '[data-row]');
+  const rows = [];
+  for (let row = master.closest('tr').nextElementSibling; row && !row.matches('.fi-ta-group-header-row'); row = row.nextElementSibling) rows.push(...all(row, '[data-row]'));
+  return rows;
 }
 
 // Cells save one after another, because each save changes the revision the next one needs.
@@ -860,14 +962,17 @@ function saveCell(control, value) {
         // The table may have moved on while this was saving. Then ask for it again.
         if (loads !== at) await load(loading?.url || location.href, null, true);
         else swap(fresh.doc);
-        return toasts(all(fresh.doc, '.toasts .notice'));
+        return toasts(all(fresh.doc, '[data-toast]'));
       }
-      problem = fresh.doc.querySelector('#main .fi-error[role=alert], #main .notice.bad')?.textContent || problem;
+      problem = fresh.doc.querySelector('#main [data-validation-error], #main .fi-callout')?.textContent || problem;
       stale = fresh.status !== 422;
     } catch {}
     const here = document.getElementById(id) && document.querySelector(`#main [name=value][form="${id}"]`);
     if (here) here.sent = undefined;
-    toasts([make('div', { class: 'notice fn-Error', role: 'alert' }, make('strong', null, 'Not saved. '), make('span', { class: 'muted' }, problem))]);
+    const note = document.importNode(document.querySelector('[data-toast-template]').content, true).firstElementChild;
+    note.querySelector('.fi-no-notification-title').append('Not saved.');
+    note.querySelector('.fi-no-notification-body').textContent = problem;
+    toasts([note]);
     if (!here) return;
     if (stale || here.tagName === 'SELECT') {
       // Show what is stored instead of a choice that was refused.
@@ -903,16 +1008,12 @@ async function openDialog(trigger, url, options, giveUp) {
   let fresh;
   try { fresh = await fetchPage(url, options); } catch { return giveUp(); } finally { trigger.removeAttribute('aria-busy'); }
   if (fresh.redirected) return finish(fresh, trigger);
-  const title = `ui-${++ids}`;
   const dialog = make('dialog', {
-    'aria-labelledby': title,
     close: () => { closeTo(0); dialog.remove(); trigger.focus({ preventScroll: true }); },
-    // Only a press that starts and ends on the backdrop counts.
-    pointerdown: event => { dialog.pressed = event.target === dialog; },
-    click: event => { if (event.target === dialog && dialog.pressed) dialog.close(); },
-  }, make('div', { class: 'ui-sheet' },
-    make('div', { class: 'ui-title' }, make('h2', { id: title }), button({ 'aria-label': 'Close', click: () => dialog.close() }, icon('close'))),
-    make('div', { class: 'ui-content' })));
+    // Only a press that starts and ends beside the window counts.
+    pointerdown: event => { dialog.pressed = event.target.matches('.fi-modal-window-ctn'); },
+    click: event => { if (event.target.matches('.fi-modal-window-ctn') && dialog.pressed) dialog.close(); },
+  });
   dialog.trigger = trigger;
   document.body.append(dialog);
   dialog.showModal();
@@ -921,17 +1022,31 @@ async function openDialog(trigger, url, options, giveUp) {
 
 function fillDialog(dialog, fresh) {
   const main = fresh.doc.getElementById('main');
-  const parts = [...main.children].filter(child => !child.matches('.head, .toasts, a.btn'));
-  dialog.querySelector('h2').textContent = main.querySelector('h1').textContent;
-  const content = dialog.querySelector('.ui-content');
-  content.replaceChildren(...parts.map(part => document.adoptNode(part)));
-  if (!content.querySelector('form')) content.append(make('div', { class: 'controls' }, button({ class: 'btn', click: () => dialog.close() }, 'Close')));
-  upgrade(content);
-  const invalid = content.querySelector('[aria-invalid=true]:not(.ui-native)');
-  (invalid || firstControl(content.querySelector('.fi-fields') || content) || content.querySelector('a.btn') || content.querySelector('.btn')).focus();
+  let modal = main.querySelector('.fi-modal');
+  // An answer that asks nothing, such as a refusal, has no window of its own.
+  if (!modal) {
+    const parts = [...main.querySelector('.fi-page-content').children].filter(child => !child.matches('.fi-ac'));
+    modal = make('div', { class: 'fi-modal fi-modal-open' }, make('div', { class: 'fi-modal-window-ctn' },
+      make('div', { class: 'fi-modal-window fi-modal-window-has-content fi-modal-window-has-footer fi-align-start fi-width-lg' },
+        make('div', { class: 'fi-modal-header' }, make('div', null, make('h2', { class: 'fi-modal-heading' }, main.querySelector('h1').textContent))),
+        make('div', { class: 'fi-modal-content' }, ...parts.map(part => document.adoptNode(part))),
+        make('div', { class: 'fi-modal-footer fi-align-start' }, make('div', { class: 'fi-modal-footer-actions' }, button({ class: 'fi-btn fi-size-md fi-ac-btn-action', click: () => dialog.close() }, 'Close'))))));
+  }
+  modal = document.adoptNode(modal);
+  modal.prepend(make('div', { class: 'fi-modal-close-overlay', 'aria-hidden': 'true' }));
+  modal.querySelector('.fi-modal-window-ctn').classList.add('fi-clickable');
+  modal.querySelector('.fi-modal-window').classList.add('fi-modal-window-has-close-btn');
+  modal.querySelector('.fi-modal-header').prepend(button({ class: 'fi-icon-btn fi-size-md fi-modal-close-btn', 'aria-label': 'Close', click: () => dialog.close() }, cross()));
+  const heading = modal.querySelector('.fi-modal-heading');
+  heading.id = `ui-${++ids}`;
+  dialog.setAttribute('aria-labelledby', heading.id);
+  dialog.replaceChildren(modal);
+  upgrade(modal);
+  const invalid = modal.querySelector('[aria-invalid=true]:not(.ui-native)');
+  (invalid || firstControl(modal) || modal.querySelector('[data-close]') || modal.querySelector('.fi-modal-footer button')).focus();
 }
 
-const firstControl = scope => all(scope, 'input:not([type=hidden]), textarea, .ui-trigger').find(el => !el.matches('.ui-native, .fi-tabs input') && !el.disabled && el.offsetParent);
+const firstControl = scope => all(scope, 'input:not([type=hidden]), textarea, button[role=combobox]').find(el => !el.matches('.ui-native, [data-tab]') && !el.disabled && el.offsetParent);
 
 async function submitDialog(dialog, form, submitter) {
   if (dialog.busy) return;
@@ -944,17 +1059,20 @@ async function submitDialog(dialog, form, submitter) {
     await finish(fresh, dialog.trigger, dialog);
   } catch {
     // The server may have saved this. Sending it again could do it twice, so the dialog stays busy.
-    form.replaceChildren(
-      make('p', { class: 'notice bad', role: 'alert' }, 'There was no answer from the server. The change may already be saved, so check before you try again.'),
-      make('div', { class: 'controls' }, button({ class: 'btn primary', click: () => location.reload() }, 'Reload page')));
-    form.querySelector('button').focus();
+    const retry = button({ class: 'fi-btn fi-size-md fi-ac-btn-action', click: () => location.reload() }, 'Reload page');
+    dialog.querySelector('.fi-modal-content')?.remove();
+    dialog.querySelector('.fi-modal-header').after(make('div', { class: 'fi-modal-content' },
+      make('p', { class: 'fi-sc-text', role: 'alert' }, 'There was no answer from the server. The change may already be saved, so check before you try again.')));
+    dialog.querySelector('.fi-modal-window').classList.add('fi-modal-window-has-content');
+    dialog.querySelector('.fi-modal-footer-actions').replaceChildren(retry);
+    retry.focus();
   }
 }
 
 // Show the page a finished action leads to. The list a person came from keeps its filters.
 async function finish(fresh, trigger, dialog) {
   const next = new URL(fresh.url);
-  const notes = all(fresh.doc, '.toasts .notice');
+  const notes = all(fresh.doc, '[data-toast]');
   if (next.pathname === location.pathname && location.search && !next.search) {
     const same = await newest(location.href);
     if (!same) return;
@@ -971,24 +1089,24 @@ async function finish(fresh, trigger, dialog) {
 // Add, remove and move only redraw one field, so everything else that was typed stays,
 // including passwords the server never sends back.
 async function changeRows(form, submitter) {
-  const field = submitter.closest('fieldset');
+  const field = submitter.closest('[data-field-wrapper]');
   const [command, , at] = submitter.value.split(' ');
   if (field.inert) return;
   field.inert = true;
   try {
     const fresh = await fetchPage(form.getAttribute('action'), post(form, submitter));
     const next = fresh.doc.getElementById(field.id);
-    const style = next.closest('.fi-fields').nextElementSibling, old = field.closest('.fi-fields').nextElementSibling;
+    const style = next.closest('[data-fields]').nextElementSibling, old = field.closest('[data-fields]').nextElementSibling;
     if (style?.matches('style')) {
       if (old?.matches('style')) old.remove();
-      field.closest('.fi-fields').after(document.adoptNode(style));
+      field.closest('[data-fields]').after(document.adoptNode(style));
     }
     field.replaceWith(document.adoptNode(next));
     upgrade(next);
-    const rows = all(next, ':scope > .fi-row');
+    const rows = all(next, '[data-item]').filter(row => /^\d+$/.test(row.id.slice(next.id.length + 1)));
     const row = rows[command === 'add' ? rows.length - 1 : command === 'up' ? at - 1 : Math.min(at, rows.length - 1)];
-    const moved = command === 'up' && row.querySelector('.fi-row-tools button');
-    (moved || row && firstControl(row) || next.querySelector(':scope > button'))?.focus();
+    const moved = command === 'up' && row.querySelector('button[value^="up "]');
+    (moved || row && firstControl(row) || next.querySelector('button[value^="add "]'))?.focus();
     say({ add: 'Row added', up: 'Row moved up', remove: 'Row removed' }[command]);
   } catch {
     // Row changes never save anything, so the browser can safely repeat this one.
@@ -1000,34 +1118,119 @@ async function changeRows(form, submitter) {
 // ---------------------------------------------------------------- Messages
 
 function toasts(notes) {
-  let region = document.querySelector('.toasts');
-  if (!region) document.querySelector('#main .head').after(region = make('div', { class: 'toasts' }));
+  let region = document.querySelector('[data-toasts]');
+  if (!region) document.getElementById('main').prepend(region = make('div', { class: 'fi-no fi-align-end fi-vertical-align-start', 'data-toasts': '' }));
   region.append(...notes.map(note => document.adoptNode(note)));
-  all(region, '.notice:not(.ui-toast)').forEach(note => {
+  all(region, '[data-toast]').filter(note => !note.shown).forEach(note => {
     let timer = 0;
     const wait = () => {
       clearTimeout(timer);
       // Warnings and errors stay until someone closes them.
-      if (note.matches('.fn-Success') && !note.matches(':hover, :focus-within')) timer = setTimeout(() => note.remove(), 6000);
+      if (note.matches('.fi-status-success') && !note.matches(':hover, :focus-within')) timer = setTimeout(() => note.remove(), 6000);
     };
-    note.classList.add('ui-toast');
-    note.append(button({ class: 'ui-dismiss', 'aria-label': 'Dismiss', click: () => note.remove() }, icon('close')));
+    note.shown = true;
+    note.classList.add('fi-transition-enter-start');
+    setTimeout(() => note.classList.remove('fi-transition-enter-start'), 20);
+    note.querySelector('[data-dismiss]').addEventListener('click', () => note.remove());
     for (const type of ['mouseenter', 'mouseleave', 'focusin']) note.addEventListener(type, wait);
     note.addEventListener('focusout', () => setTimeout(wait));
     wait();
-    if (!note.matches('[role=alert]')) say(all(note, 'strong, .muted').map(part => part.textContent).join(' '));
+    if (!note.matches('[role=alert]')) say(all(note, '.fi-no-notification-title, .fi-no-notification-body').map(part => part.textContent).join(' '));
   });
   while (region.children.length > 5) region.firstElementChild.remove();
 }
+
+// Show the notifications page in a slide-over, and again after each change made in it.
+function openInbox(link, fresh) {
+  const dialog = document.importNode(document.querySelector('[data-inbox-template]').content, true).firstElementChild;
+  dialog.addEventListener('close', () => { dialog.remove(); link.focus({ preventScroll: true }); });
+  dialog.addEventListener('click', event => {
+    if (event.target.closest('[data-close], .fi-modal-close-overlay') || event.target.matches('.fi-modal-window-ctn')) dialog.close();
+  });
+  dialog.trigger = link;
+  document.body.append(dialog);
+  fillInbox(dialog, fresh);
+  dialog.showModal();
+}
+
+function fillInbox(dialog, { doc }) {
+  const bell = doc.querySelector('[data-inbox]'), badge = bell.querySelector('.fi-badge')?.cloneNode(true);
+  dialog.querySelector('h2').replaceChildren('Notifications', badge || '');
+  dialog.querySelector('.fi-modal-header .fi-ac')?.remove();
+  const actions = doc.querySelector('[data-inbox-actions]');
+  if (actions) dialog.querySelector('h2').after(document.adoptNode(actions));
+  dialog.querySelector('.fi-modal-content').replaceChildren(document.adoptNode(doc.querySelector('[data-inbox-list]')));
+  document.querySelector('[data-inbox]').replaceChildren(...bell.childNodes);
+}
+
+async function changeInbox(dialog, form, submitter) {
+  if (dialog.busy) return;
+  dialog.busy = true;
+  try {
+    fillInbox(dialog, await fetchPage(form.getAttribute('action'), post(form, submitter)));
+    dialog.querySelector('.fi-modal-window').focus();
+  } catch { location.assign('/admin/notifications'); } finally { dialog.busy = false; }
+}
+
+// ---------------------------------------------------------------- Search from every page
+
+let searching = 0;
+function searchAll(input) {
+  clearTimeout(searching);
+  const field = input.closest('.fi-global-search');
+  const mine = searching = setTimeout(async () => {
+    const query = input.value.trim();
+    if (!query) return closeTo(around(field) - 1);
+    let fresh;
+    try { fresh = await fetchPage(`${field.getAttribute('action')}?q=${encodeURIComponent(query)}`); } catch { return; }
+    if (mine !== searching || !field.contains(document.activeElement)) return;
+    let list = field.querySelector('[data-search-results]');
+    if (!list) {
+      field.append(list = make('div', { class: 'fi-global-search-results-ctn', 'data-search-results': '' }));
+      layers.push({
+        anchor: field,
+        owns: node => field.contains(node),
+        close(refocus) { list.remove(); if (refocus) input.focus(); },
+      });
+    }
+    list.replaceChildren(...fresh.doc.querySelector('[data-results]').childNodes);
+    const count = all(list, 'a').length;
+    say(count ? `${count} results` : list.textContent);
+  }, 500);
+}
+
+document.addEventListener('keydown', event => {
+  const field = event.target.closest?.('.fi-global-search'), step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!field || !step) return;
+  const stops = [field.querySelector('input'), ...all(field, '[data-search-results] a')];
+  event.preventDefault();
+  stops[Math.max(0, Math.min(stops.indexOf(document.activeElement) + step, stops.length - 1))].focus();
+});
 
 // ---------------------------------------------------------------- Events
 
 document.addEventListener('click', event => {
   const link = event.target.closest?.('a[href]');
+  const sidebar = document.getElementById('fi-main-sidebar');
   if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.target || link.hasAttribute('download')) return;
-  if (link.closest('dialog') && link.matches('.controls .btn')) link.closest('dialog').close();
+  if (link.closest('dialog') && link.hasAttribute('data-close')) link.closest('dialog').close();
+  else if (link.dataset.sidebar === 'open') {
+    sidebar.classList.add('fi-sidebar-open');
+    link.setAttribute('aria-expanded', 'true');
+    layers.push({
+      anchor: link,
+      owns: node => sidebar.contains(node),
+      close(refocus) {
+        sidebar.classList.remove('fi-sidebar-open');
+        link.setAttribute('aria-expanded', 'false');
+        if (refocus) link.focus();
+      },
+    });
+    sidebar.querySelector('a').focus();
+  } else if (link.dataset.sidebar === 'close') closeTo(0);
+  else if (link.hasAttribute('data-inbox')) fetchPage(link.href).then(fresh => openInbox(link, fresh), () => location.assign(link.href));
   else if (link.hasAttribute('data-modal')) openDialog(link, link.href, {}, () => location.assign(link.href));
-  else if (link.closest('.ft-table') && link.pathname === location.pathname) load(link.href);
+  else if (link.closest('[data-table]') && link.pathname === location.pathname) load(link.href);
   else return;
   event.preventDefault();
 });
@@ -1036,11 +1239,12 @@ document.addEventListener('submit', event => {
   const form = event.target, submitter = event.submitter, dialog = form.closest('dialog');
   if (native || event.defaultPrevented) return;
   if (submitter?.name === '@rows') changeRows(form, submitter);
+  else if (dialog?.matches('.fi-no-database')) changeInbox(dialog, form, submitter);
   else if (dialog) submitDialog(dialog, form, submitter);
   else if (submitter?.hasAttribute('data-modal')) openDialog(submitter, targetOf(form, submitter), post(form, submitter), () => submitNatively(form, submitter));
-  else if (form.matches('.ft-tools, .fw-filter')) applyForm(form);
-  else if (form.matches('.ft-table > [id^="cell-"]')) {
-    const control = submitter?.matches('.ft-toggle') ? submitter : document.querySelector(`.ft-inline [name=value][form="${form.getAttribute('id')}"]`);
+  else if (form.matches('[data-tools], [data-filter]')) applyForm(form);
+  else if (form.matches('[data-table] > [id^="cell-"]')) {
+    const control = submitter?.matches('[data-inline]') ? submitter : document.querySelector(`[data-inline][form="${form.getAttribute('id')}"]`);
     saveCell(control, control.value);
   } else {
     // Export answers with a file and leaves the page as it is, so it may run again.
@@ -1054,54 +1258,69 @@ document.addEventListener('submit', event => {
 addEventListener('pageshow', () => all(document, 'form').forEach(form => { form.sent = false; }));
 
 document.addEventListener('input', ({ target }) => {
-  if (target.type !== 'search' || !target.form?.matches('.ft-tools')) return;
+  if (target.closest('.fi-global-search')) searchAll(target);
+  if (target.type !== 'search' || !target.form?.matches('[data-tools]')) return;
   clearTimeout(pause);
   pause = setTimeout(() => { if (target.isConnected) applyForm(target.form, target.name); }, 300);
 });
 
 document.addEventListener('change', ({ target }) => {
-  const table = target.closest('.ft-table');
-  if (table && target.matches('thead .ft-select input')) all(table, 'tbody .ft-select input').forEach(box => { box.checked = target.checked; });
-  if (table && target.matches('.ft-select input')) return countRows(table);
-  if (target.name === 'value' && target.closest('.ft-inline')) return saveCell(target, target.value);
-  if (target.name && target.type !== 'search' && target.form?.matches('.ft-tools, .fw-filter')) applyForm(target.form);
+  const table = target.closest('[data-table]');
+  if (table && target.matches('.fi-ta-page-checkbox, .fi-ta-group-checkbox')) rowsOf(target).forEach(box => { box.checked = target.checked; });
+  if (table && target.matches('[data-row], .fi-ta-page-checkbox, .fi-ta-group-checkbox')) return countRows(table);
+  if (target.matches('[data-inline]')) return saveCell(target, target.value);
+  if (target.name && target.type !== 'search' && target.form?.matches('[data-tools], [data-filter]')) applyForm(target.form);
 });
 
 // Text restored after a table update fires no change event of its own.
 document.addEventListener('focusout', ({ target }) => {
-  if (target.matches?.('.ft-inline input[name=value]:not(.ui-native, .ui-color *)')) saveCell(target, target.value);
+  if (target.matches?.('input[data-inline]:not(.ui-native, [data-box] *)')) saveCell(target, target.value);
 });
 
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !event.target.matches?.('.ft-inline input[name=value]')) return;
+  if (event.key !== 'Escape' || !event.target.matches?.('input[data-inline]')) return;
   event.target.value = event.target.defaultValue;
   fire(event.target, 'input');
 });
 
 // ---------------------------------------------------------------- Start
 
+// Phones get the grouping controls in a menu, wider screens in a row.
+const narrow = matchMedia('(max-width: 39.99rem)');
+
+function menuOfGroups(box) {
+  const menu = box.firstElementChild, fields = box.lastElementChild;
+  const place = () => (narrow.matches ? menu.lastElementChild : box).append(fields);
+  menu.hidden = false;
+  place();
+  narrow.addEventListener('change', place);
+}
+
 function upgrade(scope) {
-  const fresh = selector => all(scope, selector).filter(el => !el.matches('.ui-native, .ui-pop *, .ui-box *'));
-  fresh('select').forEach(upgradeSelect);
-  fresh('.fi-multi:not([hidden]), .ft-multi:not([hidden])').forEach(upgradeChoices);
+  const fresh = selector => all(scope, selector).filter(el => !el.matches('.ui-native, .ui-pop *, [data-box] *'));
+  // Filament keeps the browser's own select in and around tables.
+  fresh('select:not([data-table] *)').forEach(upgradeSelect);
+  fresh('[data-multi]:not([hidden])').forEach(upgradeChoices);
   fresh('input[data-tags]').forEach(upgradeTags);
   fresh('input[type=date], input[type=time], input[type=datetime-local]').forEach(upgradeDate);
   fresh('input[type=color]').forEach(upgradeColor);
+  fresh('textarea[data-markdown]').forEach(upgradeMarkdown);
   // The server stores which columns to hide. People expect to pick the ones to show.
-  fresh('.ft-hide > input[name]').forEach(input => {
+  fresh('[data-column] > input[name]').forEach(input => {
     const label = input.parentElement;
-    const shown = make('input', { type: 'checkbox', change: () => { input.checked = !shown.checked; fire(input, 'change'); } });
+    const shown = make('input', { type: 'checkbox', class: 'fi-checkbox-input fi-valid', change: () => { input.checked = !shown.checked; fire(input, 'change'); } });
     shown.checked = !input.checked;
-    label.replaceChildren(shown, label.dataset.column, input);
+    label.replaceChildren(shown, make('span', null, label.dataset.column), input);
     input.classList.add('ui-native');
     input.tabIndex = -1;
     input.hidden = true;
   });
-  all(scope, '.ft-table > form[id^="cell-"]').forEach(form => { form.noValidate = true; });
-  all(scope, 'thead .ft-select:not(:has(input))').forEach(cell => cell.replaceChildren(make('input', { type: 'checkbox', 'aria-label': 'Select all rows on this page' })));
-  all(scope, '.ft-selected:not(:has(.ui-count))').forEach(bar => bar.prepend(make('span', { class: 'ui-count', role: 'status' })));
-  all(scope, '.ft-table').forEach(countRows);
-  if (scope.querySelector('.toasts')) toasts([]);
+  all(scope, '[data-table] > form[id^="cell-"]').forEach(form => { form.noValidate = true; });
+  all(scope, '[data-master]').forEach(cell => cell.replaceChildren(make('input', { type: 'checkbox', class: 'fi-ta-page-checkbox fi-checkbox-input', 'aria-label': 'Select/deselect all items for bulk actions.' })));
+  all(scope, '[data-group]').forEach(cell => cell.replaceChildren(make('input', { type: 'checkbox', class: 'fi-ta-group-checkbox fi-checkbox-input', 'aria-label': `Select/deselect group ${cell.nextElementSibling.textContent} for bulk actions.` })));
+  all(scope, '[data-grouping]:has(> details[hidden])').forEach(menuOfGroups);
+  all(scope, '[data-table]').forEach(countRows);
+  if (scope.querySelector('[data-toasts]')) toasts([]);
 }
 
 document.addEventListener('DOMContentLoaded', () => upgrade(document.body));

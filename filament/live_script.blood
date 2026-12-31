@@ -75,7 +75,8 @@ document.addEventListener('visibilitychange', () => {
 let timer = 0, asked = 0, asking = false;
 function soon() {
   if (!version || heard <= version || timer || asking) return;
-  timer = setTimeout(catchUp, Math.max(50 + Math.random() * 100, asked + 1000 - Date.now()));
+  // By then the page may have the news from its own save.
+  timer = setTimeout(() => { timer = 0; if (heard > version) catchUp(); }, Math.max(50 + Math.random() * 100, asked + 1000 - Date.now()));
 }
 
 async function catchUp(wanted) {
@@ -83,7 +84,7 @@ async function catchUp(wanted) {
   timer = 0;
   if (!version || asking || document.hidden) return;
   // A page or a saved cell is on its way and brings the news along.
-  if (loading || all(document, '[data-inline]').some(control => control.sent !== undefined)) return void (timer = setTimeout(catchUp, 300));
+  if (loading || all(document, '[data-inline]').some(control => control.sent !== undefined)) return void (timer = setTimeout(() => { timer = 0; wanted === true ? catchUp(true) : soon(); }, 300));
   asked = Date.now();
   asking = true;
   const before = original;
@@ -203,6 +204,8 @@ addEventListener('popstate', async event => {
 addEventListener('beforeunload', () => {
   const old = loading;
   loading = null;
+  clearTimeout(slow);
+  document.querySelector('.ui-progress')?.remove();
   old?.stop.abort();
 });
 

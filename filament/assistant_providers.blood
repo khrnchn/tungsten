@@ -73,7 +73,7 @@ priv fn assistant_body(c: AssistantConfig, instructions: str, tools: Vec<Assista
     for turn in turns {
         match turn.kind {
             .Person => {
-                let text = std.json.encode(turn.text)
+                let text = std.json.encode(if turn.at.is_empty() { turn.text.clone() } else { "${turn.text}\n\n(The time is ${turn.at}.)" })
                 items.push(if c.provider == "gemini" { "{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":$text}]}" }
                     else { "{\"role\":\"user\",\"content\":$text}" })
             },

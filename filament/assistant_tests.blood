@@ -293,6 +293,25 @@ test "a hostile record cannot act, widen access or break out of the page" {
     }
 }
 
+test "a later request repeats the earlier one unchanged, whatever the time" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = assistant_app()?
+        let a = Assistant { config: provider_config("anthropic") }
+        let s = asker("Viewer")
+        let _ = sent(mut a, mut app, s, "do=ask&text=Who")
+        let .Some(first) = a.next_job() else { fail NotFound {} }
+        assert first.body.contains(s.now)
+        a.deliver(first, assistant_reply("anthropic", sample_answer("anthropic")))
+        let later = Session { now: "2027-01-01T08:00:09Z", ..s.clone() }
+        let _ = assistant_page(mut a, mut app, later, false, [])
+        let .Some(second) = a.next_job() else { fail NotFound {} }
+        // The signature of a thinking block covers everything before it, and the provider checks it.
+        let before = first.body.split("],\"tools\"")
+        let after = second.body.split("],\"tools\"")
+        assert before.len() == 2 && after.len() == 2 && after[0].starts_with(before[0]) && after[1] == before[1]
+    }
+}
+
 test "bad calls go back to the model and every limit ends the answer" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = assistant_app()?

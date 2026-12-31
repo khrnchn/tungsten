@@ -22,6 +22,9 @@ priv enum TurnKind { Person, Model, Tools, Problem }
 priv struct AssistantTurn {
     kind: TurnKind
     text: str = ""
+    // When a person asked. It goes with the question and not into the instructions,
+    // because Anthropic refuses its own answers after an earlier part has changed.
+    at: str = ""
     raw: str = "[]"
     results: Vec<ToolResult> = []
 }
@@ -145,7 +148,7 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
                 }
                 if error.is_empty() {
                     settle(mut talk, 0, .Dropped, "Not confirmed")
-                    talk.turns.push(AssistantTurn { kind: .Person, text })
+                    talk.turns.push(AssistantTurn { kind: .Person, text, at: s.now.clone() })
                     talk.questions += 1
                     a.last_id += 1
                     talk.run = a.last_id

@@ -229,12 +229,17 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
     for f in fields {
         if !(f.charset is "" | "alpha" | "alphanumeric" | "slug" | "digits" | "lowercase" | "uppercase") { return false }
         if f.most > 0 && f.fewest > f.most { return false }
+        let reachable = f.controller.is_empty()
         for other in fields {
+            // Only an earlier field can control this one.
+            if other.name == f.name { break }
             if other.name != f.controller { continue }
+            reachable = true
             if other.multi() || other.kind == "tags" || !other.children.is_empty() { return false }
             // Details, actions and restores could never tell that this field applies.
             if f.saved && !other.saved { return false }
         }
+        if !reachable { return false }
         for rule in f.compare.keys_view() {
             let key = f.compare.get(rule) ?? ""
             let found = false

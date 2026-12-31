@@ -221,7 +221,7 @@ pub fn Query.sort(move q: Query, name: str, descending: bool = false) -> Query {
         return q
     }
     let shown = q.shown(name)
-    let value = if q.column(name).kind is .Number | .Boolean { shown } else { sql"lower($shown)" }
+    let value = if q.column(name).kind is .Number | .Boolean { shown } else { sql"$shown collate nocase" }
     q.order.push(sql"$value $direction nulls last")
     q
 }
@@ -247,6 +247,7 @@ priv fn Query.push_where(q: Query, mut out: sql.QueryBuilder) {
         out.push_query(condition)
         word = " and "
     }
+    // Last, because it rarely rules a record out.
     match q.trash {
         .Without => { out.lit(word); out.lit("t.deleted_at is null") },
         .Only => { out.lit(word); out.lit("t.deleted_at is not null") },
@@ -262,7 +263,8 @@ priv fn Query.push_order(q: Query, mut out: sql.QueryBuilder) {
         word = ", "
     }
     if !q.settled { out.lit(word); out.lit("t.id desc") }
-    if q.most is .Some(most) { out.push_query(sql" limit $most offset ${q.skipped}") }
+    // SQLite plans a statement again at every run if its limit is a parameter.
+    if q.most is .Some(most) { out.lit(" limit $most"); out.push_query(sql" offset ${q.skipped}") }
 }
 
 // Whether the table has all of these columns.

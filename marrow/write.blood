@@ -51,6 +51,9 @@ priv fn Schema.place(s: Schema, table: str) -> u64 fails { Error } {
 // small statement itself. A bounded number of them keeps the memory small.
 priv fn write_all(s: Schema, scope: sql.TxScope, batch: Vec<Write>) -> Vec<Record> needs { sql.Db } fails { Error } {
     let out: Vec<Record> = Vec.with_capacity(batch.len())
+    let now = write_time("")?
+    // Reading the clock for each record costs as much as inserting it.
+    if batch.len() > 1 { now = sql"${text_of(run(scope, .Query, sql"select $now")?[0].vals[0])}" }
     while out.len() < batch.len() {
         let start = out.len()
         let end = std.num.min(start + 100, batch.len())
@@ -60,7 +63,7 @@ priv fn write_all(s: Schema, scope: sql.TxScope, batch: Vec<Write>) -> Vec<Recor
             if m.history && batch[i].id != 0 {
                 for key in m.withheld { writes.push(prepared(.Query, sql"select ${quoted(key)} from ${quoted(m.table)} where id = ${batch[i].id}")?) }
             }
-            writes.push(prepared(.Returning, write_query(m, batch[i])?)?)
+            writes.push(prepared(.Returning, write_query(m, batch[i], now)?)?)
         }
         let results = sql.Db.run_batch(scope, writes) catch { e => fail error_from(e) }
         let revisions: Vec<sql.BatchOp> = []
@@ -97,9 +100,9 @@ priv fn push_change(mut out: sql.QueryBuilder, c: Column, text: str) fails { Err
     out.lit(", ")
 }
 
-priv fn write_query(m: Model, row: Write) -> sql.Query fails { Error } {
+priv fn write_query(m: Model, row: Write, now: sql.Query) -> sql.Query fails { Error } {
     if (row.id == 0) != (row.revision == 0) { fail .Invalid }
-    let time = write_time(row.at)?
+    let time = if row.at.is_empty() { now.clone() } else { write_time(row.at)? }
     let query = sql.begin(m.columns.len() + 4, 1024)
     if row.id == 0 {
         query.lit("insert into \"")

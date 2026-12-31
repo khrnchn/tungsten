@@ -39,3 +39,5 @@ provide { sql.sqlite.Open("library.db", .{}) } {
 | Guards | Limit what a query may read, including the titles of linked records |
 
 Numbers are kept exactly or refused. SQLite is the only database tested so far.
+
+Marrow runs on any `sql.Db`. [`libsqlite`](../libsqlite/README.md) uses the C library of SQLite and is faster than `sql.sqlite`, but it has to be installed.

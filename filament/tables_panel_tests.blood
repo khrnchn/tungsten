@@ -198,3 +198,27 @@ test "list arguments translate each filter kind" {
     let bad = table_arguments(filter_cols(), std.json.Cursor.new("{\"filters\":{\"due\":{\"max\":\"soon\"}}}"))
     assert bad.err() == .Some("arguments.filters.due.max")
 }
+
+test "a grouped table keeps parents and options that share a title apart" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        app.panel.resources[1].columns[1] = column("owner", "Owner").groupable()
+        app.panel.resources[1].fields[2].choice_labels = ["Open", "Open", "Closed"]
+        app.schema = app.panel.schema()
+        let _ = app.schema.save("owners", 0, 0, panel_values("name=Ana&team=Open"))?
+        let _ = app.schema.save("owners", 0, 0, panel_values("name=Private+Owner&team=Private"))?
+        for (name, owner, state) in [("A", 1u64, "draft"), ("B", 3, "live"), ("C", 1, "draft"), ("D", 3, "live"), ("E", 2, "held"), ("F", 4, "held"), ("G", 2, "held")] {
+            let _ = app.schema.save("items", 0, 0, panel_values("name=$name&owner=$owner&state=$state&reason=x&team=Open"))?
+        }
+        let admin = panel_actor("Administrator")
+        let count: fn(str, str) -> u64 = { html, heading => html.split(">$heading</h2>").len() - 1 }
+        for order in ["", "&group_dir=desc", "&sort=name&dir=desc"] {
+            let owners = panel_body(served(mut app, admin, "/admin/items", false, panel_values("group=owner&per_page=50$order")))
+            assert count(owners, "Owner: Ana") == 2 && count(owners, "Owner: Hidden Owner") == 1
+            assert count(panel_body(served(mut app, admin, "/admin/items", false, panel_values("group=state&per_page=50$order"))), "State: Open") == 2
+        }
+        // Nothing tells the parents apart that this user may not see.
+        let limited = panel_body(served(mut app, panel_actor("Viewer"), "/admin/items", false, panel_values("group=owner&per_page=50")))
+        assert count(limited, "Owner: —") == 1 && limited.find(">G<")? < limited.find(">F<")? && limited.find(">F<")? < limited.find(">E<")?
+    }
+}

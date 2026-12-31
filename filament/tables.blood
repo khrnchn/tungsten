@@ -189,7 +189,7 @@ priv fn table_matches(query: marrow.Query, cols: Vec<Column>, page: TableSelecti
         if c.can_search { searched.push(c.name.clone()) }
     }
     for term in table_terms(page.search) { q = q.containing(searched, term) }
-    if !page.group.is_empty() { q = q.sort(page.group, page.group_descending) }
+    if !page.group.is_empty() { q = q.group(page.group, page.group_descending) }
     if !page.sort.is_empty() { q = q.sort(page.sort, page.descending) }
     // Equal records keep the direction of the list, and the newest come first without a sort.
     q.sort("id", page.sort.is_empty() || page.descending)

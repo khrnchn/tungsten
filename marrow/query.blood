@@ -27,6 +27,8 @@ pub struct Query {
     priv trash: Trash = .Without
     priv conditions: Vec<sql.Query> = []
     priv order: Vec<sql.Query> = []
+    // The order already holds the ID, so no two records tie.
+    priv settled: bool = false
     priv picked: Vec<str> = []
     priv most: Option<u64> = .None
     priv skipped: u64 = 0
@@ -120,14 +122,19 @@ pub fn Query.between(move q: Query, name: str, low: str, high: str) -> Query {
         value = sql"substr($value, 1, 10)"
         q = q.where_sql(sql"$value glob '????-??-??'")
     }
-    for (bound, side) in [(low.clone(), ">="), (high.clone(), "<=")] {
+    let bounds: Vec<sql.Val> = []
+    for bound in [low.clone(), high.clone()] {
         if bound.is_empty() { continue }
         let .Some(typed) = (try value_for(c, bound)).ok() else {
             q.unknown = true
-            continue
+            return q
         }
-        q = q.where_sql(sql"$value ${sql.unsafe_raw(side)} $typed")
+        bounds.push(typed)
     }
+    // Faster than two comparisons, but the engine refuses it for the substr of a date.
+    if bounds.len() == 2 && c.kind is .Number { return q.where_sql(sql"$value between ${bounds[0]} and ${bounds[1]}") }
+    if !low.is_empty() { q = q.where_sql(sql"$value >= ${bounds[0]}") }
+    if !high.is_empty() { q = q.where_sql(sql"$value <= ${bounds[bounds.len() - 1]}") }
     q
 }
 
@@ -210,58 +217,94 @@ pub fn Query.sort(move q: Query, name: str, descending: bool = false) -> Query {
     let direction = sql.unsafe_raw(if descending { "desc" } else { "asc" })
     if name == "id" {
         q.order.push(sql"t.id $direction")
+        q.settled = true
         return q
     }
     let shown = q.shown(name)
-    let value = if q.column(name).kind is .Number | .Boolean { shown } else { sql"lower($shown)" }
-    q.order.push(sql"$shown is null, $value $direction")
+    let value = if q.column(name).kind is .Number | .Boolean { shown } else { sql"$shown collate nocase" }
+    q.order.push(sql"$value $direction nulls last")
     q
 }
 
-priv fn Query.statement(q: Query, head: sql.Query) -> sql.Query fails { Error } {
-    if q.unknown { fail .Invalid }
-    let conditions = q.guarded(q.model, "t")
-    for condition in q.conditions { conditions.push(condition.clone()) }
+// Pushing the parts of a statement one by one copies their text once, where
+// nesting them copies it again at every level.
+priv fn Query.push_from(q: Query, mut out: sql.QueryBuilder) {
+    out.lit(" from \"")
+    out.lit(q.model.table)
+    out.lit("\" t")
+    q.push_where(mut out)
+}
+
+priv fn Query.push_where(q: Query, mut out: sql.QueryBuilder) {
+    let word = " where "
+    for condition in q.guarded(q.model, "t") {
+        out.lit(word)
+        out.push_query(condition)
+        word = " and "
+    }
+    for condition in q.conditions {
+        out.lit(word)
+        out.push_query(condition)
+        word = " and "
+    }
+    // Last, because it rarely rules a record out.
     match q.trash {
-        .Without => conditions.push(sql"t.deleted_at is null"),
-        .Only => conditions.push(sql"t.deleted_at is not null"),
+        .Without => { out.lit(word); out.lit("t.deleted_at is null") },
+        .Only => { out.lit(word); out.lit("t.deleted_at is not null") },
         .With => (),
     }
-    let base = sql"select $head from ${quoted(q.model.table)} t"
-    if conditions.is_empty() { return base }
-    sql"$base where ${sql.join_queries(conditions, " and ")}"
 }
 
-priv fn Query.tail(q: Query) -> sql.Query {
-    let order = q.order.clone()
-    order.push(sql"t.id desc")
-    let out = sql" order by ${sql.join_queries(order, ", ")}"
-    if q.most is .Some(most) { out = sql"$out limit $most offset ${q.skipped}" }
-    out
+priv fn Query.push_order(q: Query, mut out: sql.QueryBuilder) {
+    let word = " order by "
+    for part in q.order {
+        out.lit(word)
+        out.push_query(part)
+        word = ", "
+    }
+    if !q.settled { out.lit(word); out.lit("t.id desc") }
+    // SQLite plans a statement again at every run if its limit is a parameter.
+    if q.most is .Some(most) { out.lit(" limit $most"); out.push_query(sql" offset ${q.skipped}") }
 }
 
-pub fn Query.get(q: Query) -> Vec<Record> needs { sql.Db } fails { Error } {
-    let names: Vec<str> = []
-    let checked = q.clone()
-    for name in q.picked { let _ = checked.column(name); names.push(name.clone()) }
-    if q.picked.is_empty() { names = stored_names(q.model) }
-    let head = sql"t.id, t.revision"
-    for name in names { head = sql"$head, t.${quoted(name)}" }
+// Whether the table has all of these columns.
+priv fn Query.has(q: Query, names: Vec<str>) -> bool {
+    for name in names {
+        if !system_column(name) && !q.model.columns.any({ c => c.name == name }) { return false }
+    }
+    true
+}
+
+pub fn Query.get(q: Query) -> Vec<Record> needs { sql.Db } fails { Error } { q.read(.Auto)? }
+
+priv fn Query.read(q: Query, scope: sql.TxScope) -> Vec<Record> needs { sql.Db } fails { Error } {
+    if q.unknown || !q.has(q.picked) { fail .Invalid }
+    let names = if q.picked.is_empty() { stored_names(q.model) } else { q.picked.clone() }
+    let query = sql.begin(8, 512)
+    query.lit("select t.id, t.revision")
+    for name in names { query.lit(", t.\""); query.lit(name); query.lit("\"") }
+    q.push_from(mut query)
+    q.push_order(mut query)
     let out: Vec<Record> = []
-    for item in run(.Auto, .Query, sql"${checked.statement(head)?}${checked.tail()}")? { out.push(record_from(names, item)) }
+    for item in run(scope, .Query, query.finish())? { out.push(record_from(names, item)) }
     out
 }
 
 /// Read into your own struct, which needs @derive(sql.Row). Its fields are matched by name.
 pub fn Query.get_as<T: sql.Row>(q: Query) -> Vec<T> needs { sql.Db } fails { Error } {
-    let checked = q.clone()
-    let parts: Vec<sql.Query> = []
-    for name in T.columns() {
-        let _ = checked.column(name)
-        parts.push(sql"t.${quoted(name)}")
+    let names = T.columns()
+    if q.unknown || !q.has(names) { fail .Invalid }
+    let query = sql.begin(8, 512)
+    let word = "select t.\""
+    for name in names {
+        query.lit(word)
+        query.lit(name)
+        word = "\", t.\""
     }
-    let query = sql"${checked.statement(sql.join_queries(parts, ", "))?}${checked.tail()}"
-    query.query_as<T>() catch { e => fail error_from(e) }
+    query.lit("\"")
+    q.push_from(mut query)
+    q.push_order(mut query)
+    query.finish().with_prepare(.Always).query_as<T>() catch { e => fail error_from(e) }
 }
 
 pub fn Query.first(q: Query) -> Option<Record> needs { sql.Db } fails { Error } {
@@ -269,27 +312,31 @@ pub fn Query.first(q: Query) -> Option<Record> needs { sql.Db } fails { Error } 
 }
 
 pub fn Query.find(q: Query, id: u64) -> Option<Record> needs { sql.Db } fails { Error } {
-    q.clone().where_sql(sql"t.id = $id").first()?
+    // An ID matches one record at most, so a limit would only add work.
+    q.clone().where_sql(sql"t.id = $id").get()?.get_cloned(0)
 }
 
 pub fn Query.count(q: Query) -> u64 needs { sql.Db } fails { Error } {
-    let items = run(.Auto, .Query, q.statement(sql"count(*)")?)?
-    std.num.parse_u64(text_of(items[0].vals[0])) ?? 0
+    if q.unknown { fail .Invalid }
+    let query = sql.begin(8, 256)
+    query.lit("select count(*)")
+    q.push_from(mut query)
+    let items = run(.Auto, .Query, query.finish())?
+    whole_number(items[0].vals[0])
 }
 
 /// One column of every match, in order and without empty values.
 pub fn Query.values(q: Query, name: str, distinct: bool = false) -> Vec<str> needs { sql.Db } fails { Error } {
-    let checked = q.clone()
-    let _ = checked.column(name)
+    if q.unknown || !q.has([name.clone()]) { fail .Invalid }
     let target = sql"t.${quoted(name)}"
-    checked = checked.where_sql(sql"$target is not null")
-    let query = if distinct {
-        sql"${checked.statement(sql"distinct $target")?} order by $target"
-    } else {
-        sql"${checked.statement(target)?}${checked.tail()}"
-    }
+    let present = q.clone().where_sql(sql"$target is not null")
+    let query = sql.begin(8, 256)
+    query.lit(if distinct { "select distinct " } else { "select " })
+    query.push_query(target)
+    present.push_from(mut query)
+    if distinct { query.push_query(sql" order by $target") } else { present.push_order(mut query) }
     let out: Vec<str> = []
-    for item in run(.Auto, .Query, query)? { out.push(text_of(item.vals[0])) }
+    for item in run(.Auto, .Query, query.finish())? { out.push(text_of(item.vals[0])) }
     out
 }
 
@@ -328,6 +375,39 @@ pub fn Query.children_of(q: Query, parents: Vec<Record>, name: str) -> Map<u64, 
     out
 }
 
+/// Set these columns on every match, or change nothing, and return how many
+/// there were. Each one gets a new revision, so a form opened earlier conflicts.
+/// This checks no revision itself, so use save for what a person edited.
+pub fn Query.update(q: Query, values: Map<str, str>, actor: str = "", at: str = "") -> u64
+    needs { sql.Db } fails { Error } {
+    if q.unknown || q.most.is_some() || !(q.trash is .Without) || values.is_empty() { fail .Invalid }
+    let m = q.model
+    for name in values.keys_view() { if !m.columns.any({ c => c.name == name }) { fail .Invalid } }
+    if m.history {
+        return in_transaction { scope =>
+            let batch: Vec<Write> = []
+            let found = Query { picked: [], ..q.clone() }.read(scope)?
+            for row in found {
+                let changed = row.values.clone()
+                for name in values.keys_view() { changed.insert(name.clone(), values.get(name) ?? "") }
+                batch.push(Write { table: m.table.clone(), id: row.id, revision: row.revision, values: changed, actor: actor.clone(), at: at.clone() })
+            }
+            write_all(Schema { models: [m.clone()] }, scope, batch)?.len()
+        }?
+    }
+    let query = sql.begin(values.len() + 4, 512)
+    query.lit("update \"")
+    query.lit(m.table)
+    query.lit("\" as t set ")
+    for c in m.columns {
+        if values.get_view(c.name) is .Some(text) { push_change(mut query, c, text)? }
+    }
+    query.push_query(sql"revision = revision + 1, updated_at = ${write_time(at)?}")
+    q.push_where(mut query)
+    let changes = query.finish().with_prepare(.Always).exec() catch { e => fail error_from(e) }
+    changes.to_u64()
+}
+
 // The names of a whole record, after its ID and revision.
 priv fn stored_names(m: Model) -> Vec<str> {
     let out: Vec<str> = Vec.with_capacity(m.columns.len() + 2)
@@ -338,11 +418,15 @@ priv fn stored_names(m: Model) -> Vec<str> {
 }
 
 priv fn record_from(names: Vec<str>, item: sql.Record) -> Record {
-    let values: Map<str, str> = []
-    for i in 0..names.len() { values.insert(names[i].clone(), text_of(item.vals[i + 2])) }
-    Record {
-        id: std.num.parse_u64(text_of(item.vals[0])) ?? 0,
-        revision: std.num.parse_u64(text_of(item.vals[1])) ?? 0,
-        values,
+    let row = Record { id: 0, revision: 0, values: Map.with_capacity(names.len()) }
+    let at: u64 = 0
+    for value in item.vals {
+        match at {
+            0 => row.id = whole_number(value),
+            1 => row.revision = whole_number(value),
+            _ => row.values.insert(names[at - 2].clone(), text_of(value)),
+        }
+        at += 1
     }
+    row
 }

@@ -33,57 +33,115 @@ pub fn Schema.save(s: Schema, table: str, id: u64, revision: u64, values: Map<st
     saved[0].clone()
 }
 
-/// Create and update records together, or change nothing. Results follow the input.
+/// Create and update records together, or change nothing. Results follow the
+/// input. If several records are refused, the error is about one of them.
 pub fn Schema.save_all(s: Schema, batch: Vec<Write>) -> Vec<Record> needs { sql.Db } fails { Error } {
     if batch.is_empty() { fail .Invalid }
-    in_transaction { scope =>
-        let out: Vec<Record> = []
-        for row in batch { out.push(write_one(s, scope, row)?) }
-        out
-    }?
+    // One statement is already all or nothing. Kept history takes a second one.
+    if batch.len() == 1 && !s.models[s.place(batch[0].table)?].history { return write_all(s, .Auto, batch)? }
+    in_transaction { scope => write_all(s, scope, batch)? }?
 }
 
-priv fn write_one(s: Schema, scope: sql.TxScope, row: Write) -> Record needs { sql.Db } fails { Error } {
-    let .Some(m) = s.model(row.table) else { fail .Invalid }
-    if (row.id == 0) != (row.revision == 0) { fail .Invalid }
-    let table = quoted(m.table)
-    let at = write_time(row.at)?
-    let names = stored_names(m)
-    let columns: Vec<sql.Query> = []
-    let values: Vec<sql.Query> = []
-    let sets: Vec<sql.Query> = []
-    for c in m.columns {
-        let value = value_for(c, row.values.get(c.name) ?? "")?
-        columns.push(quoted(c.name))
-        values.push(sql"$value")
-        sets.push(sql"${quoted(c.name)} = $value")
-    }
-    let result = sql"returning id, revision, ${sql.join_queries(columns, ", ")}, created_at, updated_at"
-    let before: Map<str, str> = []
-    let items = if row.id == 0 {
-        run(scope, .Returning, sql"insert into $table (${sql.join_queries(columns, ", ")}, created_at, updated_at) values (${sql.join_queries(values, ", ")}, $at, $at) $result")?
-    } else {
-        for key in m.withheld {
-            for item in run(scope, .Query, sql"select ${quoted(key)} from $table where id = ${row.id}")? {
-                before.insert(key.clone(), text_of(item.vals[0]))
+priv fn Schema.place(s: Schema, table: str) -> u64 fails { Error } {
+    for i in 0..s.models.len() { if s.models[i].table == table { return i } }
+    fail .Invalid
+}
+
+// The connection is taken once for many statements, which costs more than a
+// small statement itself. A bounded number of them keeps the memory small.
+priv fn write_all(s: Schema, scope: sql.TxScope, batch: Vec<Write>) -> Vec<Record> needs { sql.Db } fails { Error } {
+    let out: Vec<Record> = Vec.with_capacity(batch.len())
+    let now = write_time("")?
+    // Reading the clock for each record costs as much as inserting it.
+    if batch.len() > 1 { now = sql"${text_of(run(scope, .Query, sql"select $now")?[0].vals[0])}" }
+    while out.len() < batch.len() {
+        let start = out.len()
+        let end = std.num.min(start + 100, batch.len())
+        let writes: Vec<sql.BatchOp> = []
+        for i in start..end {
+            let m = s.models[s.place(batch[i].table)?]
+            if m.history && batch[i].id != 0 {
+                for key in m.withheld { writes.push(prepared(.Query, sql"select ${quoted(key)} from ${quoted(m.table)} where id = ${batch[i].id}")?) }
             }
+            writes.push(prepared(.Returning, write_query(m, batch[i], now)?)?)
         }
-        run(scope, .Returning, sql"update $table set ${sql.join_queries(sets, ", ")}, revision = revision + 1, updated_at = $at where id = ${row.id} and revision = ${row.revision} and deleted_at is null $result")?
+        let results = sql.Db.run_batch(scope, writes) catch { e => fail error_from(e) }
+        let revisions: Vec<sql.BatchOp> = []
+        let at: u64 = 0
+        for i in start..end {
+            let m = s.models[s.place(batch[i].table)?]
+            let before: Map<str, str> = []
+            if m.history && batch[i].id != 0 {
+                for key in m.withheld {
+                    if results[at] is .Rows { rows } && !rows.items.is_empty() { before.insert(key.clone(), text_of(rows.items[0].vals[0])) }
+                    at += 1
+                }
+            }
+            let .Rows { rows } = results[at] else { fail .Io }
+            at += 1
+            if rows.items.is_empty() { fail .Conflict }
+            let saved = record_from(stored_names(m), rows.items[0])
+            if m.history {
+                let withheld = m.withheld.filter { key => (before.get(key) ?? "") != (saved.values.get(key) ?? "") }
+                revisions.push(prepared(.Exec, revision(m, saved, if batch[i].id == 0 { "created" } else { "updated" }, batch[i].actor, withheld))?)
+            }
+            out.push(move saved)
+        }
+        if !revisions.is_empty() { let _ = sql.Db.run_batch(scope, revisions) catch { e => fail error_from(e) } }
     }
-    if items.is_empty() { fail .Conflict }
-    let saved = record_from(names, items[0])
-    let withheld = m.withheld.filter { key => (before.get(key) ?? "") != (saved.values.get(key) ?? "") }
-    keep_revision(scope, m, saved, if row.id == 0 { "created" } else { "updated" }, row.actor, withheld)?
-    saved
+    out
 }
 
-priv fn keep_revision(scope: sql.TxScope, m: Model, row: Record, event: str, actor: str, withheld: Vec<str>)
-    needs { sql.Db } fails { Error } {
-    if !m.history { return }
+priv fn push_change(mut out: sql.QueryBuilder, c: Column, text: str) fails { Error } {
+    out.lit("\"")
+    out.lit(c.name)
+    out.lit("\" = ")
+    out.push_val(value_for(c, text)?)
+    out.lit(", ")
+}
+
+priv fn write_query(m: Model, row: Write, now: sql.Query) -> sql.Query fails { Error } {
+    if (row.id == 0) != (row.revision == 0) { fail .Invalid }
+    let time = if row.at.is_empty() { now.clone() } else { write_time(row.at)? }
+    let query = sql.begin(m.columns.len() + 4, 1024)
+    if row.id == 0 {
+        query.lit("insert into \"")
+        query.lit(m.table)
+        query.lit("\" (")
+        for c in m.columns { push_name(mut query, c.name) }
+        query.lit("created_at, updated_at) values (")
+        for c in m.columns {
+            query.push_val(value_for(c, row.values.get(c.name) ?? "")?)
+            query.lit(", ")
+        }
+        query.push_query(time)
+        query.lit(", ")
+        query.push_query(time)
+        query.lit(")")
+    } else {
+        query.lit("update \"")
+        query.lit(m.table)
+        query.lit("\" set ")
+        for c in m.columns { push_change(mut query, c, row.values.get(c.name) ?? "")? }
+        query.push_query(sql"revision = revision + 1, updated_at = $time where id = ${row.id} and revision = ${row.revision} and deleted_at is null")
+    }
+    query.lit(" returning id, revision, ")
+    for c in m.columns { push_name(mut query, c.name) }
+    query.lit("created_at, updated_at")
+    query.finish()
+}
+
+priv fn push_name(mut out: sql.QueryBuilder, name: str) {
+    out.lit("\"")
+    out.lit(name)
+    out.lit("\", ")
+}
+
+priv fn revision(m: Model, row: Record, event: str, actor: str, withheld: Vec<str>) -> sql.Query {
     let kept = row.values.clone()
     for name in ["created_at", "updated_at"] { let _ = kept.remove(name) }
     for name in m.withheld { let _ = kept.remove(name) }
-    let _ = run(scope, .Exec, sql"insert into ${quoted(REVISIONS)} (resource, record_id, revision, event, actor, at, snapshot, withheld) values (${m.table}, ${row.id}, ${row.revision}, $event, $actor, ${row.values.get("updated_at") ?? ""}, ${std.json.encode(kept)}, ${std.json.encode(withheld)})")?
+    sql"insert into ${quoted(REVISIONS)} (resource, record_id, revision, event, actor, at, snapshot, withheld) values (${m.table}, ${row.id}, ${row.revision}, $event, $actor, ${row.values.get("updated_at") ?? ""}, ${std.json.encode(kept)}, ${std.json.encode(withheld)})"
 }
 
 /// Erase records and their history, live or in the trash. This and the two
@@ -124,8 +182,8 @@ priv fn move_records(s: Schema, table: str, selection: Vec<Record>, event: str, 
     in_transaction { scope =>
         for row in selection {
             let items = run(scope, .Returning, sql"update ${quoted(table)} set deleted_at = $deleted, updated_at = $time, revision = revision + 1 where id = ${row.id} and revision = ${row.revision} and deleted_at $state returning id, revision, ${sql.join_queries(columns, ", ")}")?
-            if items.is_empty() { fail Error.Conflict }
-            keep_revision(scope, m, record_from(names, items[0]), event, actor, [])?
+            let row = record_from(names, items.pop() ?? { fail Error.Conflict })
+            if m.history { let _ = run(scope, .Exec, revision(m, row, event, actor, []))? }
         }
     }?
 }

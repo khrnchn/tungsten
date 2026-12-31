@@ -84,6 +84,66 @@ test "a batch is saved together or not at all" {
     }
 }
 
+test "a single save without history changes nothing when it fails" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = Schema { models: [
+            Model { table: "teams", title: "name", columns: [column("name").unique()] },
+            Model { table: "people", title: "name", columns: [column("name"), column("team", .Link("teams"))] },
+        ] }
+        db.create_tables()?
+        let red = db.save("teams", 0, 0, form("name=Red"))?
+        let blue = db.save("teams", 0, 0, form("name=Blue"), "", "2027-01-01T08:00:00Z")?
+        assert red.id == 1 && blue.values.get("created_at")? == "2027-01-01T08:00:00Z"
+        assert (try db.save("teams", 0, 0, form("name=Red"))).err() == .Some(.Taken)
+        assert (try db.save("teams", 2, 1, form("name=Red"))).err() == .Some(.Taken)
+        assert (try db.save("teams", 2, 7, form("name=Green"))).err() == .Some(.Conflict)
+        assert (try db.save("teams", 2, 0, form("name=Green"))).err() == .Some(.Invalid)
+        assert (try db.save("people", 0, 0, form("name=Ana&team=9"))).err() == .Some(.Linked)
+        assert db.query("teams").sort("id").values("name")? == ["Red", "Blue"] && db.query("people").count()? == 0
+        let _ = db.save("people", 0, 0, form("name=Ana&team=1"))?
+        assert db.save("teams", 2, 1, form("name=Green"))?.revision == 2
+        assert db.history("teams", 2)?.is_empty()
+    }
+}
+
+test "an update changes every match and nothing else" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = seeded([
+            author("name=Ana&team=Open"), author("name=Ben&team=Open"), author("name=Cy&team=Private"),
+            book("title=A&isbn=1&price=5&code=7"), book("title=B&isbn=2&price=5"), book("title=C&isbn=3&price=9"),
+        ])?
+        let open = db.query("authors").filter("team", "Open")
+        assert open.update(form("team=Shut"), "", "2027-01-01T08:00:00Z")? == 2 && open.count()? == 0
+        let ana = db.query("authors").find(1)?.get()?
+        assert ana.revision == 2 && ana.values.get("name")? == "Ana" && ana.values.get("updated_at")? == "2027-01-01T08:00:00Z"
+        assert (try db.save("authors", 1, 1, ana.values)).err() == .Some(.Conflict)
+        assert db.query("authors").find(3)?.get()?.revision == 1
+        let guarded = db.query("authors").guard("authors", .Only { column: "team", value: "Private" })
+        assert guarded.update(form("name=Dee"))? == 1 && db.query("authors").filter("name", "Dee").count()? == 1
+        assert guarded.filter("id", "1").update(form("name=Eve"))? == 0
+
+        let cheap = db.query("books").filter("price", "5")
+        assert cheap.update(form("price=6.50&code=8"), "Editor", "2027-01-02T08:00:00Z")? == 2
+        let history = db.history("books", 1)?
+        assert history.len() == 2 && history[1].actor == "Editor" && history[1].event == "updated"
+        assert history[1].values.get("price")? == "6.5" && history[1].values.get("title")? == "A" && history[1].withheld == ["code"]
+        assert db.history("books", 3)?.len() == 1
+        assert (try db.query("books").update(form("isbn=1"))).err() == .Some(.Taken)
+        assert db.query("books").sort("id").values("isbn")? == ["1", "2", "3"] && db.history("books", 1)?.len() == 2
+
+        db.trash("books", [db.query("books").find(3)?.get()?])?
+        assert db.query("books").update(form("shelf=f"))? == 2
+        assert db.query("books").trashed().first()?.get()?.values.get("shelf")? == ""
+        for broken in [db.query("books").limit(1), db.query("books").trashed(), db.query("books").filter("nope", "1"), db.query("nope")] {
+            assert (try broken.update(form("title=X"))).err() == .Some(.Invalid)
+        }
+        for text in ["", "nope=1", "id=9", "revision=1", "price=ten", "author=x"] {
+            assert (try db.query("books").update(form(text))).err() == .Some(.Invalid)
+            assert (try db.query("authors").update(form(text))).err() == .Some(.Invalid)
+        }
+    }
+}
+
 test "numbers come back exactly or are refused" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let db = seeded([])?
@@ -93,7 +153,7 @@ test "numbers come back exactly or are refused" {
             assert saved.values.get("price")? == stored
             assert db.query("books").filter("price", text).count()? > 0
         }
-        for text in ["12345678901234567.25", "9223372036854775808", "1e400", "NaN", "0x10", "1,5"] {
+        for text in ["12345678901234567.25", "0.1234567890123456789", "9223372036854775808", "1e400", "NaN", "inf", "0x10", "1,5", ".", "1.5.2"] {
             assert (try value_for(price, text)).err() == .Some(.Invalid)
         }
     }
@@ -113,6 +173,8 @@ test "queries filter, search and sort by what a list shows" {
         assert ids_of(all.clone().sort("title").get()?) == [3, 2, 1]
         assert ids_of(all.clone().sort("price", true).get()?) == [2, 1, 3]
         assert ids_of(all.clone().sort("author").get()?) == [2, 1, 3]
+        assert ids_of(all.clone().sort("author", true).get()?) == [1, 2, 3]
+        assert ids_of(all.clone().sort("out").sort("id").get()?) == [1, 2, 3]
         assert ids_of(all.clone().containing(["title"], "éCo").get()?) == [1]
         assert ids_of(all.clone().containing(["title", "author"], "ZED").get()?) == [2]
         assert ids_of(all.clone().containing(["shelf"], "nat").get()?) == [2]
@@ -125,14 +187,36 @@ test "queries filter, search and sort by what a list shows" {
         assert ids_of(all.clone().filter("author", "").get()?) == [3]
         assert ids_of(all.clone().any_of("shelf", ["f", "n"]).sort("id").limit(1, 1).get()?) == [2]
         assert ids_of(all.clone().between("price", "9.5", "").get()?) == [2]
+        assert ids_of(all.clone().between("price", "9", "10").get()?) == [2, 1]
+        assert ids_of(all.clone().between("price", "9.5", "10").get()?) == [2]
         assert ids_of(all.clone().between("due", "", "2027-01-02").get()?) == [1]
+        assert ids_of(all.clone().between("due", "2027-01-03", "2027-01-10").get()?) == [2]
         assert ids_of(all.clone().where_sql(sql"t.price > ${9.5f64} or t.out").get()?) == [3, 2]
         assert all.values("shelf", true)? == ["f", "n"]
+        assert ids_of(all.clone().between("id", "2", "3").sort("id").get()?) == [2, 3]
+        for name in ["title", "author", "isbn", "price", "out", "due", "shelf", "tags", "code", "revision", "created_at", "deleted_at"] {
+            for down in [false, true] {
+                let ids = ids_of(all.clone().sort(name, down).get()?)
+                assert ids.len() == 3
+                // The third book has no value here, so it comes last both ways.
+                if name is "author" | "price" | "due" | "shelf" { assert ids[2] == 3 }
+            }
+        }
         assert all.find(2)?.is_some() && all.find(9)?.is_none()
         assert ids_of(all.clone().filter("title", "x' or 1=1 --").get()?).is_empty()
-        for broken in [all.clone().filter("nope", "1"), all.clone().sort("title\" desc --"), all.clone().pick(["nope"]), all.clone().between("price", "x", ""), db.query("nope")] {
+        for broken in [all.clone().filter("nope", "1"), all.clone().sort("title\" desc --"), all.clone().pick(["nope"]), all.clone().between("price", "x", ""), all.clone().between("price", "1", "x"), db.query("nope")] {
             assert (try broken.get()).err() == .Some(.Invalid)
         }
+    }
+}
+
+test "ranges work on a unique number" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = Schema { models: [Model { table: "seats", title: "place", columns: [column("place", .Number).unique()] }] }
+        db.create_tables()?
+        for place in ["1", "2.5", "4"] { let _ = db.save("seats", 0, 0, values([("place", place.clone())]))? }
+        assert ids_of(db.query("seats").between("place", "2", "4").sort("place").get()?) == [2, 3]
+        assert db.query("seats").between("place", "1", "2.5").count()? == 2
     }
 }
 

@@ -32,6 +32,8 @@ priv struct Gate {
     port: u16
 }
 
+const MOST_VALUES: u64 = 256
+
 priv fn params_of(bytes: [u8]) -> Option<Map<str,str>> {
     let s = std.text.from_utf8_slice(bytes) ?? { return .None }
     let out: Map<str,str> = []
@@ -41,7 +43,7 @@ priv fn params_of(bytes: [u8]) -> Option<Map<str,str>> {
             NotFound {} => break,
             std.Malformed { .. } => return .None,
         }
-        if out.contains(p.key) || p.key.is_empty() || out.len() >= 256 { return .None }
+        if out.contains(p.key) || p.key.is_empty() || out.len() >= MOST_VALUES { return .None }
         // Browsers send every line break of a field as CRLF.
         out.insert(move p.key, p.value.replace("\r\n", "\n"))
     }
@@ -148,8 +150,6 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
             }
         return file.with_header("ETag", tag).with_header("Cache-Control", "no-cache")
     }
-    let raw = if post { req.body_bytes() } else { req.query() }
-    let .Some(params) = params_of(raw) else { return http.Response.status(400) }
     let now = std.time.wall_ns() / 1000000000
     let agent = req.header("User-Agent") ?? ""
     let cookie = req.header("Cookie") ?? ""
@@ -158,6 +158,14 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
         "light" => "light",
         "dark" => "dark",
         _ => "system",
+    }
+    let raw = if post { req.body_bytes() } else { req.query() }
+    let .Some(params) = params_of(raw) else {
+        let crowded = std.text.count(std.text.from_utf8_slice(raw) ?? "", "&") >= MOST_VALUES
+        let .Some(who) = app.accounts.session(token, now)? else { return http.Response.status(400) }
+        if !crowded { return http.Response.status(400) }
+        return problem(app.panel, Session { account: who.account.clone(), csrf: who.csrf.clone(), theme: theme_name.clone() }, 413,
+            "This page can send at most $MOST_VALUES values at once. ${if post { "Nothing was saved. Go back to the form and remove some rows or options." } else { "Go back and choose fewer." }}")
     }
     if path == "/login" {
         let device = http.Cookie.get(cookie, "filament_device_${gate.port}") ?? ""

@@ -305,3 +305,18 @@ test "saving an unchanged text of several lines changes nothing" {
         assert shown.contains("Newer") && shown.split("three").len() == 2
     }
 }
+
+test "a form with too many values says so instead of a bare error" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=administrator%40example.com&password=correct+horse+battery"), "filament_9000")
+        let form = "csrf=${csrf_of(exchange(state, "GET", "/admin", me, "").body)}&title=New&board=1&team=Open&state=Draft"
+        for i in 5..256 { form.push("&extra.$i=1") }
+        assert exchange(state, "POST", "/admin/posts/create", me, form).location == "/admin/posts/4"
+        let refused = exchange(state, "POST", "/admin/posts/create", me, "$form&one=more")
+        assert refused.status == 413 && refused.body.contains("This page can send at most 256 values at once.")
+        assert refused.body.contains("Nothing was saved.") && exchange(state, "GET", "/admin/posts/5", me, "").status == 404
+        assert exchange(state, "POST", "/admin/posts/create", me, "a=1&a=2").status == 400
+    }
+}

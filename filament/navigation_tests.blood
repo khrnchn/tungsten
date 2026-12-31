@@ -1,7 +1,7 @@
 namespace filament
 
 test "badges count only visible records and groups follow the panel order" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = action_fixture()?
         app.panel.resources[0].nav_badge = true
         app.panel.resources[1].badge_key = "state"
@@ -15,14 +15,14 @@ test "badges count only visible records and groups follow the panel order" {
         ]
         assert app.panel.valid()
         let badge = "<span class=\"navbadge\">"
-        let viewer = panel_body(dispatch(mut app, panel_actor("Viewer"), "/admin", false, []))
+        let viewer = panel_body(served(mut app, panel_actor("Viewer"), "/admin", false, []))
         assert viewer.contains("<span>Boards</span>${badge}1</span>") && viewer.contains("<span>Posts</span>${badge}2</span>")
         assert !viewer.contains("Billing") && !viewer.contains("Audit log")
         assert viewer.contains("<details class=\"navgroup\"><summary class=\"group\">Editorial")
         assert (viewer.find("Editorial") ?? 99999) < (viewer.find("Workspace") ?? 0)
         assert (viewer.find("Docs &lt;1&gt;") ?? 99999) < (viewer.find("<span>Posts</span>") ?? 0)
         assert viewer.contains("href=\"https://example.com/?a=1&amp;b=2\" class=\"navlink\" target=\"_blank\" rel=\"noopener noreferrer\"")
-        let admin = panel_body(dispatch(mut app, panel_actor("Administrator"), "/admin/posts", false, []))
+        let admin = panel_body(served(mut app, panel_actor("Administrator"), "/admin/posts", false, []))
         assert admin.contains("<span>Boards</span>${badge}2</span>") && admin.contains("<span>Posts</span>${badge}3</span>")
         assert admin.contains("Billing") && admin.contains("<span>Audit log</span>${badge}1</span>")
         assert admin.contains("<details class=\"navgroup\" open><summary class=\"group\">Editorial")
@@ -30,7 +30,7 @@ test "badges count only visible records and groups follow the panel order" {
 }
 
 test "custom pages check the role and scope their widgets" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = action_fixture()?
         app.panel.pages = [
             Page { slug: "about", title: "About <us>", content: "<p class=\"card\">Static</p>" },
@@ -41,22 +41,22 @@ test "custom pages check the role and scope their widgets" {
         ]
         assert app.panel.valid()
         let viewer = panel_actor("Viewer")
-        let about = panel_body(dispatch(mut app, viewer, "/admin/about", false, []))
+        let about = panel_body(served(mut app, viewer, "/admin/about", false, []))
         assert about.contains("<p class=\"card\">Static</p>") && about.contains("<h1>About &lt;us&gt;</h1>")
         assert about.contains("href=\"/admin/about\" class=\"navlink\" aria-current=\"page\"")
         assert !about.contains("/admin/report")
-        assert dispatch(mut app, viewer, "/admin/report", false, []).status == 403
-        assert dispatch(mut app, viewer, "/admin/about", true, []).status == 405
-        assert dispatch(mut app, viewer, "/admin/about/1", false, []).status == 404
-        let editor = panel_body(dispatch(mut app, panel_actor("Editor"), "/admin/report", false, []))
+        assert served(mut app, viewer, "/admin/report", false, []).status == 403
+        assert served(mut app, viewer, "/admin/about", true, []).status == 405
+        assert served(mut app, viewer, "/admin/about/1", false, []).status == 404
+        let editor = panel_body(served(mut app, panel_actor("Editor"), "/admin/report", false, []))
         assert editor.contains("All posts</dt><dd>2</dd>") && !editor.contains("Entries")
-        let admin = panel_body(dispatch(mut app, panel_actor("Administrator"), "/admin/report", false, []))
+        let admin = panel_body(served(mut app, panel_actor("Administrator"), "/admin/report", false, []))
         assert admin.contains("All posts</dt><dd>3</dd>") && admin.contains("Entries</dt><dd>1</dd>")
     }
 }
 
 test "panel configuration rejects clashing slugs, unsafe links and unknown keys" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let base = action_fixture()?.panel
         for slug in ["posts", "search", "notifications", "theme", "a/b", ""] {
             let p = base.clone()

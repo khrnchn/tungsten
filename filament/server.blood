@@ -141,7 +141,7 @@ priv fn sign_in(mut state: LoginState, panel: Panel, theme_name: str, key: str, 
 }
 
 priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Request) -> http.Response
-    needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
+    needs { std.sys.Random, std.sys.Clock, sql.Db } {
     if http.unmatched_response(req) is .Some(res) { return res }
     let host = req.header("Host") ?? ""
     if host != "127.0.0.1:${state.port}" && host != "localhost:${state.port}" { return http.Response.status(400) }
@@ -192,11 +192,12 @@ priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Re
             let target = from[origin.len()..].clone()
             let split = target.find("?") ?? target.len()
             let query = params_of(target[std.num.min(split + 1, target.len())..]) ?? []
-            if dispatch(mut app, session, target[0..split].clone(), false, query).status == 200 { back = target }
+            let shown = try dispatch(mut app, session, target[0..split].clone(), false, query)
+            if shown.ok() is .Some(res) && res.status == 200 { back = target }
         }
         return redirect(back).with_header("Set-Cookie", "filament_theme_${state.port}=$choice; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
     }
-    let response = dispatch(mut app, session, path, post, params)
+    let response = dispatch(mut app, session, path, post, params) catch { e => failed_write(app.panel, session, e) }
     // Every HTML answer from dispatch renders the shell, which shows the flash.
     let html = (response.header("Content-Type") ?? "").starts_with("text/html")
     if html && (post || req.method() == .Get) { session.flash.clear() }
@@ -215,7 +216,7 @@ priv struct Runtime {
     app: Application
 }
 
-priv layer PanelServer(state: std.sync.Mutex<Runtime>): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+priv layer PanelServer(state: std.sync.Mutex<Runtime>): http.App needs { std.sys.Clock, sql.Db, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 1)?
         b.add(.Get, "/login", 2)?
@@ -234,11 +235,11 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>): http.App needs { std.sys
     }
 }
 
+/// Run the panel on the database in scope. This also prepares its tables.
 pub fn serve(move app: Application, move keys: Keys, port: u16)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll }
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll }
     fails { std.sys.IoError, http.RouteConflict } {
-    let blocked = protect_history(mut app.store, app.panel)
-    if !blocked.is_empty() { fail std.sys.io(.Invalid, blocked) }
+    create_tables(app.panel)?
     let login = LoginState { keys: move keys, port }
     let state = std.sync.Mutex.new(Runtime { login: move login, app: move app })
     defer { let _ = state.into_inner() }
@@ -246,7 +247,7 @@ pub fn serve(move app: Application, move keys: Keys, port: u16)
 }
 
 priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll }
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll }
     fails { std.sys.IoError, http.RouteConflict } {
     provide { PanelServer(state) } {
         let options = http.ServeOptions { addr: http.LOOPBACK, max_conns: 64, config: http.Config { max_body: 131072 } }

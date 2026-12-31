@@ -47,18 +47,6 @@ priv fn filter_applies(f: FilterValues, w: Widget) -> bool {
     (!w.filter_date.is_empty() && !(f.from.is_empty() && f.until.is_empty())) || (!w.filter_select.is_empty() && !f.pick.is_empty())
 }
 
-priv fn filter_includes(f: FilterValues, w: Widget, row: Record) -> bool {
-    if !w.filter_select.is_empty() && !f.pick.is_empty() {
-        let stored = table_stored(row, w.filter_select)
-        if stored != f.pick && !list_of(stored).contains(f.pick) { return false }
-    }
-    if w.filter_date.is_empty() || (f.from.is_empty() && f.until.is_empty()) { return true }
-    let .Some(day) = record_day(row.values.get(w.filter_date) ?? "") else { return false }
-    if record_day(f.from) is .Some(first) && day < first { return false }
-    if record_day(f.until) is .Some(last) && day > last { return false }
-    true
-}
-
 priv fn filter_html(form: DashboardFilter, f: FilterValues, path: str) -> str {
     let out = ""
     if !f.error.is_empty() { out.push("<div class=\"notice bad\" role=\"alert\">Filter not applied. ${esc(f.error)}</div>") }
@@ -81,14 +69,11 @@ priv fn filter_html(form: DashboardFilter, f: FilterValues, path: str) -> str {
 }
 
 // The filter form and widgets of one page, over the records this user may see.
-priv fn widget_area(app: Application, s: Session, items: Vec<Widget>, form: Option<DashboardFilter>, path: str, params: Map<str,str>) -> str {
-    let data: Map<str,Vec<Record>> = []
-    for r in app.panel.resources {
-        if r.allowed(s) && items.any({ w => w.slug == r.slug }) { data.insert(r.slug.clone(), display_rows(app, r, s)) }
-    }
-    let .Some(f) = form else { return widgets(items, data) }
+priv fn widget_area(app: Application, s: Session, items: Vec<Widget>, form: Option<DashboardFilter>, path: str, params: Map<str,str>)
+    -> str needs { sql.Db } fails { StoreError } {
+    let .Some(f) = form else { return widgets(app, s, items, FilterValues {})? }
     let applied = filter_values(f, params)
-    let content = widgets(items, data, applied)
+    let content = widgets(app, s, items, applied)?
     if content.is_empty() { return content }
     "${filter_html(f, applied, path)}$content"
 }

@@ -31,7 +31,7 @@ cd tungsten
 make run
 ```
 
-Open <http://127.0.0.1:8789/admin> and sign in with the admin key printed in the terminal. The demo data goes to `.build/panel.json`. Delete that file to start again.
+Open <http://127.0.0.1:8789/admin> and sign in with the admin key printed in the terminal. The demo data goes to `.build/panel.db`. Delete that file to start again.
 
 | Variable | What it sets |
 | --- | --- |

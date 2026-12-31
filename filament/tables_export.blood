@@ -20,42 +20,49 @@ priv fn table_csv_field(mut out: std.bytes.Bytes, text: str) {
     }
 }
 
-/// Export every matching authorized row in the same order as the table. Use only
+/// Export every matching record in the same order as the table. Use only
 /// configured columns and untruncated values. The caller controls export access.
-pub fn table_csv(cols: Vec<Column>, rows: Vec<Record>, params: Map<str,str>) -> str {
+pub fn table_csv(query: Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> str
+    needs { sql.Db } fails { StoreError } {
     if cols.is_empty() { return "" }
-    let page = select_table(cols, rows, params)
+    let matches = table_matches(query, cols, table_state(cols, fields, params)).get()?
     let out = std.bytes.Bytes.new()
     for i in 0..cols.len() {
         if i > 0 { out.push_byte(',') }
         table_csv_field(mut out, cols[i].label)
     }
     out.push_str("\r\n")
-    for idx in page.indices {
+    for row in labelled(query.resource, fields, matches) {
         for i in 0..cols.len() {
             if i > 0 { out.push_byte(',') }
-            table_csv_field(mut out, table_text(cols[i], rows[idx]))
+            table_csv_field(mut out, table_text(cols[i], row))
         }
         out.push_str("\r\n")
     }
     out.to_str() ?? ""
 }
 
-priv fn csv_download(r: Resource, rows: Vec<Record>, params: Map<str,str>) -> http.Response {
-    http.Response.text(200, table_csv(r.columns, rows, params))
+priv fn csv_download(app: Application, r: Resource, s: Session, params: Map<str,str>, selected: Vec<Record> = [])
+    -> http.Response needs { sql.Db } fails { StoreError } {
+    let query = visible(app, r, s)
+    if !selected.is_empty() {
+        let ids: Vec<str> = []
+        for row in selected { ids.push("${row.id}") }
+        query = query.any_of("id", ids)
+    }
+    http.Response.text(200, table_csv(query, r.columns, schema(app, r, s)?, params)?)
         .with_content_type("text/csv; charset=utf-8")
         .with_header("Content-Disposition", "attachment; filename=\"${r.slug}.csv\"")
 }
 
 // Keep only the order of the submitting page. Its filters could drop a record
 // that the user explicitly selected.
-priv fn selected_csv(app: Application, r: Resource, s: Session, selected: Vec<Record>, view: str) -> http.Response {
+priv fn selected_csv(app: Application, r: Resource, s: Session, selected: Vec<Record>, view: str)
+    -> http.Response needs { sql.Db } fails { StoreError } {
     let submitted = params_of(view) ?? []
     let order: Map<str,str> = []
     for key in ["sort", "dir", "group", "group_dir"] {
         if submitted.lookup(key) is .Some(value) { order.insert(key.clone(), value) }
     }
-    let rows = display_rows(app, r, s)
-    rows.retain { row => selected.any { chosen => chosen.id == row.id } }
-    csv_download(r, rows, order)
+    csv_download(app, r, s, order, selected)?
 }

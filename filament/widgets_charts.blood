@@ -54,7 +54,12 @@ priv fn widget_amount(w: Widget, row: Record) -> Option<decimal.Decimal> {
     try decimal.Decimal.parse_exact(text)
 }
 
-priv fn widget_number(w: Widget, n: decimal.Decimal) -> str { "${w.prefix}${grouped_number(n.to_str())}" }
+priv fn widget_number(w: Widget, n: decimal.Decimal) -> str {
+    let text = n.normalize().to_str()
+    // An amount with a unit reads as money: 10.50, not 10.5.
+    if !w.prefix.is_empty() && text.len() > 1 && text.byte(text.len() - 2) == '.' { text.push("0") }
+    "${w.prefix}${grouped_number(text)}"
+}
 
 // Periods without records count as zero, so gaps stay visible. A range too long
 // for the requested interval moves to the next longer one.

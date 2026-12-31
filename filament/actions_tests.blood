@@ -13,7 +13,7 @@ priv fn panel_body(response: http.Response) -> str {
     ""
 }
 
-priv fn action_fixture() -> Application needs { std.sys.Fs } fails { StoreError } {
+priv fn action_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
     let boards = Resource {
         slug: "boards", title: "name", singular: "Board", plural: "Boards",
         fields: [field("name", "Name", "text").required(), field("team", "Team", "text").required()],
@@ -50,92 +50,91 @@ priv fn action_fixture() -> Application needs { std.sys.Fs } fails { StoreError 
         admins_only: true, read_only: true,
     }
     let panel = Panel { brand: "Journal", resources: [boards, posts, log] }
-    let store = load_store("actions.json")?
-    let _ = save_records(mut store, [
+    let seeds: Vec<Write> = [
         Write { slug: "boards", values: panel_values("name=Town+Hall&team=Open") },
         Write { slug: "boards", values: panel_values("name=Secret+Board&team=Private") },
         Write { slug: "posts", values: panel_values("title=Line+one&board=1&team=Open&state=Draft&note=Original&owner=Alex") },
         Write { slug: "posts", values: panel_values("title=Secret+Post&board=1&team=Private&state=Draft") },
         Write { slug: "posts", values: panel_values("title=%3DSUM%281%29&board=2&team=Open&state=Draft") },
         Write { slug: "log", values: panel_values("name=Secret+Log") },
-    ])?
-    Application { panel, store }
+    ]
+    seeded_app(panel, seeds)?
 }
 
 test "panel scopes navigation, lists, search, details and relation choices" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = action_fixture()?
         assert app.panel.valid()
         let viewer = panel_actor("Viewer")
         let editor = panel_actor("Editor")
         let admin = panel_actor("Administrator")
-        let dashboard = panel_body(dispatch(mut app, viewer, "/admin", false, []))
+        let dashboard = panel_body(served(mut app, viewer, "/admin", false, []))
         assert dashboard.contains("Posts (2)") && !dashboard.contains("Audit log")
-        assert dispatch(mut app, viewer, "/admin/log", false, []).status == 403
-        assert dispatch(mut app, editor, "/admin/log/export", false, []).status == 403
-        assert dispatch(mut app, admin, "/admin/log", false, []).status == 200
-        assert dispatch(mut app, admin, "/admin/log/create", true, panel_values("name=Changed")).status == 403
-        let list = panel_body(dispatch(mut app, viewer, "/admin/posts", false, []))
+        assert served(mut app, viewer, "/admin/log", false, []).status == 403
+        assert served(mut app, editor, "/admin/log/export", false, []).status == 403
+        assert served(mut app, admin, "/admin/log", false, []).status == 200
+        assert served(mut app, admin, "/admin/log/create", true, panel_values("name=Changed")).status == 403
+        let list = panel_body(served(mut app, viewer, "/admin/posts", false, []))
         assert list.contains("Line one") && list.contains("Town Hall")
         assert !list.contains("Secret") && !list.contains("/admin/posts/create")
         assert !list.contains("/admin/posts/1/edit")
-        let related = panel_body(dispatch(mut app, editor, "/admin/boards/1", false, []))
+        let related = panel_body(served(mut app, editor, "/admin/boards/1", false, []))
         assert related.contains("Line one") && !related.contains("Secret Post")
         assert related.contains("/admin/posts/create?board=1")
-        let blocked = dispatch(mut app, viewer, "/admin/posts/2", false, [])
+        let blocked = served(mut app, viewer, "/admin/posts/2", false, [])
         assert blocked.status == 404 && !panel_body(blocked).contains("Secret Post")
-        assert dispatch(mut app, editor, "/admin/posts/2/edit", true, panel_values("revision=1")).status == 404
+        assert served(mut app, editor, "/admin/posts/2/edit", true, panel_values("revision=1")).status == 404
         let search = panel_values("q=secret")
-        let shown = panel_body(dispatch(mut app, admin, "/admin/search", false, search))
-        let hidden = panel_body(dispatch(mut app, viewer, "/admin/search", false, search))
+        let shown = panel_body(served(mut app, admin, "/admin/search", false, search))
+        let hidden = panel_body(served(mut app, viewer, "/admin/search", false, search))
         assert shown.contains("Secret Post") && shown.contains("Secret Log") && shown.contains("Secret Board")
         assert hidden.contains("No matches") && !hidden.contains("Secret Post")
-        let form = panel_body(dispatch(mut app, editor, "/admin/posts/create", false, panel_values("board=1")))
+        let form = panel_body(served(mut app, editor, "/admin/posts/create", false, panel_values("board=1")))
         assert form.contains("value=\"1\" selected>Town Hall") && !form.contains("Secret Board")
     }
 }
 
 test "panel rejects inaccessible parents, forged scope and malformed form values" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = action_fixture()?
         let editor = panel_actor("Editor")
         let create = "/admin/posts/create"
         let params = panel_values("title=Added&board=1&team=Open&state=Draft")
-        assert dispatch(mut app, panel_actor("Viewer"), create, true, params).status == 403
+        assert served(mut app, panel_actor("Viewer"), create, true, params).status == 403
         params.insert("board", "2")
-        assert dispatch(mut app, editor, create, true, params).status == 422
+        assert served(mut app, editor, create, true, params).status == 422
         params.insert("board", "999")
-        assert dispatch(mut app, panel_actor("Administrator"), create, true, params).status == 422
+        assert served(mut app, panel_actor("Administrator"), create, true, params).status == 422
         params.insert("board", "1")
         params.insert("team", "Private")
-        assert dispatch(mut app, editor, create, true, params).status == 403
+        assert served(mut app, editor, create, true, params).status == 403
         params.insert("team", "Open")
         params.insert("title", " ")
-        let invalid = dispatch(mut app, editor, create, true, params)
+        let invalid = served(mut app, editor, create, true, params)
         assert invalid.status == 422 && panel_body(invalid).contains("Title is required")
-        assert rows(app.store, "posts").len() == 3
+        assert rows(app, "posts")?.len() == 3
         params.insert("title", "<Added>")
-        let response = dispatch(mut app, editor, create, true, params)
+        let response = served(mut app, editor, create, true, params)
         assert response.status == 303 && response.header("Location") == .Some("/admin/posts/4")
-        let page = panel_body(dispatch(mut app, editor, "/admin/posts/4", false, []))
+        let page = panel_body(served(mut app, editor, "/admin/posts/4", false, []))
         assert page.contains("&lt;Added&gt;") && !page.contains("<Added>")
     }
 }
 
 test "panel updates only editable active fields and rejects stale edits" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = action_fixture()?
         let editor = panel_actor("Editor")
         let path = "/admin/posts/1/edit"
         let params = panel_values("title=Updated&board=1&team=Open&state=Draft&note=Forged&owner=Eve&transient=x&extra=bad")
-        assert dispatch(mut app, editor, path, true, params).status == 409
+        assert served(mut app, editor, path, true, params).status == 409
         params.insert("revision", "1")
-        assert dispatch(mut app, panel_actor("Viewer"), path, true, params).status == 403
-        let response = dispatch(mut app, editor, path, true, params)
+        assert served(mut app, panel_actor("Viewer"), path, true, params).status == 403
+        let response = served(mut app, editor, path, true, params)
         assert response.status == 303 && response.header("Location") == .Some("/admin/posts/1")
         params.insert("title", "Stale")
-        assert dispatch(mut app, editor, path, true, params).status == 409
-        let row = rows(load_store("actions.json")?, "posts")[0]
+        assert served(mut app, editor, path, true, params).status == 409
+        let row = rows(app, "posts")?[0]
         assert row.revision == 2 && row.values.get("title")? == "Updated"
         assert row.values.get("note")? == "Original" && row.values.get("owner")? == "Alex"
         assert !row.values.contains("extra") && !row.values.contains("transient") && !row.values.contains("revision")
@@ -143,31 +142,31 @@ test "panel updates only editable active fields and rejects stale edits" {
 }
 
 test "panel actions check access and revision again on submit" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = action_fixture()?
         let editor = panel_actor("Editor")
         let admin = panel_actor("Administrator")
         let path = "/admin/posts/1/action/publish"
         let params = panel_values("revision=1&team=Private&owner=Malicious")
-        assert dispatch(mut app, panel_actor("Viewer"), path, true, params).status == 403
-        let preview = dispatch(mut app, editor, path, false, [])
+        assert served(mut app, panel_actor("Viewer"), path, true, params).status == 403
+        let preview = served(mut app, editor, path, false, [])
         assert preview.status == 200 && panel_body(preview).contains("unit-session")
-        assert rows(app.store, "posts")[0].revision == 1
-        assert dispatch(mut app, editor, "/admin/posts/1/action/restrict", true, params).status == 403
-        assert dispatch(mut app, editor, path, true, params).status == 303
-        assert dispatch(mut app, editor, path, true, params).status == 409
-        let active = rows(app.store, "posts")[0]
+        assert rows(app, "posts")?[0].revision == 1
+        assert served(mut app, editor, "/admin/posts/1/action/restrict", true, params).status == 403
+        assert served(mut app, editor, path, true, params).status == 303
+        assert served(mut app, editor, path, true, params).status == 409
+        let active = rows(app, "posts")?[0]
         assert active.values.get("state")? == "Published"
         assert active.values.get("team")? == "Open" && active.values.get("owner")? == "Alex"
         let revert = "/admin/posts/1/action/draft"
         params.insert("revision", "2")
-        assert dispatch(mut app, editor, revert, true, params).status == 403
-        assert dispatch(mut app, admin, revert, true, params).status == 303
-        assert rows(app.store, "posts")[0].values.get("state")? == "Draft"
+        assert served(mut app, editor, revert, true, params).status == 403
+        assert served(mut app, admin, revert, true, params).status == 303
+        assert rows(app, "posts")?[0].values.get("state")? == "Draft"
     }
 }
 
-priv fn release_fixture() -> Application needs { std.sys.Fs } fails { StoreError } {
+priv fn release_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
     let jobs = Resource {
         slug: "jobs", title: "name", singular: "job", plural: "jobs",
         fields: [
@@ -192,103 +191,102 @@ priv fn release_fixture() -> Application needs { std.sys.Fs } fails { StoreError
         ],
         scope_key: "team", scope_value: "Open", replicable: true, replicate_except: ["tag"],
     }
-    let store = load_store("jobs.json")?
-    let _ = save_records(mut store, [
+    let seeds: Vec<Write> = [
         Write { slug: "jobs", values: panel_values("name=First&team=Open&state=Active&stamp=Old&secret=hunter2&tag=red") },
         Write { slug: "jobs", values: panel_values("name=Second&team=Open&state=Active") },
         Write { slug: "jobs", values: panel_values("name=Third&team=Open&state=Done") },
         Write { slug: "jobs", values: panel_values("name=Hidden+job&team=Private&state=Active") },
         Write { slug: "jobs", values: panel_values("name=&team=Open&state=Active") },
-    ])?
-    Application { panel: Panel { brand: "Jobs", resources: [jobs] }, store }
+    ]
+    seeded_app(Panel { brand: "Jobs", resources: [jobs] }, seeds)?
 }
 
 test "actions ask for input, set several fields and recheck their condition" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = release_fixture()?
         assert app.panel.valid()
         let editor = panel_actor("Editor")
-        let detail = panel_body(dispatch(mut app, editor, "/admin/jobs/1", false, []))
+        let detail = panel_body(served(mut app, editor, "/admin/jobs/1", false, []))
         assert detail.contains("class=\"btn red\" href=\"/admin/jobs/1/action/hold\"") && !detail.contains("action/audit")
-        assert !panel_body(dispatch(mut app, editor, "/admin/jobs/3", false, [])).contains("action/hold")
+        assert !panel_body(served(mut app, editor, "/admin/jobs/3", false, [])).contains("action/hold")
         let hold = "/admin/jobs/1/action/hold"
-        let ask = panel_body(dispatch(mut app, editor, hold, false, []))
+        let ask = panel_body(served(mut app, editor, hold, false, []))
         assert ask.contains("Work stops &lt;now&gt;.") && ask.contains("name=\"reason\"") && ask.contains("class=\"btn red\"")
-        let empty = dispatch(mut app, editor, hold, true, panel_values("revision=1"))
+        let empty = served(mut app, editor, hold, true, panel_values("revision=1"))
         assert empty.status == 422 && panel_body(empty).contains("Why? is required.")
-        assert dispatch(mut app, editor, hold, true, panel_values("revision=1&reason=Rain")).status == 422
+        assert served(mut app, editor, hold, true, panel_values("revision=1&reason=Rain")).status == 422
         // The resource limits this field more tightly than the action does.
-        let long = dispatch(mut app, editor, hold, true, panel_values("revision=1&typed=yes&reason=A+reason+with+too+many+characters"))
+        let long = served(mut app, editor, hold, true, panel_values("revision=1&typed=yes&reason=A+reason+with+too+many+characters"))
         assert long.status == 422 && panel_body(long).contains("Use at most 20 characters.")
-        assert rows(app.store, "jobs")[0].revision == 1
+        assert rows(app, "jobs")?[0].revision == 1
         let input = panel_values("revision=1&typed=yes&reason=Rain&state=Done&name=Forged")
-        assert dispatch(mut app, editor, hold, true, input).status == 303
-        let row = rows(app.store, "jobs")[0]
+        assert served(mut app, editor, hold, true, input).status == 303
+        let row = rows(app, "jobs")?[0]
         assert row.values.get("state")? == "On hold" && row.values.get("reason")? == "Rain"
         assert row.values.get("name")? == "First" && !row.values.contains("typed")
-        assert dispatch(mut app, editor, hold, true, panel_values("revision=2&typed=yes&reason=Rain")).status == 409
-        assert dispatch(mut app, editor, "/admin/jobs/1/action/finish", true, panel_values("revision=2&stamp=Forged")).status == 303
-        assert rows(app.store, "jobs")[0].values.get("stamp")? == "Checked"
-        assert dispatch(mut app, editor, "/admin/jobs/1/edit", true, panel_values("revision=3&name=First&team=Open&state=Done&stamp=Forged")).status == 303
-        assert rows(app.store, "jobs")[0].values.get("stamp")? == "Checked"
+        assert served(mut app, editor, hold, true, panel_values("revision=2&typed=yes&reason=Rain")).status == 409
+        assert served(mut app, editor, "/admin/jobs/1/action/finish", true, panel_values("revision=2&stamp=Forged")).status == 303
+        assert rows(app, "jobs")?[0].values.get("stamp")? == "Checked"
+        assert served(mut app, editor, "/admin/jobs/1/edit", true, panel_values("revision=3&name=First&team=Open&state=Done&stamp=Forged")).status == 303
+        assert rows(app, "jobs")?[0].values.get("stamp")? == "Checked"
     }
 }
 
 test "bulk actions check every row and save all or nothing" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = release_fixture()?
         let editor = Session { now: "2027-01-01T08:00:00Z", ..panel_actor("Editor") }
-        let list = panel_body(dispatch(mut app, editor, "/admin/jobs", false, []))
+        let list = panel_body(served(mut app, editor, "/admin/jobs", false, []))
         assert list.contains("formaction=\"/admin/jobs/bulk/ask/hold\"") && list.contains("name=\"row_1\"")
         assert !list.contains("Delete selected") && !list.contains("ask/audit") && !list.contains("ask/single")
-        assert !panel_body(dispatch(mut app, panel_actor("Viewer"), "/admin/jobs", false, [])).contains("bulk/ask")
+        assert !panel_body(served(mut app, panel_actor("Viewer"), "/admin/jobs", false, [])).contains("bulk/ask")
         let ask = "/admin/jobs/bulk/ask/hold"
         let run = "/admin/jobs/bulk/action/hold"
-        assert dispatch(mut app, panel_actor("Viewer"), ask, true, panel_values("row_1=1")).status == 403
-        assert dispatch(mut app, editor, "/admin/jobs/bulk/action/audit", true, panel_values("row_1=1")).status == 403
-        assert dispatch(mut app, editor, "/admin/jobs/bulk/action/single", true, panel_values("row_1=1")).status == 404
-        assert dispatch(mut app, editor, ask, true, []).status == 422
-        let preview = dispatch(mut app, editor, ask, true, panel_values("row_1=1&row_2=1"))
+        assert served(mut app, panel_actor("Viewer"), ask, true, panel_values("row_1=1")).status == 403
+        assert served(mut app, editor, "/admin/jobs/bulk/action/audit", true, panel_values("row_1=1")).status == 403
+        assert served(mut app, editor, "/admin/jobs/bulk/action/single", true, panel_values("row_1=1")).status == 404
+        assert served(mut app, editor, ask, true, []).status == 422
+        let preview = served(mut app, editor, ask, true, panel_values("row_1=1&row_2=1"))
         assert preview.status == 200 && panel_body(preview).contains("2 jobs") && panel_body(preview).contains("name=\"row_2\"")
 
-        let mixed = dispatch(mut app, editor, run, true, panel_values("row_1=1&row_2=9&row_3=1&row_4=1&row_5=1&row_77=1&reason=Rain&typed=yes"))
+        let mixed = served(mut app, editor, run, true, panel_values("row_1=1&row_2=9&row_3=1&row_4=1&row_5=1&row_77=1&reason=Rain&typed=yes"))
         let report = panel_body(mixed)
         assert mixed.status == 409 && report.contains("5 of 6 selected records")
         assert report.contains("changed after you selected") && report.contains("does not apply to its current state")
         assert report.contains("Name: Name is required.") && report.contains("no longer available")
         assert !report.contains("Hidden job") && report.contains("Continue with the other 1")
-        for row in rows(app.store, "jobs") { assert row.revision == 1 }
+        for row in rows(app, "jobs")? { assert row.revision == 1 }
 
-        let missing = dispatch(mut app, editor, run, true, panel_values("row_1=1&row_2=1&typed=yes"))
+        let missing = served(mut app, editor, run, true, panel_values("row_1=1&row_2=1&typed=yes"))
         assert missing.status == 422 && panel_body(missing).contains("Why? is required.")
-        let done = dispatch(mut app, editor, run, true, panel_values("row_1=1&row_2=1&typed=yes&reason=Rain&name=Forged"))
+        let done = served(mut app, editor, run, true, panel_values("row_1=1&row_2=1&typed=yes&reason=Rain&name=Forged"))
         assert done.status == 303
-        let saved = rows(load_store("jobs.json")?, "jobs")
+        let saved = rows(app, "jobs")?
         for i in 0..2 {
             assert saved[i].revision == 2 && saved[i].values.get("state")? == "On hold"
-            let origin = record_origins(app.store, "jobs", saved[i].id)[1]
+            let origin = record_history("jobs", saved[i].id)?[1]
             assert origin.actor == "Editor" && origin.at == "2027-01-01T08:00:00Z"
             assert saved[i].values.get("reason")? == "Rain" && saved[i].values.get("name")? != "Forged"
         }
-        let hide = dispatch(mut app, editor, "/admin/jobs/bulk/action/hide", true, panel_values("row_3=1"))
+        let hide = served(mut app, editor, "/admin/jobs/bulk/action/hide", true, panel_values("row_3=1"))
         assert hide.status == 409 && panel_body(hide).contains("Your account cannot make this change.")
-        assert dispatch(mut app, panel_actor("Administrator"), "/admin/jobs/bulk/action/hide", true, panel_values("row_3=1")).status == 303
+        assert served(mut app, panel_actor("Administrator"), "/admin/jobs/bulk/action/hide", true, panel_values("row_3=1")).status == 303
     }
 }
 
 test "replicating prefills only fields the user could fill in" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = release_fixture()?
         let editor = panel_actor("Editor")
-        let form = dispatch(mut app, editor, "/admin/jobs/1/replicate", false, [])
+        let form = served(mut app, editor, "/admin/jobs/1/replicate", false, [])
         let html = panel_body(form)
         assert form.status == 200 && html.contains("action=\"/admin/jobs/create\"") && html.contains("value=\"First\"")
         assert !html.contains("value=\"Old\"") && !html.contains("hunter2") && !html.contains("value=\"red\"")
-        let copied = replica(app, app.panel.resources[0], editor, rows(app.store, "jobs")[0])
+        let copied = replica(app, app.panel.resources[0], editor, rows(app, "jobs")?[0])?
         assert copied.contains("name") && !copied.contains("secret") && !copied.contains("stamp") && !copied.contains("tag")
-        assert dispatch(mut app, panel_actor("Viewer"), "/admin/jobs/1/replicate", false, []).status == 403
-        assert dispatch(mut app, editor, "/admin/jobs/4/replicate", false, []).status == 404
-        assert rows(app.store, "jobs").len() == 5
+        assert served(mut app, panel_actor("Viewer"), "/admin/jobs/1/replicate", false, []).status == 403
+        assert served(mut app, editor, "/admin/jobs/4/replicate", false, []).status == 404
+        assert rows(app, "jobs")?.len() == 5
     }
 }
 
@@ -306,7 +304,7 @@ test "panel validation rejects actions that cannot work" {
 }
 
 test "actions ask for structured input" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let steps = field("steps", "Steps", "repeater").schema([field("what", "What", "text").required()])
         let tags = field("tags", "Tags", "tags")
         let tasks = Resource {
@@ -314,30 +312,29 @@ test "actions ask for structured input" {
             fields: [field("name", "Name", "text"), tags.clone(), steps.clone()], columns: [column("name", "Name")],
             actions: [action("plan", "Plan").ask(tags).ask(steps).bulk()],
         }
-        let store = load_store("tasks.json")?
-        let _ = save_records(mut store, [
+        let seeds: Vec<Write> = [
             Write { slug: "tasks", values: panel_values("name=One") }, Write { slug: "tasks", values: panel_values("name=Two") },
-        ])?
-        let app = Application { panel: Panel { brand: "Tasks", resources: [tasks] }, store }
+        ]
+        let app = seeded_app(Panel { brand: "Tasks", resources: [tasks] }, seeds)?
         assert app.panel.valid()
         let editor = panel_actor("Editor")
         for path in ["/admin/tasks/1/action/plan", "/admin/tasks/bulk/ask/plan", "/admin/tasks/bulk/action/plan"] {
-            let added = dispatch(mut app, editor, path, true, panel_values("revision=1&row_1=1&tags=red&%40rows=add+steps+0"))
+            let added = served(mut app, editor, path, true, panel_values("revision=1&row_1=1&tags=red&%40rows=add+steps+0"))
             assert added.status == 200 && panel_body(added).contains("name=\"steps.0.what\"") && panel_body(added).contains("value=\"red\"")
-            assert rows(app.store, "tasks")[0].revision == 1
+            assert rows(app, "tasks")?[0].revision == 1
         }
         let blank = panel_values("revision=1&row_1=1&steps.0=1&steps.0.what=")
-        assert dispatch(mut app, editor, "/admin/tasks/1/action/plan", true, blank).status == 422
-        assert dispatch(mut app, editor, "/admin/tasks/bulk/action/plan", true, blank).status == 422
+        assert served(mut app, editor, "/admin/tasks/1/action/plan", true, blank).status == 422
+        assert served(mut app, editor, "/admin/tasks/bulk/action/plan", true, blank).status == 422
         let input = panel_values("row_1=1&row_2=1&tags=red%2C+blue&steps.0=1&steps.0.what=Dig")
-        assert dispatch(mut app, editor, "/admin/tasks/bulk/action/plan", true, input).status == 303
-        for row in rows(app.store, "tasks") {
+        assert served(mut app, editor, "/admin/tasks/bulk/action/plan", true, input).status == 303
+        for row in rows(app, "tasks")? {
             assert row.values.get("tags")? == "[\"red\",\"blue\"]" && row.values.get("steps")? == "[{\"what\":\"Dig\"}]"
         }
         // A broken value inside a stored row must also stop a batch.
         let broken = Write { slug: "tasks", id: 1, revision: 2, values: panel_values("name=One&steps=%5B%7B%22what%22%3A%22%22%7D%5D") }
-        let _ = save_records(mut app.store, [broken])?
-        let batch = plan_batch(app, app.panel.resources[0], editor, panel_values("row_1=3"), panel_values("name=New"), [], { _ => "" })
+        let _ = save_records(app.panel, [broken])?
+        let batch = plan_batch(app, app.panel.resources[0], editor, panel_values("row_1=3"), panel_values("name=New"), [], { _ => "" })?
         assert batch.writes.is_empty() && batch.refused[0].reason == "Steps: What is required."
     }
 }

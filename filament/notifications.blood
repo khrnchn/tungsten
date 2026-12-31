@@ -68,12 +68,6 @@ priv fn finish(mut app: Application, event: str, subject: str, path: str) -> htt
         _ => "Action completed.",
     }
     app.outbox.push(Notification { title: title.clone(), body: subject.clone(), url: path.clone() })
-    if app.store.sync_pending {
-        app.outbox.push(Notification {
-            title: "The disk has not confirmed the last write.", tone: .Warning,
-            body: "The change is visible now but could be lost if the computer loses power.",
-        })
-    }
     redirect(path)
 }
 

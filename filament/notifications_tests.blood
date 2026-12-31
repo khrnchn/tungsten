@@ -11,44 +11,33 @@ test "each role has its own capped inbox" {
 }
 
 test "inbox changes stay inside the role and the messages that were shown" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = action_fixture()?
         let editor = panel_actor("Editor")
         app.inbox.deliver("Editor", Notification { title: "<One>", body: "<b>", url: "https://evil.example/", tone: .Danger }, 1798761600000000000)
         app.inbox.deliver("Viewer", Notification { title: "Private" }, 0)
         app.inbox.deliver("Editor", Notification { title: "Two", url: "/admin/posts/1" }, 0)
-        let page = panel_body(dispatch(mut app, editor, "/admin/notifications", false, []))
+        let page = panel_body(served(mut app, editor, "/admin/notifications", false, []))
         assert page.contains("&lt;One&gt;") && page.contains("&lt;b&gt;") && !page.contains("Private")
         assert !page.contains("evil.example") && page.contains("href=\"/admin/posts/1\"")
         assert page.contains("2027-01-01 00:00 UTC") && page.contains("2 unread")
         assert (page.find("<strong>Two") ?? 99999) < (page.find("&lt;One&gt;") ?? 0)
-        assert dispatch(mut app, editor, "/admin/notifications/read", true, panel_values("through=1")).status == 303
+        assert served(mut app, editor, "/admin/notifications/read", true, panel_values("through=1")).status == 303
         assert unread_count(app.inbox, "Editor") == 1
-        assert dispatch(mut app, editor, "/admin/notifications/unread", true, panel_values("id=1")).status == 303
+        assert served(mut app, editor, "/admin/notifications/unread", true, panel_values("id=1")).status == 303
         assert unread_count(app.inbox, "Editor") == 2
-        assert dispatch(mut app, editor, "/admin/notifications/clear", true, panel_values("id=2")).status == 303
+        assert served(mut app, editor, "/admin/notifications/clear", true, panel_values("id=2")).status == 303
         assert unread_count(app.inbox, "Viewer") == 1
-        assert dispatch(mut app, editor, "/admin/notifications/clear", true, []).status == 400
-        assert dispatch(mut app, editor, "/admin/notifications/drop", true, panel_values("id=1")).status == 404
-        assert dispatch(mut app, editor, "/admin/notifications/clear", false, []).status == 404
-        assert dispatch(mut app, editor, "/admin/notifications/clear", true, panel_values("through=3")).status == 303
+        assert served(mut app, editor, "/admin/notifications/clear", true, []).status == 400
+        assert served(mut app, editor, "/admin/notifications/drop", true, panel_values("id=1")).status == 404
+        assert served(mut app, editor, "/admin/notifications/clear", false, []).status == 404
+        assert served(mut app, editor, "/admin/notifications/clear", true, panel_values("through=3")).status == 303
         assert unread_count(app.inbox, "Editor") == 0 && unread_count(app.inbox, "Viewer") == 1
     }
 }
 
-test "an unconfirmed disk write adds a warning" {
-    provide { std.sys.MemFs } {
-        let app = action_fixture()?
-        app.store.sync_pending = true
-        let _ = finish(mut app, "saved", "Post #1", "/admin/posts/1")
-        assert app.outbox.len() == 2 && app.outbox[1].tone == .Warning
-        let html = flash_html(app.outbox)
-        assert html.contains("fn-Warning") && html.contains("Changes saved.")
-    }
-}
-
 test "every kind of write leaves exactly one message" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
         let admin = panel_actor("Administrator")
         member_edit(mut app, "phone=222")?
@@ -62,15 +51,15 @@ test "every kind of write leaves exactly one message" {
         for step in steps {
             let (path, form, target, title) = step
             app.outbox.clear()
-            let response = dispatch(mut app, admin, path, true, panel_values(form))
+            let response = served(mut app, admin, path, true, panel_values(form))
             assert response.status == 303 && response.header("Location") == .Some(target.clone())
             assert app.outbox.len() == 1 && app.outbox[0].title == title
         }
         let items = items_fixture()?
-        assert dispatch(mut items, panel_actor("Editor"), "/admin/items/1/cell/name", true, panel_values("revision=1&value=New")).status == 303
+        assert served(mut items, panel_actor("Editor"), "/admin/items/1/cell/name", true, panel_values("revision=1&value=New")).status == 303
         assert items.outbox.len() == 1 && items.outbox[0].title == "Changes saved."
         // A refused write says so on its own page and leaves no message behind.
-        assert dispatch(mut items, panel_actor("Editor"), "/admin/items/1/cell/name", true, panel_values("revision=1&value=Old")).status == 409
+        assert served(mut items, panel_actor("Editor"), "/admin/items/1/cell/name", true, panel_values("revision=1&value=Old")).status == 409
         assert items.outbox.len() == 1
     }
 }

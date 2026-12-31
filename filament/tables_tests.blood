@@ -17,6 +17,14 @@ priv fn sample_cols() -> Vec<Column> {
     ]
 }
 
+priv fn sample_fields() -> Vec<Field> {
+    [field("title", "Title", "text"), field("status", "Status", "text"), field("total", "Total", "number"), field("hidden_key", "Hidden", "text")]
+}
+
+priv fn sample(records: Vec<Record>) -> Query needs { sql.Db } fails { StoreError, std.sys.IoError, sql.Error } {
+    items(sample_fields(), records)?
+}
+
 priv fn sample_rows() -> Vec<Record> {
     [
         sample_row(1, "École", "published", "12.40"),
@@ -27,108 +35,121 @@ priv fn sample_rows() -> Vec<Record> {
 }
 
 test "Table search is Unicode case insensitive and narrows filters" {
-    let params: Map<str,str> = []
-    params.insert("q", " éCoLE ")
-    params.insert("filter_status", "published")
-    let page = select_table(sample_cols(), sample_rows(), params)
-    assert page.indices.len() == 1
-    assert page.indices[0] == 0
-    params.insert("q", "internal")
-    assert select_table(sample_cols(), sample_rows(), params).indices.is_empty()
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let params: Map<str,str> = []
+        params.insert("q", " éCoLE ")
+        params.insert("filter_status", "published")
+        let page = select_table(sample(sample_rows())?, sample_cols(), sample_fields(), params)?
+        assert page.total == 1
+        assert page.rows[0].id == 1
+        params.insert("q", "internal")
+        assert select_table(sample(sample_rows())?, sample_cols(), sample_fields(), params)?.rows.is_empty()
+    }
 }
 
 test "Table honors sortable and filterable declarations and stabilizes tied keys" {
-    let params: Map<str,str> = []
-    params.insert("sort", "hidden_key")
-    params.insert("filter_title", "No such record")
-    params.insert("per_page", "0")
-    params.insert("page", "18446744073709551615")
-    let page = select_table(sample_cols(), sample_rows(), params)
-    assert page.indices.len() == 4
-    assert page.indices[0] == 3
-    assert page.sort == ""
-    assert page.per_page == 10
-    assert page.page == 1
-    params.insert("sort", "total")
-    let sorted = select_table(sample_cols(), sample_rows(), params)
-    assert sorted.indices[0] == 1
-    assert sorted.indices[1] == 2
-    assert sorted.indices[2] == 0
-    assert sorted.indices[3] == 3
-    params.insert("dir", "desc")
-    let descending = select_table(sample_cols(), sample_rows(), params)
-    assert descending.indices[0] == 0
-    assert descending.indices[3] == 3
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let params: Map<str,str> = []
+        params.insert("sort", "hidden_key")
+        params.insert("filter_title", "No such record")
+        params.insert("per_page", "0")
+        params.insert("page", "18446744073709551615")
+        let page = select_table(sample(sample_rows())?, sample_cols(), sample_fields(), params)?
+        assert page.total == 4
+        assert page.rows[0].id == 4
+        assert page.sort == ""
+        assert page.per_page == 10
+        assert page.page == 1
+        params.insert("sort", "total")
+        let sorted = select_table(sample(sample_rows())?, sample_cols(), sample_fields(), params)?
+        assert sorted.rows[0].id == 2
+        assert sorted.rows[1].id == 3
+        assert sorted.rows[2].id == 1
+        assert sorted.rows[3].id == 4
+        params.insert("dir", "desc")
+        let descending = select_table(sample(sample_rows())?, sample_cols(), sample_fields(), params)?
+        assert descending.rows[0].id == 1
+        assert descending.rows[3].id == 4
+    }
 }
 
 test "Table links encode accepted parameters and omit unrelated ones" {
-    let params: Map<str,str> = []
-    params.insert("q", "a & b / c")
-    params.insert("filter_status", "a+b")
-    params.insert("group", "status")
-    params.insert("token", "do-not-reflect")
-    let page = select_table(sample_cols(), sample_rows(), params)
-    let href = table_query("/admin/posts", page, 2, "title", true)
-    assert href == "/admin/posts?page=2&amp;q=a+%26+b+%2F+c&amp;group=status&amp;sort=title&amp;dir=desc&amp;filter_status=a%2Bb"
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let params: Map<str,str> = []
+        params.insert("q", "a & b / c")
+        params.insert("filter_status", "a+b")
+        params.insert("group", "status")
+        params.insert("token", "do-not-reflect")
+        let page = select_table(sample(sample_rows())?, sample_cols(), sample_fields(), params)?
+        let href = table_query("/admin/posts", page, 2, "title", true)
+        assert href == "/admin/posts?page=2&amp;q=a+%26+b+%2F+c&amp;group=status&amp;sort=title&amp;dir=desc&amp;filter_status=a%2Bb"
+    }
 }
 
 test "Table renders authorized actions only and includes revision checks" {
-    let html = render_table(sample_cols(), sample_rows(), [], "/admin/posts", "csrf-value", TableAccess { writable: true, deletable: true })
-    assert html.contains("action=\"/admin/posts/bulk\"")
-    assert html.contains("name=\"csrf\" type=\"hidden\" value=\"csrf-value\"")
-    assert html.contains("name=\"row_2\" value=\"102\"")
-    assert html.contains("href=\"/admin/posts/2/edit\"")
-    assert html.contains("Delete selected")
-    assert html.contains("16.40")
-    let ro = render_table(sample_cols(), sample_rows(), [], "/admin/posts", "csrf-value", TableAccess {})
-    assert ro.contains("href=\"/admin/posts/2\"")
-    assert !ro.contains("/edit")
-    assert !ro.contains("/bulk")
-    assert !ro.contains("csrf-value")
-    assert !ro.contains("name=\"row_")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let html = render_table(sample(sample_rows())?, sample_cols(), [], "/admin/posts", "csrf-value", TableAccess { writable: true, deletable: true })?
+        assert html.contains("action=\"/admin/posts/bulk\"")
+        assert html.contains("name=\"csrf\" type=\"hidden\" value=\"csrf-value\"")
+        assert html.contains("name=\"row_2\" value=\"102\"")
+        assert html.contains("href=\"/admin/posts/2/edit\"")
+        assert html.contains("Delete selected")
+        assert html.contains("16.40")
+        let ro = render_table(sample(sample_rows())?, sample_cols(), [], "/admin/posts", "csrf-value", TableAccess {})?
+        assert ro.contains("href=\"/admin/posts/2\"")
+        assert !ro.contains("/edit")
+        assert !ro.contains("/bulk")
+        assert !ro.contains("csrf-value")
+        assert !ro.contains("name=\"row_")
+    }
 }
 
 test "Table escapes user input in cells, options, labels, group headings, and form fields" {
-    let params: Map<str,str> = []
-    params.insert("group", "status")
-    let hostile = "\"><script>alert('X')</script>"
-    let rows: Vec<Record> = [sample_row(1, hostile, hostile, "100.00")]
-    let html = render_table(sample_cols(), rows, params, "/admin/posts", hostile, TableAccess { writable: true, deletable: true })
-    assert !html.contains("<script>")
-    assert html.contains("ft-group")
-    assert html.contains("&lt;script&gt;")
-    assert html.contains("title=\"&quot;&gt;")
-    params.insert("q", hostile)
-    let searched = render_table(sample_cols(), rows, params, "/admin/posts", "csrf", TableAccess { writable: true, deletable: true })
-    assert !searched.contains("<script>")
-    assert searched.contains("name=\"q\" value=\"&quot;&gt;")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let params: Map<str,str> = []
+        params.insert("group", "status")
+        let hostile = "\"><script>alert('X')</script>"
+        let rows: Vec<Record> = [sample_row(1, hostile, hostile, "100.00")]
+        let html = render_table(sample(rows)?, sample_cols(), params, "/admin/posts", hostile, TableAccess { writable: true, deletable: true })?
+        assert !html.contains("<script>")
+        assert html.contains("ft-group")
+        assert html.contains("&lt;script&gt;")
+        assert html.contains("title=\"&quot;&gt;")
+        params.insert("q", hostile)
+        let searched = render_table(sample(rows)?, sample_cols(), params, "/admin/posts", "csrf", TableAccess { writable: true, deletable: true })?
+        assert !searched.contains("<script>")
+        assert searched.contains("name=\"q\" value=\"&quot;&gt;")
+    }
 }
 
 test "Table groups rows and summarizes the whole filtered selection across page boundaries" {
-    let rows: Vec<Record> = []
-    for i in 1..=14 {
-        rows.push(sample_row(i, "Test $i", if i % 2 == 0 { "published" } else { "draft" }, "1"))
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let rows: Vec<Record> = []
+        for i in 1..=14 {
+            rows.push(sample_row(i, "Test $i", if i % 2 == 0 { "published" } else { "draft" }, "1"))
+        }
+        let params: Map<str,str> = []
+        params.insert("per_page", "25")
+        params.insert("group", "status")
+        let selection = select_table(sample(rows)?, sample_cols(), sample_fields(), params)?
+        assert selection.rows[0].id == 13
+        assert selection.rows[6].id == 1
+        assert selection.rows[7].id == 14
+        params.insert("filter_status", "published")
+        params.insert("page", "9999")
+        params.insert("per_page", "5")
+        let page = select_table(sample(rows)?, sample_cols(), sample_fields(), params)?
+        assert page.first == 5
+        assert page.last == 7
+        assert page.pages == 2
+        let html = render_table(sample(rows)?, sample_cols(), params, "/admin/posts", "csrf", TableAccess {})?
+        assert html.contains("7.00")
+        assert html.contains("Showing <b>6–7</b>")
+        assert html.contains("rel=\"prev\"")
+        assert !html.contains("rel=\"next\"")
+        assert html.contains("Test 4")
+        assert !html.contains("Test 14")
     }
-    let params: Map<str,str> = []
-    params.insert("per_page", "5")
-    params.insert("group", "status")
-    let selection = select_table(sample_cols(), rows, params)
-    assert selection.indices[0] == 12
-    assert selection.indices[6] == 0
-    assert selection.indices[7] == 13
-    params.insert("filter_status", "published")
-    params.insert("page", "9999")
-    let page = select_table(sample_cols(), rows, params)
-    assert page.first == 5
-    assert page.last == 7
-    assert page.pages == 2
-    let html = render_table(sample_cols(), rows, params, "/admin/posts", "csrf", TableAccess {})
-    assert html.contains("7.00")
-    assert html.contains("Showing <b>6–7</b>")
-    assert html.contains("rel=\"prev\"")
-    assert !html.contains("rel=\"next\"")
-    assert html.contains("Test 4")
-    assert !html.contains("Test 14")
 }
 
 test "Table styles and formats booleans, badges, money, and empty values" {
@@ -141,92 +162,103 @@ test "Table styles and formats booleans, badges, money, and empty values" {
 }
 
 test "CSV selection includes later pages, respects filters and excludes private attributes" {
-    let rows: Vec<Record> = []
-    for i in 1..=7 { rows.push(sample_row(i, "Author $i", "draft", "$i")) }
-    rows.push(sample_row(8, "Secret", "archived", "999"))
-    let params: Map<str,str> = []
-    params.insert("filter_status", "draft")
-    params.insert("sort", "total")
-    params.insert("per_page", "5")
-    params.insert("page", "2")
-    let download = table_csv(sample_cols(), rows, params)
-    assert download.starts_with("Title,Status,Total\r\nAuthor 1,draft,1\r\n")
-    assert download.ends_with("Author 7,draft,7\r\n")
-    assert !download.contains("Secret")
-    assert !download.contains("internal")
-    let allowed = render_table(sample_cols(), rows, params, "/admin/posts", "csrf", TableAccess { exportable: true })
-    assert allowed.contains("/admin/posts/export?page=1&amp;per_page=5&amp;sort=total&amp;filter_status=draft")
-    let denied = render_table(sample_cols(), rows, params, "/admin/posts", "csrf", TableAccess {})
-    assert !denied.contains("/export")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let rows: Vec<Record> = []
+        for i in 1..=7 { rows.push(sample_row(i, "Author $i", "draft", "$i")) }
+        rows.push(sample_row(8, "Secret", "archived", "999"))
+        let params: Map<str,str> = []
+        params.insert("filter_status", "draft")
+        params.insert("sort", "total")
+        params.insert("per_page", "5")
+        params.insert("page", "2")
+        let download = table_csv(sample(rows)?, sample_cols(), sample_fields(), params)?
+        assert download.starts_with("Title,Status,Total\r\nAuthor 1,draft,1\r\n")
+        assert download.ends_with("Author 7,draft,7\r\n")
+        assert !download.contains("Secret")
+        assert !download.contains("internal")
+        let allowed = render_table(sample(rows)?, sample_cols(), params, "/admin/posts", "csrf", TableAccess { exportable: true })?
+        assert allowed.contains("/admin/posts/export?page=1&amp;per_page=5&amp;sort=total&amp;filter_status=draft")
+        let denied = render_table(sample(rows)?, sample_cols(), params, "/admin/posts", "csrf", TableAccess {})?
+        assert !denied.contains("/export")
+    }
 }
 
 test "CSV quotes line breaks and separators, neutralizes spreadsheet expressions for headers and cells" {
-    let cols: Vec<Column> = [column("title", "=title"), column("status", "Status")]
-    let rows: Vec<Record> = [
-        sample_row(1, "one,two\n\"three\"", "draft", ""),
-        sample_row(2, "=SUM(1,2)", " +2", ""),
-        sample_row(3, "＠danger", "\n-2", ""),
-    ]
-    let download = table_csv(cols, rows, [])
-    assert download == "'=title,Status\r\n'＠danger,\"'\n-2\"\r\n\"'=SUM(1,2)\",' +2\r\n\"one,two\n\"\"three\"\"\",draft\r\n"
-    assert (csv.count_rows(download, csv.Options.rfc4180()) ?? 0) == 4
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let cols: Vec<Column> = [column("title", "=title"), column("status", "Status")]
+        let rows: Vec<Record> = [
+            sample_row(1, "one,two\n\"three\"", "draft", ""),
+            sample_row(2, "=SUM(1,2)", " +2", ""),
+            sample_row(3, "＠danger", "\n-2", ""),
+        ]
+        let download = table_csv(sample(rows)?, cols, sample_fields(), [])?
+        assert download == "'=title,Status\r\n'＠danger,\"'\n-2\"\r\n\"'=SUM(1,2)\",' +2\r\n\"one,two\n\"\"three\"\"\",draft\r\n"
+        assert (csv.count_rows(download, csv.Options.rfc4180()) ?? 0) == 4
+    }
 }
 
 test "Table empty states distinguish no records from a filter miss" {
-    assert render_table(sample_cols(), [], [], "/admin", "", TableAccess {}).contains("No records yet")
-    let params: Map<str,str> = []
-    params.insert("filter_status", "missing")
-    let html = render_table(sample_cols(), sample_rows(), params, "/admin", "", TableAccess { deletable: true })
-    assert html.contains("No matching records")
-    assert html.contains("Reset")
-    assert !html.contains("/bulk")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert render_table(sample([])?, sample_cols(), [], "/admin", "", TableAccess {})?.contains("No records yet")
+        let params: Map<str,str> = []
+        params.insert("filter_status", "missing")
+        let html = render_table(sample(sample_rows())?, sample_cols(), params, "/admin", "", TableAccess { deletable: true })?
+        assert html.contains("No matching records")
+        assert html.contains("Reset")
+        assert !html.contains("/bulk")
+    }
 }
 
 test "Table summary uses decimal sorting and aggregation before formatting" {
-    let cols: Vec<Column> = [column("total", "Total").sortable().summarize().money("MYR")]
-    let rows: Vec<Record> = [
-        sample_row(1, "", "", "9007199254740993"),
-        sample_row(2, "", "", "9007199254740992"),
-        sample_row(3, "", "", "0.01"),
-        sample_row(4, "", "", "0.02"),
-    ]
-    let params: Map<str,str> = []
-    params.insert("per_page", "2")
-    params.insert("sort", "total")
-    let selection = select_table(cols, rows, params)
-    assert selection.indices[2] == 1
-    assert selection.indices[3] == 0
-    let summary = table_summary(cols[0], rows, selection.indices) ?? TableSummary {}
-    assert summary.count == 4
-    assert summary.minimum == "0.01"
-    assert summary.maximum == "9007199254740993"
-    assert summary.sum == "18014398509481985.03"
-    let html = render_table(cols, rows, params, "/records", "", TableAccess {})
-    assert html.contains("MYR 18,014,398,509,481,985.03")
-    assert html.contains("MYR 0.03")
-    assert html.contains("Average")
-    assert html.contains("Range")
-    assert html.contains("This page")
-    let invalid: Vec<Record> = [sample_row(5, "", "", "NaN")]
-    assert table_summary(cols[0], invalid, [0]).is_none()
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let cols: Vec<Column> = [column("total", "Total").sortable().summarize().money("MYR")]
+        let rows: Vec<Record> = [
+            sample_row(1, "", "", "9007199254740993"),
+            sample_row(2, "", "", "9007199254740992"),
+            sample_row(3, "", "", "0.01"),
+            sample_row(4, "", "", "0.02"),
+        ]
+        let params: Map<str,str> = []
+        params.insert("per_page", "2")
+        params.insert("sort", "total")
+        let selection = select_table(sample(rows)?, cols, sample_fields(), params)?
+        assert ids_of(selection.rows) == [3, 4]
+        params.insert("page", "2")
+        assert ids_of(select_table(sample(rows)?, cols, sample_fields(), params)?.rows) == [2, 1]
+        params.insert("page", "1")
+        let summary = table_summary(selection.amounts.get("total") ?? []) ?? TableSummary {}
+        assert summary.count == 4
+        assert summary.minimum == "0.01"
+        assert summary.maximum == "9007199254740993"
+        assert summary.sum == "18014398509481985.03"
+        let html = render_table(sample(rows)?, cols, params, "/records", "", TableAccess {})?
+        assert html.contains("MYR 18,014,398,509,481,985.03")
+        assert html.contains("MYR 0.03")
+        assert html.contains("Average")
+        assert html.contains("Range")
+        assert html.contains("This page")
+        assert table_summary(["1", "NaN"]).is_none()
+    }
 }
 
 test "Table visibility hides only toggleable column cells and never expands access" {
-    let cols: Vec<Column> = [
-        column("title", "Title").individually_searchable(),
-        column("total", "Total").toggleable(),
-    ]
-    let params: Map<str,str> = []
-    params.insert("hide_total", "1")
-    params.insert("hide_title", "1")
-    params.insert("search_title", "cook")
-    let html = render_table(cols, sample_rows(), params, "/records", "", TableAccess {})
-    assert html.contains("Cookbook")
-    assert !html.contains("École")
-    assert !html.contains("data-label=\"Total\"")
-    assert html.contains("name=\"hide_total\" value=\"1\" checked")
-    assert !html.contains("name=\"hide_title\"")
-    assert !html.contains("internal")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let cols: Vec<Column> = [
+            column("title", "Title").individually_searchable(),
+            column("total", "Total").toggleable(),
+        ]
+        let params: Map<str,str> = []
+        params.insert("hide_total", "1")
+        params.insert("hide_title", "1")
+        params.insert("search_title", "cook")
+        let html = render_table(sample(sample_rows())?, cols, params, "/records", "", TableAccess {})?
+        assert html.contains("Cookbook")
+        assert !html.contains("École")
+        assert !html.contains("data-label=\"Total\"")
+        assert html.contains("name=\"hide_total\" value=\"1\" checked")
+        assert !html.contains("name=\"hide_title\"")
+        assert !html.contains("internal")
+    }
 }
 
 priv fn upstream_projects() -> Vec<Record> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -246,14 +278,20 @@ priv fn upstream_projects() -> Vec<Record> needs { std.sys.Fs } fails { std.sys.
 }
 
 test "Filament conformance list-search.json, including rejected arguments" {
+    let records: Vec<Record> = []
+    let text = ""
     provide { std.sys.Host } {
-        let rows = upstream_projects()?
+        records = upstream_projects()?
+        text = std.sys.Fs.read_text("../fixtures/list-search.json")?
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let fields: Vec<Field> = [field("name", "Name", "text"), field("status", "Status", "text"), field("budget", "Budget", "number")]
+        let query = items(fields, records)?
         let cols: Vec<Column> = [
             column("name", "Name").searchable().individually_searchable().sortable(),
             column("status", "Status").searchable().filterable().groupable(),
             column("budget", "Budget").searchable(),
         ]
-        let text = std.sys.Fs.read_text("../fixtures/list-search.json")?
         let cases = std.json.Cursor.new(text)
         let count: u64 = 0
         while cases.next_elem()? is .Some(item) {
@@ -268,14 +306,11 @@ test "Filament conformance list-search.json, including rejected arguments" {
             let params: Map<str,str> = parsed ?? []
             if !params.contains("sort") { params.insert("sort", "name") }
             params.insert("per_page", "2")
-            let page = select_table(cols, rows, params)
-            assert page.indices.len() == item.field("total")?.as_u64()?
+            let page = select_table(query, cols, fields, params)?
+            assert page.total == item.field("total")?.as_u64()?
             let expected: Vec<str> = item.field("keys")?.decode()?
             let ids: Vec<str> = []
-            for i in page.first..page.last {
-                let id = rows[page.indices[i]].id
-                ids.push("$id")
-            }
+            for row in page.rows { ids.push("${row.id}") }
             assert ids == expected
         }
         assert count == 14

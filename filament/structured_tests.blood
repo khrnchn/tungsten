@@ -1,7 +1,7 @@
 namespace filament
 
 // Structured values pass through forms, tables and history, which decode them separately.
-priv fn course_fixture() -> Application needs { std.sys.Fs } fails { StoreError } {
+priv fn course_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
     let courses = Resource {
         slug: "courses", title: "name", singular: "Course", plural: "Courses",
         fields: [
@@ -24,46 +24,45 @@ priv fn course_fixture() -> Application needs { std.sys.Fs } fails { StoreError 
     values.insert("size", "s")
     values.insert("dates", "[{\"day\":\"2027-02-01\"}]")
     values.insert("mail", "a@example.org")
-    let store = load_store("courses.json")?
-    let _ = save_record(mut store, "courses", 0, 0, values)?
+    let seeds: Vec<Write> = [Write { slug: "courses", values }]
     let panel = Panel { brand: "School", resources: [courses] }
     assert panel.valid()
-    Application { panel, store }
+    seeded_app(panel, seeds)?
 }
 
 test "an inline save leaves structured and unsaved fields alone" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = course_fixture()?
         let editor = panel_actor("Editor")
-        let before = rows(app.store, "courses")[0].values.clone()
-        let list = panel_body(dispatch(mut app, editor, "/admin/courses", false, []))
+        let before = rows(app, "courses")?[0].values.clone()
+        let list = panel_body(served(mut app, editor, "/admin/courses", false, []))
         assert list.contains(">Design</span>") && list.contains("<option value=\"s\" selected>Small</option>")
         assert !list.contains("cell/topics") && list.contains("cell/size")
-        let saved = dispatch(mut app, editor, "/admin/courses/1/cell/name", true, panel_values("revision=1&value=Basics"))
+        let saved = served(mut app, editor, "/admin/courses/1/cell/name", true, panel_values("revision=1&value=Basics"))
         assert saved.status == 303
         before.insert("name", "Basics")
-        assert rows(app.store, "courses")[0].values == before
-        let refused = dispatch(mut app, editor, "/admin/courses/1/cell/name", true, panel_values("revision=2&value=Far+too+long+here"))
+        assert rows(app, "courses")?[0].values == before
+        let refused = served(mut app, editor, "/admin/courses/1/cell/name", true, panel_values("revision=2&value=Far+too+long+here"))
         let form = panel_body(refused)
         assert refused.status == 422 && form.contains("Use at most 10 characters")
         assert form.contains("name=\"topics.0\" value=\"ui\"") && form.contains("2027-02-01")
-        assert dispatch(mut app, editor, "/admin/courses/1/cell/topics", true, panel_values("revision=2&value=ui")).status == 403
+        assert served(mut app, editor, "/admin/courses/1/cell/topics", true, panel_values("revision=2&value=ui")).status == 403
     }
 }
 
 test "multiple choices keep their labels in search, export and history" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = course_fixture()?
         let admin = panel_actor("Administrator")
-        let csv = panel_body(dispatch(mut app, admin, "/admin/courses/export", false, panel_values("q=backend")))
+        let csv = panel_body(served(mut app, admin, "/admin/courses/export", false, panel_values("q=backend")))
         assert csv.contains("\"Design, Backend\",Small")
-        assert panel_body(dispatch(mut app, admin, "/admin/courses/export", false, panel_values("filter_topics=ui"))).contains("Intro")
+        assert panel_body(served(mut app, admin, "/admin/courses/export", false, panel_values("filter_topics=ui"))).contains("Intro")
         let edit = panel_values("revision=1&name=Intro&topics.0=ui&size=l&dates.0=1&dates.0.day=2027-02-01&mail=a%40example.org&confirm=a%40example.org")
-        assert dispatch(mut app, admin, "/admin/courses/1/edit", true, edit).status == 303
-        let html = panel_body(dispatch(mut app, admin, "/admin/courses/1/history", false, []))
+        assert served(mut app, admin, "/admin/courses/1/edit", true, edit).status == 303
+        let html = panel_body(served(mut app, admin, "/admin/courses/1/history", false, []))
         assert html.contains("Backend") && html.contains("Large") && !html.contains("Unavailable") && !html.contains("Confirm email")
-        assert dispatch(mut app, admin, "/admin/courses/1/history/2", true, panel_values("revision=2&field_topics=1")).status == 303
-        let row = rows(app.store, "courses")[0]
+        assert served(mut app, admin, "/admin/courses/1/history/2", true, panel_values("revision=2&field_topics=1")).status == 303
+        let row = rows(app, "courses")?[0]
         assert row.values.get("topics")? == "[\"ui\",\"api\"]" && row.values.get("size")? == "l"
     }
 }

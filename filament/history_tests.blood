@@ -1,6 +1,6 @@
 namespace filament
 
-priv fn member_fixture() -> Application needs { std.sys.Fs } fails { StoreError } {
+priv fn member_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
     let clubs = Resource {
         slug: "clubs", title: "name", singular: "Club", plural: "Clubs", soft_delete: true,
         fields: [field("name", "Name", "text").required()],
@@ -23,236 +23,239 @@ priv fn member_fixture() -> Application needs { std.sys.Fs } fails { StoreError 
         columns: [column("name", "Name").searchable(), column("club", "Club")],
     }
     let panel = Panel { brand: "Society", resources: [clubs, members], widgets: [latest("members", "Newest", "name")] }
-    let store = load_store("members.json")?
-    assert protect_history(mut store, panel).is_empty()
-    let _ = save_records(mut store, [
+    let seeds: Vec<Write> = [
         Write { slug: "clubs", values: panel_values("name=Chess") },
         Write { slug: "clubs", values: panel_values("name=Rowing") },
         Write { slug: "members", values: panel_values("name=Aina&phone=111&club=1&plan=p1&code=4821&secret=hunter2&ref=zz9&joined=2020"), actor: "Import", at: "2027-01-01T08:15:00Z" },
-    ])?
-    Application { panel, store }
+    ]
+    seeded_app(panel, seeds)?
 }
 
-priv fn member_edit(mut app: Application, changes: str) needs { std.sys.Fs } fails { StoreError, NotFound } {
-    let row = rows(app.store, "members")[0]
+priv fn member_edit(mut app: Application, changes: str) needs { sql.Db } fails { StoreError, NotFound } {
+    let row = rows(app, "members")?[0]
     let input = panel_values(changes)
     for key in input.keys_view() { row.values.insert(key.clone(), input.get(key)?) }
-    let _ = save_record(mut app.store, "members", row.id, row.revision, row.values, "Editor", "2027-01-02T09:30:00Z")?
+    let _ = save_record(app.panel, "members", row.id, row.revision, row.values, "Editor", "2027-01-02T09:30:00Z")?
 }
 
 test "undoing one change keeps later edits and values that history never stored" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
         member_edit(mut app, "name=Bella")?
         member_edit(mut app, "phone=222")?
         let admin = panel_actor("Administrator")
         let input = panel_values("revision=3&field_name=1")
-        let response = dispatch(mut app, admin, "/admin/members/1/history/2", true, input)
+        let response = served(mut app, admin, "/admin/members/1/history/2", true, input)
         assert response.status == 303 && response.header("Location") == .Some("/admin/members/1")
-        let row = rows(load_store("members.json")?, "members")[0]
+        let row = rows(app, "members")?[0]
         assert row.revision == 4 && row.values.get("name")? == "Aina"
         assert row.values.get("code")? == "4821" && row.values.get("phone")? == "222"
         assert row.values.get("secret")? == "hunter2" && row.values.get("joined")? == "2020"
-        assert record_origins(app.store, "members", 1)[3].actor == "Administrator"
+        assert record_history("members", 1)?[3].actor == "Administrator"
     }
 }
 
 test "history shows labels, origins and withheld changes without exposing private values" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
         member_edit(mut app, "club=2&plan=p2&code=9999&secret=changed7&ref=yy8&name=%3Cb%3E")?
-        let _ = save_record(mut app.store, "members", 1, 2, rows(app.store, "members")[0].values)?
+        let _ = save_record(app.panel, "members", 1, 2, rows(app, "members")?[0].values)?
         let admin = panel_actor("Administrator")
-        let html = panel_body(dispatch(mut app, admin, "/admin/members/1/history", false, []))
+        let html = panel_body(served(mut app, admin, "/admin/members/1/history", false, []))
         assert html.contains("Chess") && html.contains("Rowing")
         assert html.contains("Monthly") && html.contains("Yearly") && !html.contains(">p1<") && !html.contains(">p2<")
         assert html.contains("Import, <time datetime=\"2027-01-01T08:15:00Z\">2027-01-01 08:15 UTC</time>")
-        assert html.contains("by Editor, ") && html.contains("Unknown user, time not recorded")
+        assert html.contains("by Editor, ") && html.contains("Unknown user, <time")
         assert html.contains("Door code</strong><div class=\"muted\">Changed. The values were not kept.")
         assert html.contains("&lt;b&gt;") && !html.contains("<b>")
         for private in ["4821", "9999", "hunter2", "changed7", "Sign-in secret", "zz9", "yy8", "Internal ref"] {
             assert !html.contains(private)
         }
-        let undo = panel_body(dispatch(mut app, admin, "/admin/members/1/history/2", false, []))
+        let undo = panel_body(served(mut app, admin, "/admin/members/1/history/2", false, []))
         assert undo.contains("can no longer be restored: Door code")
         assert undo.contains("Chess") && !undo.contains("4821") && !undo.contains("hunter2") && !undo.contains("Sign-in secret")
 
         // A linked record in the trash is no longer visible, by name or by number.
-        trash_records(mut app.store, "clubs", [rows(app.store, "clubs")[0].clone()])?
-        html = panel_body(dispatch(mut app, admin, "/admin/members/1/history", false, []))
+        trash_records(app.panel, "clubs", [rows(app, "clubs")?[0].clone()])?
+        html = panel_body(served(mut app, admin, "/admin/members/1/history", false, []))
         assert html.contains("Unavailable") && !html.contains("Chess")
         let input = panel_values("revision=3&field_club=1")
-        let refused = dispatch(mut app, admin, "/admin/members/1/history/2", true, input)
-        assert refused.status == 422 && rows(app.store, "members")[0].values.get("club")? == "2"
+        let refused = served(mut app, admin, "/admin/members/1/history/2", true, input)
+        assert refused.status == 422 && rows(app, "members")?[0].values.get("club")? == "2"
     }
 }
 
 test "undo marks conflicts, rechecks access and revision, and validates the result" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
         member_edit(mut app, "name=Bella&phone=222")?
         member_edit(mut app, "name=Citra")?
         let admin = panel_actor("Administrator")
         let path = "/admin/members/1/history/2"
-        let html = panel_body(dispatch(mut app, admin, path, false, []))
+        let html = panel_body(served(mut app, admin, path, false, []))
         assert html.contains("Conflict.") && html.contains("Citra") && html.contains("Aina")
         assert html.contains("name=\"field_name\" value=\"1\">") && html.contains("name=\"field_phone\" value=\"1\" checked>")
-        assert rows(app.store, "members")[0].revision == 3
+        assert rows(app, "members")?[0].revision == 3
 
         let input = panel_values("revision=3&field_phone=1")
         for role in ["Editor", "Viewer"] {
-            assert dispatch(mut app, panel_actor(role), path, true, input).status == 403
-            assert dispatch(mut app, panel_actor(role), path, false, []).status == 403
-            assert dispatch(mut app, panel_actor(role), "/admin/members/1/history", false, []).status == 403
+            assert served(mut app, panel_actor(role), path, true, input).status == 403
+            assert served(mut app, panel_actor(role), path, false, []).status == 403
+            assert served(mut app, panel_actor(role), "/admin/members/1/history", false, []).status == 403
         }
-        assert dispatch(mut app, admin, path, true, panel_values("revision=2&field_phone=1")).status == 409
-        assert dispatch(mut app, admin, path, true, panel_values("revision=3")).status == 422
-        assert dispatch(mut app, admin, path, true, panel_values("revision=3&field_joined=1&field_secret=1")).status == 422
-        assert dispatch(mut app, admin, "/admin/members/1/history/1", true, input).status == 404
-        assert dispatch(mut app, admin, "/admin/members/1/history/4", true, input).status == 404
-        assert rows(app.store, "members")[0].revision == 3
-        assert dispatch(mut app, admin, path, true, input).status == 303
-        let row = rows(app.store, "members")[0]
+        assert served(mut app, admin, path, true, panel_values("revision=2&field_phone=1")).status == 409
+        assert served(mut app, admin, path, true, panel_values("revision=3")).status == 422
+        assert served(mut app, admin, path, true, panel_values("revision=3&field_joined=1&field_secret=1")).status == 422
+        assert served(mut app, admin, "/admin/members/1/history/1", true, input).status == 404
+        assert served(mut app, admin, "/admin/members/1/history/4", true, input).status == 404
+        assert rows(app, "members")?[0].revision == 3
+        assert served(mut app, admin, path, true, input).status == 303
+        let row = rows(app, "members")?[0]
         assert row.values.get("phone")? == "111" && row.values.get("name")? == "Citra"
 
         app.panel.resources[1].fields[0].max_length = 3
-        let invalid = dispatch(mut app, admin, path, true, panel_values("revision=4&field_name=1"))
+        let invalid = served(mut app, admin, path, true, panel_values("revision=4&field_name=1"))
         assert invalid.status == 422 && panel_body(invalid).contains("Use at most 3 characters.")
         app.panel.resources[1].read_only = true
-        assert dispatch(mut app, admin, path, true, panel_values("revision=4&field_name=1")).status == 403
-        assert dispatch(mut app, admin, "/admin/members/1/history", false, []).status == 200
-        assert rows(app.store, "members")[0].revision == 4
+        assert served(mut app, admin, path, true, panel_values("revision=4&field_name=1")).status == 403
+        assert served(mut app, admin, "/admin/members/1/history", false, []).status == 200
+        assert rows(app, "members")?[0].revision == 4
     }
 }
 
 test "undo refuses a field that no longer applies to the record" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
         member_edit(mut app, "plan=p2&discount=Old")?
         member_edit(mut app, "discount=New")?
         member_edit(mut app, "plan=p1")?
         let admin = panel_actor("Administrator")
-        let html = panel_body(dispatch(mut app, admin, "/admin/members/1/history/3", false, []))
+        let html = panel_body(served(mut app, admin, "/admin/members/1/history/3", false, []))
         assert html.contains("Nothing to undo") && html.contains("not part of this undo") && !html.contains("Confirm undo")
         let input = panel_values("revision=4&field_discount=1")
-        assert dispatch(mut app, admin, "/admin/members/1/history/3", true, input).status == 422
+        assert served(mut app, admin, "/admin/members/1/history/3", true, input).status == 422
         input = panel_values("revision=4&field_plan=1")
-        assert dispatch(mut app, admin, "/admin/members/1/history/4", true, input).status == 303
-        let row = rows(app.store, "members")[0]
+        assert served(mut app, admin, "/admin/members/1/history/4", true, input).status == 303
+        let row = rows(app, "members")?[0]
         assert row.values.get("plan")? == "p2" && row.values.get("discount")? == "New"
 
         // Both fields can go back together, but the discount needs its plan.
         member_edit(mut app, "plan=p1&discount=Other")?
         let path = "/admin/members/1/history/6"
-        let refused = dispatch(mut app, admin, path, true, panel_values("revision=6&field_discount=1"))
+        let refused = served(mut app, admin, path, true, panel_values("revision=6&field_discount=1"))
         assert refused.status == 422 && panel_body(refused).contains("Discount does not apply")
-        assert dispatch(mut app, admin, path, true, panel_values("revision=6&field_discount=1&field_plan=1")).status == 303
+        assert served(mut app, admin, path, true, panel_values("revision=6&field_discount=1&field_plan=1")).status == 303
     }
 }
 
 test "long histories are split into pages" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
         for i in 0..24 { member_edit(mut app, "phone=5$i")? }
         let admin = panel_actor("Administrator")
-        let html = panel_body(dispatch(mut app, admin, "/admin/members/1/history", false, []))
+        let html = panel_body(served(mut app, admin, "/admin/members/1/history", false, []))
         assert html.contains("Revision 25,") && html.contains("Revision 6,") && !html.contains("Revision 5,")
         assert html.contains("history?upto=5") && !html.contains("Newer changes")
-        html = panel_body(dispatch(mut app, admin, "/admin/members/1/history", false, panel_values("upto=5")))
+        html = panel_body(served(mut app, admin, "/admin/members/1/history", false, panel_values("upto=5")))
         assert html.contains("Revision 5,") && html.contains("Revision 1,") && html.contains("Newer changes")
         assert !html.contains("Older changes")
     }
 }
 
-test "a changed history exclusion list stops startup with an explanation" {
-    provide { std.sys.MemFs } {
+test "a new history exclusion also erases values kept earlier" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
-        assert app.panel.valid()
-        assert protect_history(mut app.store, app.panel).is_empty()
+        member_edit(mut app, "phone=222")?
+        assert record_history("members", 1)?[0].values.get("phone")? == "111"
         app.panel.resources[1].history_excludes = ["code", "phone"]
-        let message = protect_history(mut app.store, app.panel)
-        assert message.contains("\"members\"") && message.contains("excludes: code.") && message.contains("code, phone")
-        assert excluded_fields(app.store, "members") == ["code"]
+        assert app.panel.valid()
+        create_tables(app.panel)?
+        for item in record_history("members", 1)? {
+            assert !item.values.contains("phone") && !item.values.contains("code") && item.values.contains("name")
+        }
+        member_edit(mut app, "phone=333")?
+        assert record_history("members", 1)?[2].withheld == ["phone"]
+        assert rows(app, "members")?[0].values.get("phone")? == "333"
         app.panel.resources[1].history_excludes = ["missing"]
         assert !app.panel.valid()
     }
 }
 
 test "trashed records leave every ordinary page and choice" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
         let admin = panel_actor("Administrator")
-        let ask = panel_body(dispatch(mut app, admin, "/admin/members/1/delete", false, []))
+        let ask = panel_body(served(mut app, admin, "/admin/members/1/delete", false, []))
         assert ask.contains("Move these records to the trash?") && !ask.contains("permanently")
-        let response = dispatch(mut app, admin, "/admin/members/bulk/delete", true, panel_values("row_1=1"))
+        let response = served(mut app, admin, "/admin/members/bulk/delete", true, panel_values("row_1=1"))
         assert response.header("Location") == .Some("/admin/members")
         for path in ["/admin", "/admin/members", "/admin/members/export", "/admin/clubs/1"] {
-            let res = dispatch(mut app, admin, path, false, [])
+            let res = served(mut app, admin, path, false, [])
             assert res.status == 200 && !panel_body(res).contains("Aina")
         }
-        assert !panel_body(dispatch(mut app, admin, "/admin/search", false, panel_values("q=aina"))).contains("/admin/members/1")
+        assert !panel_body(served(mut app, admin, "/admin/search", false, panel_values("q=aina"))).contains("/admin/members/1")
         for path in ["/admin/members/1", "/admin/members/1/edit", "/admin/members/1/history"] {
-            assert dispatch(mut app, admin, path, false, []).status == 404
+            assert served(mut app, admin, path, false, []).status == 404
         }
-        assert dispatch(mut app, admin, "/admin/members/1/edit", true, panel_values("revision=2&name=Zed")).status == 404
-        assert dispatch(mut app, admin, "/admin/clubs/bulk/delete", true, panel_values("row_1=1")).status == 303
-        let form = panel_body(dispatch(mut app, admin, "/admin/members/create", false, []))
+        assert served(mut app, admin, "/admin/members/1/edit", true, panel_values("revision=2&name=Zed")).status == 404
+        assert served(mut app, admin, "/admin/clubs/bulk/delete", true, panel_values("row_1=1")).status == 303
+        let form = panel_body(served(mut app, admin, "/admin/members/create", false, []))
         assert !form.contains("Chess") && form.contains("Rowing")
-        assert dispatch(mut app, admin, "/admin/members/create", true, panel_values("name=New&club=1")).status == 422
+        assert served(mut app, admin, "/admin/members/create", true, panel_values("name=New&club=1")).status == 422
     }
 }
 
 test "restore returns a record and makes earlier edit forms conflict" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
         let admin = Session { role: "Administrator", csrf: "unit-session", expires: std.u64.MAX, now: "2027-01-03T10:00:00Z" }
-        assert dispatch(mut app, admin, "/admin/members/bulk/delete", true, panel_values("row_1=1")).status == 303
-        let bin = panel_body(dispatch(mut app, admin, "/admin/members/trash", false, []))
+        assert served(mut app, admin, "/admin/members/bulk/delete", true, panel_values("row_1=1")).status == 303
+        let bin = panel_body(served(mut app, admin, "/admin/members/trash", false, []))
         assert bin.contains("Aina") && bin.contains("name=\"row_1\" value=\"2\"") && bin.contains("2027-01-03 10:00 UTC")
         assert !bin.contains("hunter2") && bin.contains("unit-session")
-        assert panel_body(dispatch(mut app, admin, "/admin/members", false, [])).contains("Trash (1)")
+        assert panel_body(served(mut app, admin, "/admin/members", false, [])).contains("Trash (1)")
         for role in ["Editor", "Viewer"] {
             let actor = panel_actor(role)
-            assert dispatch(mut app, actor, "/admin/members/trash", false, []).status == 403
-            assert dispatch(mut app, actor, "/admin/members/trash/restore", true, panel_values("row_1=2")).status == 403
-            assert dispatch(mut app, actor, "/admin/members/trash/purge", true, panel_values("row_1=2")).status == 403
-            assert !panel_body(dispatch(mut app, actor, "/admin/members", false, [])).contains("/trash")
+            assert served(mut app, actor, "/admin/members/trash", false, []).status == 403
+            assert served(mut app, actor, "/admin/members/trash/restore", true, panel_values("row_1=2")).status == 403
+            assert served(mut app, actor, "/admin/members/trash/purge", true, panel_values("row_1=2")).status == 403
+            assert !panel_body(served(mut app, actor, "/admin/members", false, [])).contains("/trash")
         }
-        assert dispatch(mut app, admin, "/admin/members/trash/restore", true, panel_values("row_1=1")).status == 409
-        assert dispatch(mut app, admin, "/admin/members/trash/restore", true, []).status == 422
-        assert dispatch(mut app, admin, "/admin/members/trash/restore", true, panel_values("row_1=2")).status == 303
-        assert dispatch(mut app, admin, "/admin/members/1/edit", true, panel_values("revision=1&name=Stale")).status == 409
-        let row = rows(load_store("members.json")?, "members")[0]
+        assert served(mut app, admin, "/admin/members/trash/restore", true, panel_values("row_1=1")).status == 409
+        assert served(mut app, admin, "/admin/members/trash/restore", true, []).status == 422
+        assert served(mut app, admin, "/admin/members/trash/restore", true, panel_values("row_1=2")).status == 303
+        assert served(mut app, admin, "/admin/members/1/edit", true, panel_values("revision=1&name=Stale")).status == 409
+        let row = rows(app, "members")?[0]
         assert row.revision == 3 && row.values.get("name")? == "Aina" && row.values.get("code")? == "4821"
-        let html = panel_body(dispatch(mut app, admin, "/admin/members/1/history", false, []))
+        let html = panel_body(served(mut app, admin, "/admin/members/1/history", false, []))
         assert html.contains("Moved to the trash") && html.contains("Restored from the trash") && !html.contains("4821")
     }
 }
 
 test "linked records are protected in and out of the trash" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
         let admin = panel_actor("Administrator")
-        assert dispatch(mut app, admin, "/admin/clubs/bulk/delete", true, panel_values("row_1=1")).status == 409
-        assert dispatch(mut app, admin, "/admin/members/bulk/delete", true, panel_values("row_1=1")).status == 303
-        assert dispatch(mut app, admin, "/admin/clubs/bulk/delete", true, panel_values("row_1=1")).status == 303
+        assert served(mut app, admin, "/admin/clubs/bulk/delete", true, panel_values("row_1=1")).status == 409
+        assert served(mut app, admin, "/admin/members/bulk/delete", true, panel_values("row_1=1")).status == 303
+        assert served(mut app, admin, "/admin/clubs/bulk/delete", true, panel_values("row_1=1")).status == 303
         // The member in the trash still needs its club.
-        assert dispatch(mut app, admin, "/admin/clubs/trash/purge", true, panel_values("row_1=2")).status == 409
-        let blocked = dispatch(mut app, admin, "/admin/members/trash/restore", true, panel_values("row_1=2"))
+        assert served(mut app, admin, "/admin/clubs/trash/purge", true, panel_values("row_1=2")).status == 409
+        let blocked = served(mut app, admin, "/admin/members/trash/restore", true, panel_values("row_1=2"))
         assert blocked.status == 409 && panel_body(blocked).contains("Restore the linked record first")
-        let ask = dispatch(mut app, admin, "/admin/members/trash/delete", true, panel_values("row_1=2"))
+        let ask = served(mut app, admin, "/admin/members/trash/delete", true, panel_values("row_1=2"))
         assert ask.status == 200 && panel_body(ask).contains("cannot be undone")
-        assert trashed_rows(app.store, "members").len() == 1
-        assert dispatch(mut app, admin, "/admin/members/trash/purge", true, panel_values("row_1=2")).status == 303
-        assert record_history(app.store, "members", 1).is_empty()
-        assert dispatch(mut app, admin, "/admin/clubs/trash/purge", true, panel_values("row_1=2")).status == 303
+        assert app.panel.query("members").trashed().count()? == 1
+        assert served(mut app, admin, "/admin/members/trash/purge", true, panel_values("row_1=2")).status == 303
+        assert record_history("members", 1)?.is_empty()
+        assert served(mut app, admin, "/admin/clubs/trash/purge", true, panel_values("row_1=2")).status == 303
 
         // A resource without a trash deletes for good, so links from the trash count too.
         app.panel.resources[0].soft_delete = false
-        assert dispatch(mut app, admin, "/admin/clubs/trash", false, []).status == 404
-        let _ = save_record(mut app.store, "members", 0, 0, panel_values("name=Dian&club=2"))?
-        trash_records(mut app.store, "members", rows(app.store, "members"))?
-        assert dispatch(mut app, admin, "/admin/clubs/bulk/delete", true, panel_values("row_2=1")).status == 409
-        assert rows(app.store, "clubs").len() == 1
+        assert served(mut app, admin, "/admin/clubs/trash", false, []).status == 404
+        let _ = save_record(app.panel, "members", 0, 0, panel_values("name=Dian&club=2"))?
+        trash_records(app.panel, "members", rows(app, "members")?)?
+        assert served(mut app, admin, "/admin/clubs/bulk/delete", true, panel_values("row_2=1")).status == 409
+        assert rows(app, "clubs")?.len() == 1
     }
 }

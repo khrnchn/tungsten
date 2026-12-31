@@ -27,25 +27,20 @@ priv fn table_bound(kind: FilterKind, text: str) -> bool {
     (try decimal.Decimal.parse_exact(text)).ok().is_some()
 }
 
-priv fn table_values(c: Column, row: Record) -> Vec<str> {
-    let value = table_stored(row, c.name)
-    if c.as_tags && table_tags(value) is .Some(tags) { return tags }
-    [value]
-}
-
-// Links made from displayed data carry a label. Translate it to every stored
-// value it stands for, unless some record really stores that text.
-priv fn table_filter_values(c: Column, rows: Vec<Record>, text: str) -> Vec<str> {
+// Links made from displayed data carry a label. Translate it to every option
+// it stands for, unless the text is an option itself.
+priv fn table_filter_values(c: Column, fields: Vec<Field>, text: str) -> Vec<str> {
     let found: Vec<str> = []
-    for row in rows {
-        let stored = table_values(c, row)
-        if stored.contains(text) { return [text.clone()] }
-        if (row.values.get(c.name) ?? "") == text { found.push(table_stored(row, c.name)) }
+    for f in fields {
+        if f.name != c.name || f.choices.contains(text) { continue }
+        for i in 0..f.choices.len() {
+            if f.option_label(i) == text { found.push(f.choices[i].clone()) }
+        }
     }
     if found.is_empty() { [text.clone()] } else { found }
 }
 
-priv fn table_filter(c: Column, rows: Vec<Record>, params: Map<str,str>) -> Option<TableFilter> {
+priv fn table_filter(c: Column, fields: Vec<Field>, params: Map<str,str>) -> Option<TableFilter> {
     let key = "filter_${c.name}"
     let values: Vec<str> = []
     match c.filter_kind {
@@ -68,7 +63,7 @@ priv fn table_filter(c: Column, rows: Vec<Record>, params: Map<str,str>) -> Opti
                 if name != key && !name.starts_with("$key.") { continue }
                 let text = params.get(name) ?? ""
                 if text.is_empty() { continue }
-                for value in table_filter_values(c, rows, text) {
+                for value in table_filter_values(c, fields, text) {
                     if !values.contains(value) { values.push(value.clone()) }
                 }
             }
@@ -78,29 +73,10 @@ priv fn table_filter(c: Column, rows: Vec<Record>, params: Map<str,str>) -> Opti
     .Some(TableFilter { column: c.clone(), values })
 }
 
-priv fn table_filter_matches(f: TableFilter, row: Record) -> bool {
-    let value = table_stored(row, f.column.name)
+priv fn table_narrow(move q: Query, f: TableFilter) -> Query {
     match f.column.filter_kind {
-        .Select | .Multiple => {
-            for v in table_values(f.column, row) {
-                if f.values.contains(v) { return true }
-            }
-            false
-        },
-        .Ternary => table_boolean(value) == (if f.values[0] == "1" { "Yes" } else { "No" }),
-        .Number => {
-            let .Some(n) = (try decimal.Decimal.parse_exact(value)).ok() else { return false }
-            if (try decimal.Decimal.parse_exact(f.values[0])).ok() is .Some(low) && n.lt(low) { return false }
-            if (try decimal.Decimal.parse_exact(f.values[1])).ok() is .Some(high) && high.lt(n) { return false }
-            true
-        },
-        .Date => {
-            if value.len() < 10 || !value.is_char_boundary(10) { return false }
-            let day = value[0..10].clone()
-            if (try std.time.parse_date(day)).is_err() { return false }
-            if !f.values[0].is_empty() && std.text.cmp(day, f.values[0]) == .Less { return false }
-            f.values[1].is_empty() || std.text.cmp(day, f.values[1]) != .Greater
-        },
+        .Select | .Multiple | .Ternary => q.any_of(f.column.name, f.values),
+        .Number | .Date => q.between(f.column.name, f.values[0], f.values[1]),
     }
 }
 
@@ -117,29 +93,25 @@ priv fn table_filter_params(mut url: str, f: TableFilter) {
 }
 
 // A field's own options come first, so a choice stays available when no record
-// uses it. Other columns offer the values present in the authorized records.
-priv fn table_choices(c: Column, rows: Vec<Record>, fields: Vec<Field>, active: Vec<str>) -> Vec<TableChoice> {
+// uses it. Other columns offer the values present in the records of this reader.
+priv fn table_choices(query: Query, c: Column, fields: Vec<Field>, active: Vec<str>) -> Vec<TableChoice>
+    needs { sql.Db } fails { StoreError } {
     let choices: Vec<TableChoice> = []
     for f in fields {
         if f.name != c.name { continue }
         for i in 0..f.choices.len() {
-            choices.push(TableChoice { value: f.choices[i].clone(), label: f.choice_labels.get_cloned(i) ?? f.choices[i].clone() })
+            choices.push(TableChoice { value: f.choices[i].clone(), label: f.option_label(i) })
         }
     }
     if choices.is_empty() {
-        for row in rows {
-            let stored = table_stored(row, c.name)
-            for value in table_values(c, row) {
-                if value.is_empty() { continue }
-                let label = if value == stored { row.values.get(c.name) ?? "" } else { value.clone() }
-                if c.as_boolean { label = table_boolean(value) }
+        for stored in query.values(c.name, true)? {
+            for value in table_tags(stored) ?? [stored.clone()] {
+                if choices.any({ choice => choice.value == value }) { continue }
+                let label = if c.as_boolean { table_boolean(value) } else { value.clone() }
                 choices.push(TableChoice { value: value.clone(), label })
             }
         }
-        choices.sort_by { a, b =>
-            if a.label != b.label { std.text.cmp(a.label, b.label) } else { std.text.cmp(a.value, b.value) }
-        }
-        choices.dedup_by { a, b => a.value == b.value }
+        choices.sort_by { a, b => std.text.cmp(a.label, b.label) }
     }
     for value in active {
         if !choices.any({ choice => choice.value == value }) {
@@ -156,14 +128,14 @@ priv fn table_filter_active(page: TableSelection, c: Column) -> Vec<str> {
     []
 }
 
-priv fn table_filter_select(c: Column, rows: Vec<Record>, fields: Vec<Field>, active: Vec<str>) -> str {
+priv fn table_filter_select(c: Column, page: TableSelection, active: Vec<str>) -> str {
     let html = "<select name=\"filter_${esc(c.name)}\" aria-label=\"Filter by ${esc(c.label)}\">"
     html.push(table_option("", "All · ${c.label}", active.is_empty()))
     if c.filter_kind == .Ternary {
         html.push(table_option("1", "${c.label}: Yes", active.contains("1")))
         html.push(table_option("0", "${c.label}: No", active.contains("0")))
     } else {
-        for choice in table_choices(c, rows, fields, active) {
+        for choice in page.options.get(c.name) ?? [] {
             html.push(table_option(choice.value, choice.label, active.contains(choice.value)))
         }
     }
@@ -172,7 +144,7 @@ priv fn table_filter_select(c: Column, rows: Vec<Record>, fields: Vec<Field>, ac
 }
 
 // Controls that need more room than one select share a disclosure.
-priv fn table_filter_panel(cols: Vec<Column>, rows: Vec<Record>, fields: Vec<Field>, page: TableSelection) -> str {
+priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection) -> str {
     let body = ""
     let used: u64 = 0
     for c in cols {
@@ -182,7 +154,7 @@ priv fn table_filter_panel(cols: Vec<Column>, rows: Vec<Record>, fields: Vec<Fie
         let key = "filter_${esc(c.name)}"
         body.push("<fieldset><legend>${esc(c.label)}</legend>")
         if c.filter_kind == .Multiple {
-            let choices = table_choices(c, rows, fields, active)
+            let choices = page.options.get(c.name) ?? []
             if choices.is_empty() { body.push("<span>No options</span>") }
             for i in 0..choices.len() {
                 let checked = if active.contains(choices[i].value) { " checked" } else { "" }
@@ -207,14 +179,14 @@ priv fn table_indicator(text: str, href: str) -> str {
     "<a href=\"$href\">${esc(text)}<span aria-hidden=\"true\"> ×</span><span class=\"ft-sr\"> (remove filter)</span></a>"
 }
 
-priv fn table_indicators(cols: Vec<Column>, rows: Vec<Record>, fields: Vec<Field>, page: TableSelection, base: str) -> str {
+priv fn table_indicators(cols: Vec<Column>, page: TableSelection, base: str) -> str {
     let html = ""
     for i in 0..page.filters.len() {
         let c = page.filters[i].column
         let values = page.filters[i].values
         let without = page.clone()
         if c.filter_kind == .Select || c.filter_kind == .Multiple {
-            for choice in table_choices(c, rows, fields, values) {
+            for choice in page.options.get(c.name) ?? [] {
                 if !values.contains(choice.value) { continue }
                 without.filters = page.filters.clone()
                 without.filters[i].values.retain { v => v != choice.value }

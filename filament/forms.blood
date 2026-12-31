@@ -34,6 +34,7 @@ pub struct Field {
     pub about: str = ""
     pub folding: str = ""
     pub page: str = ""
+    pub distinct: bool = false
 }
 
 /// Kinds: text, textarea, markdown, email, url, tel, number, range, password,
@@ -111,6 +112,9 @@ pub fn Field.default_value(move f: Field, text: str) -> Field {
 pub fn Field.unsaved(move f: Field) -> Field {
     Field { saved: false, ..f }
 }
+
+/// No two live records may share a value. Empty values are not compared.
+pub fn Field.unique(move f: Field) -> Field { Field { distinct: true, ..f } }
 
 /// Let a select or toggle buttons hold several options.
 pub fn Field.multiple(move f: Field) -> Field {

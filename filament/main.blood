@@ -1,9 +1,9 @@
 namespace filament
 
 /// Bind to loopback and serve the example. Embedders may instead pass their own panel to serve().
-pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, StoreError, http.RouteConflict } {
+pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, StoreError, sql.Error, http.RouteConflict } {
     provide { std.sys.Host } {
-        let path = std.sys.Env.var("FILAMENT_DATA") ?? "panel.json"
+        let path = std.sys.Env.var("FILAMENT_DATA") ?? "panel.db"
         let number = std.num.parse_u64(std.sys.Env.var("FILAMENT_PORT") ?? "8789") ?? 0
         if number == 0 || number > 65535 {
             std.sys.Stdio.eprintln("FILAMENT_PORT must be between 1 and 65535.")
@@ -12,19 +12,21 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, StoreError, http.Rout
         let panel = demo_panel()
         if !panel.valid() { fail StoreError.Invalid }
         let exists = std.sys.Fs.exists(path)?
-        let store = load_store(path)?
-        let blocked = protect_history(mut store, panel)
-        if !blocked.is_empty() {
-            std.sys.Stdio.eprintln(blocked)
-            return 2
+        if !exists {
+            // Only the owner may read the data. An empty file is a valid new database.
+            std.sys.AtomicFile.commit_durable(std.sys.AtomicFile.create(path, 0o600)?, .Ordered)?
         }
-        if !exists && (std.sys.Env.var("FILAMENT_SEED") ?? "1") == "1" {
-            let _ = save_records(mut store, demo_data())?
+        provide { sql.sqlite.Open(path, .{}) } {
+            // Wait for the disk on every commit, so a power cut loses nothing.
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            create_tables(panel)?
+            if !exists && (std.sys.Env.var("FILAMENT_SEED") ?? "1") == "1" {
+                let _ = save_records(panel, demo_data())?
+            }
+            let keys = access_keys()?
+            std.sys.Stdio.write_out("Tungsten · http://127.0.0.1:$number/admin\n")?
+            serve(Application { panel: move panel }, move keys, number.to_u16())?
         }
-        let keys = access_keys()?
-        std.sys.Stdio.write_out("Tungsten · http://127.0.0.1:$number/admin\n")?
-        let app = Application { panel: move panel, store: move store }
-        serve(move app, move keys, number.to_u16())?
         0
     }
 }

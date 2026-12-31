@@ -50,15 +50,15 @@ priv fn inline_control(c: Column, f: Field, id: str, row: Record) -> str {
 }
 
 priv fn save_cell(mut app: Application, r: Resource, s: Session, row: Record, name: str, params: Map<str,str>)
-    -> http.Response needs { std.sys.Fs } {
-    let fields = schema(app, r, s)
+    -> http.Response needs { sql.Db } fails { StoreError } {
+    let fields = schema(app, r, s)?
     if !r.columns.any({ c => c.name == name && inline_field(c, fields, row.values).is_some() }) { return denied(app.panel, s) }
     let .Some(value) = params.lookup("value") else { return http.Response.status(400) }
     let input = row.values.clone()
     input.insert(name.clone(), value)
-    let response = write_row(mut app, r, s, row, input, "cell", name)
+    let response = write_row(mut app, r, s, row, input, "cell", name)?
     if response.status != 303 { return response }
     // Rebuild the list address from accepted options. The submitted text is never used as a URL.
-    let page = select_table(r.columns, display_rows(app, r, s), params_of(std.bytes.of_str(params.get("view") ?? "")) ?? [])
+    let page = table_state(r.columns, fields, params_of(std.bytes.of_str(params.get("view") ?? "")) ?? [])
     redirect("${table_url(r.base(), page, page.page, page.sort, page.descending)}#row-${row.id}")
 }

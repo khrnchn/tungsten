@@ -1,6 +1,6 @@
 namespace filament
 
-priv fn relation_fixture() -> Application needs { std.sys.Fs } fails { StoreError } {
+priv fn relation_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
     let people = Resource {
         slug: "people", title: "name", singular: "person", plural: "People", read_only: true,
         fields: [field("name", "Name", "text").required()], columns: [column("name", "Name")],
@@ -20,7 +20,6 @@ priv fn relation_fixture() -> Application needs { std.sys.Fs } fails { StoreErro
         ],
         parents: panel_values("owner=people&checker=people"), scope_key: "team", scope_value: "Open",
     }
-    let store = load_store("relations.json")?
     let batch: Vec<Write> = [
         Write { slug: "people", values: panel_values("name=Aminah") },
         Write { slug: "people", values: panel_values("name=Bala") },
@@ -30,15 +29,14 @@ priv fn relation_fixture() -> Application needs { std.sys.Fs } fails { StoreErro
     }
     batch.push(Write { slug: "cards", values: panel_values("title=Loose+%26+free&owner=&checker=1&team=Open") })
     batch.push(Write { slug: "cards", values: panel_values("title=Private+card&owner=&checker=1&team=Private") })
-    let _ = save_records(mut store, batch)?
-    Application { panel: Panel { brand: "Cards", resources: [people, cards] }, store }
+    seeded_app(Panel { brand: "Cards", resources: [people, cards] }, batch)?
 }
 
 test "relation tables keep separate state and stay inside the parent" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = relation_fixture()?
         let editor = panel_actor("Editor")
-        let html = panel_body(dispatch(mut app, editor, "/admin/people/1", false,
+        let html = panel_body(served(mut app, editor, "/admin/people/1", false,
             panel_values("cards.owner.sort=title&cards.owner.page=2&cards.checker.q=loose&q=nothing&evil=1")))
         assert html.contains("<b>11–12</b> of <b>12</b>") && html.contains("Card 22") && !html.contains(">Card 12<")
         assert html.contains("Loose &amp; free") && !html.contains("Private card")
@@ -51,40 +49,40 @@ test "relation tables keep separate state and stay inside the parent" {
         assert html.contains("/admin/cards/create?owner=1") && html.contains("/admin/cards/create?checker=1")
         assert !html.contains("/cell/") && !html.contains("name=\"value\"")
         assert html.contains("name=\"csrf\"") && html.contains("name=\"row_12\"")
-        let other = panel_body(dispatch(mut app, editor, "/admin/people/2", false, []))
+        let other = panel_body(served(mut app, editor, "/admin/people/2", false, []))
         assert other.contains("Cards (Checker)") && other.contains("of <b>12</b>") && other.contains("No records yet")
-        let viewer = panel_body(dispatch(mut app, panel_actor("Viewer"), "/admin/people/1", false, []))
+        let viewer = panel_body(served(mut app, panel_actor("Viewer"), "/admin/people/1", false, []))
         assert viewer.contains("Card 22") && !viewer.contains("/attach/") && !viewer.contains("/edit") && !viewer.contains("row_12")
     }
 }
 
 test "attach and detach only move optional links the user may change" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = relation_fixture()?
         let editor = panel_actor("Editor")
         let attach = "/admin/people/2/attach/cards.owner"
         let detach = "/admin/people/1/detach/cards.owner"
-        let page = panel_body(dispatch(mut app, editor, attach, false, panel_values("q=free")))
+        let page = panel_body(served(mut app, editor, attach, false, panel_values("q=free")))
         assert page.contains("Loose &amp; free") && !page.contains("Card 11") && !page.contains("Private card")
         assert page.contains("formaction=\"$attach\"") && page.contains("action=\"$attach\"") && page.contains("name=\"q\"")
-        assert dispatch(mut app, panel_actor("Viewer"), attach, true, panel_values("row_13=1")).status == 403
-        assert dispatch(mut app, editor, "/admin/people/2/attach/cards.checker", true, panel_values("row_13=1")).status == 403
-        assert dispatch(mut app, editor, "/admin/people/2/attach/cards.title", true, panel_values("row_13=1")).status == 404
-        assert dispatch(mut app, editor, detach, false, []).status == 405
-        let taken = dispatch(mut app, editor, attach, true, panel_values("row_1=1&row_13=1&row_14=1"))
+        assert served(mut app, panel_actor("Viewer"), attach, true, panel_values("row_13=1")).status == 403
+        assert served(mut app, editor, "/admin/people/2/attach/cards.checker", true, panel_values("row_13=1")).status == 403
+        assert served(mut app, editor, "/admin/people/2/attach/cards.title", true, panel_values("row_13=1")).status == 404
+        assert served(mut app, editor, detach, false, []).status == 405
+        let taken = served(mut app, editor, attach, true, panel_values("row_1=1&row_13=1&row_14=1"))
         assert taken.status == 409 && panel_body(taken).contains("already attached") && !panel_body(taken).contains("Private card")
-        assert rows(app.store, "cards")[12].revision == 1
-        let done = dispatch(mut app, editor, attach, true, panel_values("row_13=1"))
+        assert rows(app, "cards")?[12].revision == 1
+        let done = served(mut app, editor, attach, true, panel_values("row_13=1"))
         assert done.status == 303 && done.header("Location") == .Some("/admin/people/2")
-        assert rows(app.store, "cards")[12].values.get("owner")? == "2"
-        assert dispatch(mut app, editor, detach, true, panel_values("row_13=2")).status == 409
-        assert dispatch(mut app, editor, detach, true, panel_values("row_1=9&row_2=1")).status == 409
-        assert dispatch(mut app, editor, detach, true, panel_values("row_1=1&row_2=1")).status == 303
-        assert rows(app.store, "cards")[0].values.get("owner")? == ""
-        assert rows(app.store, "cards")[1].values.get("title")? == "Card 12"
-        let trashed = rows(app.store, "cards")[11]
-        trash_records(mut app.store, "cards", [trashed.clone()])?
-        assert dispatch(mut app, editor, detach, true, panel_values("row_12=1")).status == 409
-        assert panel_body(dispatch(mut app, editor, "/admin/people/1", false, [])).contains("of <b>9</b>")
+        assert rows(app, "cards")?[12].values.get("owner")? == "2"
+        assert served(mut app, editor, detach, true, panel_values("row_13=2")).status == 409
+        assert served(mut app, editor, detach, true, panel_values("row_1=9&row_2=1")).status == 409
+        assert served(mut app, editor, detach, true, panel_values("row_1=1&row_2=1")).status == 303
+        assert rows(app, "cards")?[0].values.get("owner")? == ""
+        assert rows(app, "cards")?[1].values.get("title")? == "Card 12"
+        let trashed = rows(app, "cards")?[11]
+        trash_records(app.panel, "cards", [trashed.clone()])?
+        assert served(mut app, editor, detach, true, panel_values("row_12=1")).status == 409
+        assert panel_body(served(mut app, editor, "/admin/people/1", false, [])).contains("of <b>9</b>")
     }
 }

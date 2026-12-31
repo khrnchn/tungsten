@@ -63,7 +63,7 @@ priv fn table_options(cols: Vec<Column>, page: TableSelection) -> str {
     "<details class=\"ft-options\"$state><summary>Table options</summary><div>$body</div></details>"
 }
 
-priv fn table_controls(cols: Vec<Column>, rows: Vec<Record>, fields: Vec<Field>, page: TableSelection, base: str, exportable: bool) -> str {
+priv fn table_controls(cols: Vec<Column>, page: TableSelection, base: str, exportable: bool) -> str {
     let html = "<form class=\"ft-tools\" method=\"get\" action=\"${esc(base)}\" role=\"search\">"
     if !page.sort.is_empty() {
         html.push("<input type=\"hidden\" name=\"sort\" value=\"${esc(page.sort)}\">")
@@ -81,7 +81,7 @@ priv fn table_controls(cols: Vec<Column>, rows: Vec<Record>, fields: Vec<Field>,
     }
     for c in cols {
         if !c.can_filter || (c.filter_kind != .Select && c.filter_kind != .Ternary) { continue }
-        html.push(table_filter_select(c, rows, fields, table_filter_active(page, c)))
+        html.push(table_filter_select(c, page, table_filter_active(page, c)))
     }
     if !groups.is_empty() {
         html.push("<select name=\"group\" aria-label=\"Group by\"><option value=\"\">Group by</option>$groups</select>")
@@ -96,10 +96,10 @@ priv fn table_controls(cols: Vec<Column>, rows: Vec<Record>, fields: Vec<Field>,
         let path = table_query("$base/export", page, 1, page.sort, page.descending)
         html.push("<a class=\"ft-export\" href=\"$path\" download>Export CSV</a>")
     }
-    html.push(table_filter_panel(cols, rows, fields, page))
+    html.push(table_filter_panel(cols, page))
     html.push(table_options(cols, page))
     html.push("</form>")
-    html.push(table_indicators(cols, rows, fields, page, base))
+    html.push(table_indicators(cols, page, base))
     html
 }
 
@@ -177,7 +177,7 @@ priv fn table_row(
 }
 
 priv fn table_paging(page: TableSelection, base: str) -> str {
-    let total = page.indices.len()
+    let total = page.total
     if total == 0 { return "" }
     let html = "<div class=\"ft-page\"><span>Showing <b>${page.first + 1}–${page.last}</b> of <b>$total</b></span>"
     if page.pages > 1 {
@@ -197,18 +197,18 @@ priv fn table_paging(page: TableSelection, base: str) -> str {
     html
 }
 
-/// Rows come from display_rows. Fields supply filter options and are required
-/// for inline controls. Without them every cell is read-only.
+/// Fields supply filter options and are required for inline controls. Without
+/// them every cell is read-only.
 pub fn render_table(
-    cols: Vec<Column>, rows: Vec<Record>, params: Map<str,str>, base: str,
+    query: Query, cols: Vec<Column>, params: Map<str,str>, base: str,
     csrf: str, access: TableAccess, fields: Vec<Field> = [],
-) -> str {
+) -> str needs { sql.Db } fails { StoreError } {
     let selectable = access.deletable || access.exportable || !access.bulk.is_empty()
-    let page = select_table(cols, rows, params)
+    let page = select_table(query, cols, fields, params)?
     let html = "<section class=\"ft-table\" aria-label=\"Records\">"
-    html.push(table_controls(cols, rows, fields, page, base, access.exportable))
-    if page.indices.is_empty() {
-        let message = if rows.is_empty() { "No records yet" } else { "No matching records" }
+    html.push(table_controls(cols, page, base, access.exportable))
+    if page.rows.is_empty() {
+        let message = if query.count()? == 0 { "No records yet" } else { "No matching records" }
         html.push("<div class=\"ft-empty\">$message</div></section>")
         return html
     }
@@ -227,11 +227,11 @@ pub fn render_table(
     html.push(table_header(visible, page, base, selectable))
     html.push("<tbody>")
     let group = ""
-    for i in page.first..page.last {
-        let row = rows[page.indices[i]]
+    for i in 0..page.rows.len() {
+        let row = page.rows[i]
         if !page.group.is_empty() {
             let label = row.values.get(page.group) ?? ""
-            if i == page.first || group != label {
+            if i == 0 || group != label {
                 group = label.clone()
                 let span = visible.len() + (if selectable { 2 } else { 1 })
                 let heading = if label.is_empty() { "No value" } else { esc(label) }
@@ -253,7 +253,7 @@ pub fn render_table(
         html.push("</div></form>")
     }
     html.push(forms)
-    html.push(table_sums(visible, rows, page))
+    html.push(table_sums(visible, page))
     html.push(table_paging(page, base))
     html.push("</section>")
     html

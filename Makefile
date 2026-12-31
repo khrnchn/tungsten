@@ -1,5 +1,5 @@
 BLOOD ?= $(or $(wildcard $(CURDIR)/.tools/blood),blood)
-export FILAMENT_DATA ?= $(CURDIR)/.build/panel.json
+export FILAMENT_DATA ?= $(CURDIR)/.build/panel.db
 .PHONY: build run check typecheck lint test
 build:
 	mkdir -p .build

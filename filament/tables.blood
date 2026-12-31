@@ -90,10 +90,11 @@ pub fn Column.grouped_under(move c: Column, heading: str) -> Column { Column { h
 /// Edit the value in the list. The control follows the kind of the field.
 pub fn Column.editable(move c: Column) -> Column { Column { can_edit: true, ..c } }
 
-/// Indices refer to the caller's already authorized input records. The half-open
-/// range first..last identifies the current page within the sorted matches.
+/// The accepted list state and the records of the current page, which are the
+/// matches first..last out of `total`. Records carry the labels a list shows.
 pub struct TableSelection {
-    pub indices: Vec<u64> = []
+    pub rows: Vec<Record> = []
+    pub total: u64 = 0
     pub page: u64 = 1
     pub pages: u64 = 1
     pub per_page: u64 = 10
@@ -107,9 +108,12 @@ pub struct TableSelection {
     pub targeted: Map<str,str> = []
     pub hidden: Vec<str> = []
     pub group_descending: bool = false
+    // Every number behind a total, and the options of each choice filter.
+    priv amounts: Map<str,Vec<str>> = []
+    priv options: Map<str,Vec<TableChoice>> = []
 }
 
-// display_rows replaces stored option values with labels and keeps the original
+// labelled replaces stored option values with labels and keeps the original
 // under an "@" key, which can never be a field name.
 priv fn table_stored(row: Record, name: str) -> str {
     row.values.get("@$name") ?? row.values.get(name) ?? ""
@@ -144,81 +148,14 @@ priv fn table_terms(query: str) -> Vec<str> {
     terms
 }
 
-priv fn table_matches(cols: Vec<Column>, row: Record, terms: Vec<str>, page: TableSelection) -> bool {
-    for f in page.filters {
-        if !table_filter_matches(f, row) { return false }
-    }
-    for c in cols {
-        let .Some(wanted) = page.targeted.lookup(c.name) else { continue }
-        if !std.text.lower(table_text(c, row)).contains(std.text.lower(wanted)) { return false }
-    }
-    if terms.is_empty() { return true }
-    let values: Vec<str> = []
-    for c in cols {
-        if c.can_search { values.push(std.text.lower(table_text(c, row))) }
-    }
-    for term in terms {
-        let found = for value in values {
-            if value.contains(term) { break true }
-        } else { false }
-        if !found { return false }
-    }
-    true
-}
-
-priv struct TableKey {
-    id: u64
-    index: u64
-    group: str
-    value: str
-    missing: bool
-    number: decimal.Decimal
-}
-
-priv fn table_compare(a: TableKey, b: TableKey, descending: bool) -> Ordering {
-    if a.missing != b.missing { return if a.missing { .Greater } else { .Less } }
-    if a.number != b.number { return if (a.number.lt(b.number)) != descending { .Less } else { .Greater } }
-    if a.value != b.value {
-        return if descending { std.text.cmp(b.value, a.value) } else { std.text.cmp(a.value, b.value) }
-    }
-    if a.id == b.id { return .Equal }
-    if (a.id < b.id) != descending { .Less } else { .Greater }
-}
-
-priv fn table_keys(rows: Vec<Record>, cols: Vec<Column>, page: TableSelection, numeric: bool) -> Vec<TableKey> {
-    let keys: Vec<TableKey> = []
-    let terms = table_terms(page.search)
-    for i in 0..rows.len() {
-        let row = rows[i]
-        if !table_matches(cols, row, terms, page) { continue }
-        let group = if page.group.is_empty() { "" } else { row.values.get(page.group) ?? "" }
-        let value = if page.sort.is_empty() { "" } else { row.values.get(page.sort) ?? "" }
-        let number = decimal.Decimal.ZERO
-        let missing = value.is_empty()
-        if numeric {
-            if (try decimal.Decimal.parse_exact(value)).ok() is .Some(n) {
-                number = n
-            } else {
-                missing = true
-            }
-        }
-        keys.push(TableKey {
-            index: i, id: row.id, group, missing, number,
-            value: if numeric { "" } else { std.text.lower(value) },
-        })
-    }
-    keys
-}
-
 priv fn table_sizes() -> Vec<u64> { [2, 5, 10, 25, 50, 100] }
 
-pub fn select_table(cols: Vec<Column>, rows: Vec<Record>, params: Map<str,str>) -> TableSelection {
+/// Read the list state from a query string. Unknown or disabled operations are ignored.
+priv fn table_state(cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> TableSelection {
     let page = TableSelection {}
-    let numeric = false
     for c in cols {
         if c.can_sort && (params.get("sort") ?? "") == c.name {
             page.sort = c.name.clone()
-            numeric = c.is_numeric
             page.descending = (params.get("dir") ?? "") == "desc"
         }
         if c.can_group && (params.get("group") ?? "") == c.name {
@@ -233,25 +170,48 @@ pub fn select_table(cols: Vec<Column>, rows: Vec<Record>, params: Map<str,str>) 
         if c.can_hide && (params.get("hide_${c.name}") ?? "") == "1" {
             page.hidden.push(c.name.clone())
         }
-        if c.can_filter && table_filter(c, rows, params) is .Some(f) { page.filters.push(f) }
+        if c.can_filter && table_filter(c, fields, params) is .Some(f) { page.filters.push(f) }
     }
     if page.hidden.len() == cols.len() { page.hidden.clear() }
-    let keys = table_keys(rows, cols, page, numeric)
-    let descending = page.sort.is_empty() || page.descending
-    let group_descending = page.group_descending
-    keys.sort_by { a, b =>
-        if a.group != b.group {
-            if group_descending { std.text.cmp(b.group, a.group) } else { std.text.cmp(a.group, b.group) }
-        } else { table_compare(a, b, descending) }
-    }
-    for item in keys { page.indices.push(item.index) }
     let size = std.num.parse_u64(params.get("per_page") ?? "") ?? 10
     if table_sizes().contains(size) { page.per_page = size }
-    let count = page.indices.len()
-    if count > 0 { page.pages = 1 + (count - 1) / page.per_page }
-    let requested = std.num.parse_u64(params.get("page") ?? "") ?? 1
-    page.page = std.num.clamp(requested, 1, page.pages)
+    page.page = std.num.max(std.num.parse_u64(params.get("page") ?? "") ?? 1, 1)
+    page
+}
+
+// Every record that matches the list state, in its order.
+priv fn table_matches(query: Query, cols: Vec<Column>, page: TableSelection) -> Query {
+    let q = query.clone()
+    for f in page.filters { q = table_narrow(q, f) }
+    for name in page.targeted.keys_view() { q = q.containing([name.clone()], page.targeted.get(name) ?? "") }
+    let searched: Vec<str> = []
+    for c in cols {
+        if c.can_search { searched.push(c.name.clone()) }
+    }
+    for term in table_terms(page.search) { q = q.containing(searched, term) }
+    if !page.group.is_empty() { q = q.sort(page.group, page.group_descending) }
+    if !page.sort.is_empty() { q = q.sort(page.sort, page.descending) }
+    // Equal records keep the direction of the list, and the newest come first without a sort.
+    q.sort("id", page.sort.is_empty() || page.descending)
+}
+
+/// Run a list. The query holds the records its reader may see, and `fields`
+/// supply the labels of options and parents.
+pub fn select_table(query: Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> TableSelection
+    needs { sql.Db } fails { StoreError } {
+    let page = table_state(cols, fields, params)
+    let matches = table_matches(query, cols, page)
+    page.total = matches.count()?
+    if page.total > 0 { page.pages = 1 + (page.total - 1) / page.per_page }
+    page.page = std.num.min(page.page, page.pages)
     page.first = (page.page - 1) * page.per_page
-    page.last = std.num.min(page.first + page.per_page, count)
+    page.last = std.num.min(page.first + page.per_page, page.total)
+    page.rows = labelled(query.resource, fields, matches.clone().limit(page.per_page, page.first).get()?)
+    for c in cols {
+        if c.has_sum && page.total > 0 { page.amounts.insert(c.name.clone(), matches.values(c.name)?) }
+        if c.can_filter && (c.filter_kind == .Select || c.filter_kind == .Multiple) {
+            page.options.insert(c.name.clone(), table_choices(query, c, fields, table_filter_active(page, c))?)
+        }
+    }
     page
 }

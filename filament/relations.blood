@@ -56,7 +56,8 @@ priv fn embed_table(html: str, base: str, path: str, anchor: str, prefix: str, o
 }
 
 /// One table for each relationship that points at this record.
-priv fn related(app: Application, r: Resource, s: Session, row: Record, params: Map<str,str>) -> str {
+priv fn related(app: Application, r: Resource, s: Session, row: Record, params: Map<str,str>) -> str
+    needs { sql.Db } fails { StoreError } {
     let prefixes: Vec<str> = []
     for child in app.panel.resources {
         for key in child.parents.keys_view() {
@@ -83,14 +84,6 @@ priv fn related(app: Application, r: Resource, s: Session, row: Record, params: 
                     }
                 }
             }
-            // Compare stored identifiers. Displayed rows hold parent titles instead.
-            let linked: Set<u64> = Set.new()
-            for item in visible_rows(app, child, s) {
-                let value = item.values.get(key) ?? ""
-                if value == "${row.id}" || list_of(value).contains("${row.id}") { let _ = linked.insert(item.id) }
-            }
-            let items = display_rows(app, child, s)
-            items.retain { item => linked.contains(item.id) }
             let title = child.plural.clone()
             for f in child.fields {
                 if f.name == key && child.parents.len() > 1 { title.push(" (${f.label})") }
@@ -105,7 +98,7 @@ priv fn related(app: Application, r: Resource, s: Session, row: Record, params: 
             let columns = child.columns.filter { c => c.name != key }
             // An inline edit would leave this page for the full list.
             for c in mut columns { c.can_edit = false }
-            let table = render_table(columns, items, own, child.base(), s.csrf, access, schema(app, child, s))
+            let table = render_table(visible(app, child, s).filter(key, "${row.id}"), columns, own, child.base(), s.csrf, access, schema(app, child, s)?)?
             out.push("<section class=\"relation\" id=\"$relation\"><div class=\"head\"><h2>${esc(title)}</h2><div class=\"controls\">$tools</div></div>")
             out.push(embed_table(table, child.base(), path, "#$relation", prefix, others))
             out.push("</section>")
@@ -117,7 +110,7 @@ priv fn related(app: Application, r: Resource, s: Session, row: Record, params: 
 /// GET lists records without a parent. POST links or unlinks the selected ones.
 /// Only the child changes, so this needs write access to it and not to the parent.
 priv fn link_page(mut app: Application, r: Resource, s: Session, row: Record, relation: str, attach: bool,
-    params: Map<str,str>, post: bool) -> http.Response needs { std.sys.Fs } {
+    params: Map<str,str>, post: bool) -> http.Response needs { sql.Db } fails { StoreError } {
     let names = relation.split(".")
     if names.len() != 2 { return http.Response.status(404) }
     let key = names[1]
@@ -128,17 +121,11 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: Record, re
     let path = "$parent/${if attach { "attach" } else { "detach" }}/$relation"
     if !post {
         if !attach { return http.Response.status(405) }
-        let free: Set<u64> = Set.new()
-        for item in visible_rows(app, child, s) {
-            if (item.values.get(key) ?? "").is_empty() { let _ = free.insert(item.id) }
-        }
-        let items = display_rows(app, child, s)
-        items.retain { item => free.contains(item.id) }
         let bulk = "<div class=\"ft-acts\"><button formaction=\"$path\">Attach selected</button></div>"
         let columns = child.columns.filter { c => c.name != key }
         // An inline edit would leave this page for the full list.
         for c in mut columns { c.can_edit = false }
-        let table = render_table(columns, items, params, child.base(), s.csrf, TableAccess { bulk }, schema(app, child, s))
+        let table = render_table(visible(app, child, s).filter(key, ""), columns, params, child.base(), s.csrf, TableAccess { bulk }, schema(app, child, s)?)?
         let back = "<a class=\"btn\" href=\"$parent\">Back to record</a>"
         let title = "Attach ${child.plural} to ${record_title(r, row)}"
         return page(200, shell(app.panel, s, r.slug, title, back, embed_table(table, child.base(), path, "", "", [])))
@@ -150,11 +137,11 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: Record, re
         if (item.values.get(key) ?? "") == current { "" }
         else if attach { "It is already attached to a record." }
         else { "It is not attached to this record." }
-    })
+    })?
     if !batch.refused.is_empty() {
         return refused_batch(app, r, s, batch, if attach { "Attach selection" } else { "Detach selection" }, path, parent)
     }
     if batch.writes.is_empty() { return problem(app.panel, s, 422, "Select at least one record.") }
-    let _ = save_records(mut app.store, batch.writes) catch { e => return failed_write(app.panel, s, e) }
+    let _ = save_records(app.panel, batch.writes) catch { e => return failed_write(app.panel, s, e) }
     finish(mut app, if attach { "attached" } else { "detached" }, "${batch.records.len()} from ${child.plural}", parent)
 }

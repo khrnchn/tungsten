@@ -17,14 +17,12 @@ pub struct TableSummary {
 /// Return the raw numeric values before adding currency and digit grouping.
 /// Invalid or overflowing values invalidate the total instead of producing a
 /// misleading partial figure. Empty values are excluded from the count.
-pub fn table_summary(c: Column, rows: Vec<Record>, indices: [u64]) -> Option<TableSummary> {
+pub fn table_summary(amounts: Vec<str>) -> Option<TableSummary> {
     let total = decimal.Decimal.ZERO
     let low = decimal.Decimal.MAX
     let high = decimal.Decimal.MIN
     let count: u64 = 0
-    for index in indices {
-        if index >= rows.len() { return .None }
-        let value = rows[index].values.get(c.name) ?? ""
+    for value in amounts {
         if value.is_empty() { continue }
         let amount = decimal.Decimal.parse_exact(value) ?? { return .None }
         total = total.checked_add(amount) ?? { return .None }
@@ -46,9 +44,9 @@ priv fn summary_amount(c: Column, amount: str) -> str {
     esc(table_amount(c, value))
 }
 
-priv fn table_summary_html(c: Column, rows: Vec<Record>, indices: [u64]) -> str {
+priv fn table_summary_html(c: Column, amounts: Vec<str>) -> str {
     let label = esc(c.label)
-    let .Some(totals) = table_summary(c, rows, indices) else {
+    let .Some(totals) = table_summary(amounts) else {
         return "<span>$label <b>Unavailable</b></span>"
     }
     let html = "<span>$label <b>${summary_amount(c, totals.sum)}</b></span>"
@@ -60,14 +58,16 @@ priv fn table_summary_html(c: Column, rows: Vec<Record>, indices: [u64]) -> str 
     html
 }
 
-priv fn table_sums(cols: Vec<Column>, rows: Vec<Record>, page: TableSelection) -> str {
+priv fn table_sums(cols: Vec<Column>, page: TableSelection) -> str {
     let all = ""
     let current = ""
     for c in cols {
         if !c.has_sum { continue }
-        all.push(table_summary_html(c, rows, page.indices))
+        all.push(table_summary_html(c, page.amounts.get(c.name) ?? []))
         if c.show_summary && page.pages > 1 {
-            current.push(table_summary_html(c, rows, page.indices.view_of()[page.first..page.last]))
+            let shown: Vec<str> = []
+            for row in page.rows { shown.push(row.values.get(c.name) ?? "") }
+            current.push(table_summary_html(c, shown))
         }
     }
     if all.is_empty() { return "" }

@@ -14,38 +14,43 @@ priv fn labels_of(data: ChartData) -> str {
     out
 }
 
-priv fn draw(w: Widget, records: Vec<Record>, filter: FilterValues = FilterValues {}) -> str {
-    let data: Map<str, Vec<Record>> = []
-    data.insert("sales", records.clone())
-    widgets([w.clone()], data, filter)
+// Amounts and dates are text here, so that a chart can meet values no form accepts.
+priv fn draw(w: Widget, records: Vec<Record>, filter: FilterValues = FilterValues {}) -> str
+    needs { sql.Db } fails { StoreError, std.sys.IoError, sql.Error } {
+    let app = table_of([field("kind", "Kind", "text"), field("date", "Date", "text"), field("amount", "Amount", "text")], records)?
+    widgets(app, panel_actor("Administrator"), [w.clone()], filter)?
 }
 
 test "dated charts add exact decimals and keep empty periods" {
-    let records: Vec<Record> = [
-        dated_record(1, "2026-11-30", "0.10"), dated_record(2, "2026-11-01T09:30", "0.20"),
-        dated_record(3, "2027-02-28", "-1.05"), dated_record(4, "", "5"), dated_record(5, "2027-13-01", "5"),
-    ]
-    let w = line_chart("sales", "Sales", "date").measure("amount", "RM ")
-    let data = dated_points(w, records, .Month)
-    assert labels_of(data) == "Nov 2026=0.30;Dec 2026=0;Jan 2027=0;Feb 2027=-1.05;"
-    assert data.skipped == 2
-    let html = draw(w, records)
-    assert html.contains("<th scope=\"row\">Nov 2026</th><td>RM 0.30</td>")
-    assert html.contains("Line chart by month, Nov 2026 to Feb 2027. Highest: Nov 2026, RM 0.30. Lowest: Feb 2027, RM -1.05.")
-    assert html.contains("2 without a valid date, not shown.")
-    assert labels_of(dated_points(w, records, .Year)) == "2026=0.30;2027=-1.05;"
-    let day: Vec<Record> = [dated_record(1, "2024-02-28", "1"), dated_record(2, "2024-03-01", "2")]
-    assert labels_of(dated_points(w, day, .Day)) == "2024-02-28=1;2024-02-29=0;2024-03-01=2;"
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let records: Vec<Record> = [
+            dated_record(1, "2026-11-30", "0.10"), dated_record(2, "2026-11-01T09:30", "0.20"),
+            dated_record(3, "2027-02-28", "-1.05"), dated_record(4, "", "5"), dated_record(5, "2027-13-01", "5"),
+        ]
+        let w = line_chart("items", "Sales", "date").measure("amount", "RM ")
+        let data = dated_points(w, records, .Month)
+        assert labels_of(data) == "Nov 2026=0.30;Dec 2026=0;Jan 2027=0;Feb 2027=-1.05;"
+        assert data.skipped == 2
+        let html = draw(w, records)?
+        assert html.contains("<th scope=\"row\">Nov 2026</th><td>RM 0.30</td>")
+        assert html.contains("Line chart by month, Nov 2026 to Feb 2027. Highest: Nov 2026, RM 0.30. Lowest: Feb 2027, RM -1.05.")
+        assert html.contains("2 without a valid date, not shown.")
+        assert labels_of(dated_points(w, records, .Year)) == "2026=0.30;2027=-1.05;"
+        let day: Vec<Record> = [dated_record(1, "2024-02-28", "1"), dated_record(2, "2024-03-01", "2")]
+        assert labels_of(dated_points(w, day, .Day)) == "2024-02-28=1;2024-02-29=0;2024-03-01=2;"
+    }
 }
 
 test "long ranges use a longer interval instead of dropping points" {
-    let w = line_chart("sales", "Sales", "date", .Day)
-    let months = dated_points(w, [dated_record(1, "2024-01-15", "1"), dated_record(2, "2025-01-15", "1")], .Day)
-    assert months.points.len() == 13 && months.interval == .Some(.Month)
-    let years = dated_points(w, [dated_record(1, "1990-01-15", "1"), dated_record(2, "2025-01-15", "1")], .Day)
-    assert years.points.len() == 36 && years.interval == .Some(.Year)
-    let html = draw(w, [dated_record(1, "0001-01-01", "1"), dated_record(2, "9999-12-31", "1")])
-    assert html.contains("too many years") && !html.contains("<svg role")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let w = line_chart("items", "Sales", "date", .Day)
+        let months = dated_points(w, [dated_record(1, "2024-01-15", "1"), dated_record(2, "2025-01-15", "1")], .Day)
+        assert months.points.len() == 13 && months.interval == .Some(.Month)
+        let years = dated_points(w, [dated_record(1, "1990-01-15", "1"), dated_record(2, "2025-01-15", "1")], .Day)
+        assert years.points.len() == 36 && years.interval == .Some(.Year)
+        let html = draw(w, [dated_record(1, "0001-01-01", "1"), dated_record(2, "9999-12-31", "1")])?
+        assert html.contains("too many years") && !html.contains("<svg role")
+    }
 }
 
 test "axis ticks are round, include zero and cover every value" {
@@ -59,96 +64,114 @@ test "axis ticks are round, include zero and cover every value" {
     let .Some(cents) = chart_axis([ChartPoint { label: "a", value: decimal.Decimal.parse("0.07")? }]) else { assert false; return }
     assert cents.ticks[1].to_str() == "0.02" && cents.high == 0.08
     let .Some(big) = chart_axis([ChartPoint { label: "a", value: decimal.Decimal.from_i64(5500000) }]) else { assert false; return }
-    assert tick_label(stat("sales", "x").sum("amount", "RM "), big, big.ticks[1]) == "RM 2M"
+    assert tick_label(stat("items", "x").sum("amount", "RM "), big, big.ticks[1]) == "RM 2M"
 }
 
 test "bars and doughnuts count every group and escape labels" {
-    let records: Vec<Record> = []
-    for i in 0..20 { records.push(dated_record(i + 1, "2027-01-01", "1", if i < 5 { "<Big>" } else { "Group $i" })) }
-    records.push(dated_record(30, "2027-01-01", "1", ""))
-    let bars = draw(bar_chart("sales", "By kind", "kind"), records)
-    assert bars.contains("<th scope=\"row\">&lt;Big&gt;</th><td>5</td>") && !bars.contains("<Big>")
-    assert bars.contains("<th scope=\"row\">Other (6 groups)</th><td>6</td>")
-    let ring = draw(doughnut_chart("sales", "By kind", "kind"), records)
-    assert ring.contains("Other (10 groups)</th><td>10</td><td>47.6%</td>") && !ring.contains("<Big>")
-    assert ring.contains("Total</th><td>21</td>")
-    let one = draw(doughnut_chart("sales", "One", "kind"), [dated_record(1, "", "1")])
-    assert one.contains("stroke-dasharray=\"100.00 0.00\"")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let records: Vec<Record> = []
+        for i in 0..20 { records.push(dated_record(i + 1, "2027-01-01", "1", if i < 5 { "<Big>" } else { "Group $i" })) }
+        records.push(dated_record(30, "2027-01-01", "1", ""))
+        let bars = draw(bar_chart("items", "By kind", "kind"), records)?
+        assert bars.contains("<th scope=\"row\">&lt;Big&gt;</th><td>5</td>") && !bars.contains("<Big>")
+        assert bars.contains("<th scope=\"row\">Other (6 groups)</th><td>6</td>")
+        let ring = draw(doughnut_chart("items", "By kind", "kind"), records)?
+        assert ring.contains("Other (10 groups)</th><td>10</td><td>47.6%</td>") && !ring.contains("<Big>")
+        assert ring.contains("Total</th><td>21</td>")
+        let one = draw(doughnut_chart("items", "One", "kind"), [dated_record(1, "", "1")])?
+        assert one.contains("stroke-dasharray=\"100.00 0.00\"")
+    }
 }
 
 test "charts explain data they cannot draw" {
-    let ring = doughnut_chart("sales", "Ring", "kind").measure("amount", "")
-    let bars = bar_chart("sales", "Bars", "kind").measure("amount", "")
-    for w in [ring.clone(), bars.clone(), line_chart("sales", "Line", "date")] {
-        assert draw(w, []).contains("No records yet")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let ring = doughnut_chart("items", "Ring", "kind").measure("amount", "")
+        let bars = bar_chart("items", "Bars", "kind").measure("amount", "")
+        for w in [ring.clone(), bars.clone(), line_chart("items", "Line", "date")] {
+            assert draw(w, [])?.contains("No records yet")
+        }
+        assert draw(ring, [dated_record(1, "", "5"), dated_record(2, "", "-9")])?.contains("cannot show negative values")
+        assert draw(ring, [dated_record(1, "", "0")])?.contains("Every value is zero")
+        assert draw(bars, [dated_record(1, "", "ten")])?.contains("not a number")
+        let huge = "79228162514264337593543950335"
+        assert draw(bars, [dated_record(1, "", huge), dated_record(2, "", huge)])?.contains("too large")
+        assert draw(bars, [dated_record(1, "", huge)])?.contains("79,228,162,514,264,337,593,543,950,335")
+        assert draw(bars, [dated_record(1, "", "-4")])?.contains("Lowest: A, -4.")
+        assert draw(line_chart("items", "Line", "date"), [dated_record(1, "never", "1")])?.contains("1 without a valid date")
     }
-    assert draw(ring, [dated_record(1, "", "5"), dated_record(2, "", "-9")]).contains("cannot show negative values")
-    assert draw(ring, [dated_record(1, "", "0")]).contains("Every value is zero")
-    assert draw(bars, [dated_record(1, "", "ten")]).contains("not a number")
-    let huge = "79228162514264337593543950335"
-    assert draw(bars, [dated_record(1, "", huge), dated_record(2, "", huge)]).contains("too large")
-    assert draw(bars, [dated_record(1, "", huge)]).contains("79,228,162,514,264,337,593,543,950,335")
-    assert draw(bars, [dated_record(1, "", "-4")]).contains("Lowest: A, -4.")
-    assert draw(line_chart("sales", "Line", "date"), [dated_record(1, "never", "1")]).contains("1 without a valid date")
 }
 
 test "stat trends compare the latest two periods" {
-    let w = stat("sales", "Sales").sum("amount", "RM ").trend("date").describe("All <regions>")
-    let html = draw(w, [dated_record(1, "2026-12-05", "10.50"), dated_record(2, "2027-01-05", "8.25"), dated_record(3, "2027-01-06", "0.25")])
-    assert html.contains("<dd>RM 19.00</dd>") && html.contains("All &lt;regions&gt;")
-    assert html.contains("Down RM 2.00 in Jan 2027 from Dec 2026")
-    assert html.contains("aria-label=\"Trend: Dec 2026 RM 10.50, Jan 2027 RM 8.50\"")
-    assert draw(w, [dated_record(1, "2026-12-05", "1")]).contains("All in Dec 2026")
-    assert draw(w, []).contains("No trend available")
-    assert draw(w, [dated_record(1, "2026-11-05", "1"), dated_record(2, "2026-12-05", "1")]).contains("No change in Dec 2026")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let w = stat("items", "Sales").sum("amount", "RM ").trend("date").describe("All <regions>")
+        let html = draw(w, [dated_record(1, "2026-12-05", "10.50"), dated_record(2, "2027-01-05", "8.25"), dated_record(3, "2027-01-06", "0.25")])?
+        assert html.contains("<dd>RM 19</dd>") && html.contains("All &lt;regions&gt;")
+        assert html.contains("Down RM 2 in Jan 2027 from Dec 2026")
+        assert html.contains("aria-label=\"Trend: Dec 2026 RM 10.50, Jan 2027 RM 8.50\"")
+        assert draw(w, [dated_record(1, "2026-12-05", "1")])?.contains("All in Dec 2026")
+        assert draw(w, [])?.contains("No trend available")
+        assert draw(w, [dated_record(1, "2026-11-05", "1"), dated_record(2, "2026-12-05", "1")])?.contains("No change in Dec 2026")
+    }
 }
 
 test "table widgets show the newest records in their own columns" {
-    let w = table_widget("sales", "Recent", [column("kind", "Kind").badge(), column("amount", "Amount").money("RM")]).rows(2).spanning(8)
-    let html = draw(w, [dated_record(3, "", "1"), dated_record(9, "", "1500", "<i>"), dated_record(5, "", "2")])
-    assert html.contains("href=\"/admin/sales/9\"") && html.contains("RM 1,500.00") && html.contains("&lt;i&gt;")
-    assert html.contains("href=\"/admin/sales/5\"") && !html.contains("href=\"/admin/sales/3\"")
-    assert html.contains("Newest 2 of 3") && html.contains("--span:8") && !html.contains("fw-half")
-    assert draw(w, []).contains("No records yet")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let w = table_widget("items", "Recent", [column("kind", "Kind").badge(), column("amount", "Amount").money("RM")]).rows(2).spanning(8)
+        let html = draw(w, [dated_record(3, "", "1"), dated_record(9, "", "1500", "<i>"), dated_record(5, "", "2")])?
+        assert html.contains("href=\"/admin/items/9\"") && html.contains("RM 1,500.00") && html.contains("&lt;i&gt;")
+        assert html.contains("href=\"/admin/items/5\"") && !html.contains("href=\"/admin/items/3\"")
+        assert html.contains("Newest 2 of 3") && html.contains("--span:8") && !html.contains("fw-half")
+        assert draw(w, [])?.contains("No records yet")
+    }
 }
 
 test "dashboard filters apply only to widgets that opt in" {
-    let form = DashboardFilter { label: "Kind", options: ["A", "B"] }
-    let records: Vec<Record> = [dated_record(1, "2027-01-01", "1"), dated_record(2, "2027-01-31T10:00", "1"), dated_record(3, "2027-02-01", "1"), dated_record(4, "", "1"), dated_record(5, "2027-01-10", "1", "B")]
-    let both = stat("sales", "Both").filtered_by("date", "kind")
-    let january = filter_values(form, panel_values("from=2027-01-01&until=2027-01-31&pick=A"))
-    assert january.error.is_empty()
-    assert draw(both, records, january).contains("<dd>2</dd>") && draw(both, records, january).contains("Filtered")
-    let plain = draw(stat("sales", "Plain"), records, january)
-    assert plain.contains("<dd>5</dd>") && !plain.contains("Filtered")
-    assert draw(stat("sales", "Kind").filtered_by("", "kind"), records, january).contains("<dd>4</dd>")
-    assert draw(both, records, filter_values(form, panel_values("from=2027-02-01"))).contains("<dd>1</dd>")
-    for bad in ["from=2027-02-30", "from=2027-02-01T10:00", "from=2027-02-02&until=2027-02-01", "pick=%3Cscript%3E"] {
-        let values = filter_values(form, panel_values(bad))
-        assert !values.error.is_empty() && draw(both, records, values).contains("<dd>5</dd>")
-        let html = filter_html(form, values, "/admin")
-        assert html.contains("role=\"alert\"") && !html.contains("script")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let form = DashboardFilter { label: "Kind", options: ["A", "B"] }
+        let records: Vec<Record> = [dated_record(1, "2027-01-01", "1"), dated_record(2, "2027-01-31T10:00", "1"), dated_record(3, "2027-02-01", "1"), dated_record(4, "", "1"), dated_record(5, "2027-01-10", "1", "B")]
+        let both = stat("items", "Both").filtered_by("date", "kind")
+        let january = filter_values(form, panel_values("from=2027-01-01&until=2027-01-31&pick=A"))
+        assert january.error.is_empty()
+        assert draw(both, records, january)?.contains("<dd>2</dd>") && draw(both, records, january)?.contains("Filtered")
+        let plain = draw(stat("items", "Plain"), records, january)?
+        assert plain.contains("<dd>5</dd>") && !plain.contains("Filtered")
+        assert draw(stat("items", "Kind").filtered_by("", "kind"), records, january)?.contains("<dd>4</dd>")
+        assert draw(both, records, filter_values(form, panel_values("from=2027-02-01")))?.contains("<dd>1</dd>")
+        for bad in ["from=2027-02-30", "from=2027-02-01T10:00", "from=2027-02-02&until=2027-02-01", "pick=%3Cscript%3E"] {
+            let values = filter_values(form, panel_values(bad))
+            assert !values.error.is_empty() && draw(both, records, values)?.contains("<dd>5</dd>")
+            let html = filter_html(form, values, "/admin")
+            assert html.contains("role=\"alert\"") && !html.contains("script")
+        }
+        let shown = filter_html(form, january, "/admin/report")
+        assert shown.contains("action=\"/admin/report\"") && shown.contains("value=\"2027-01-31\"") && shown.contains("<option value=\"A\" selected>")
     }
-    let shown = filter_html(form, january, "/admin/report")
-    assert shown.contains("action=\"/admin/report\"") && shown.contains("value=\"2027-01-31\"") && shown.contains("<option value=\"A\" selected>")
 }
 
 test "filters compare stored values while charts show labels" {
-    let a = dated_record(1, "2027-01-01", "Ten", "In draft")
-    a.values.insert("@kind", "draft")
-    a.values.insert("@amount", "10")
-    let b = dated_record(2, "2027-01-01", "2", "[\"Red\",\"Blue\"]")
-    b.values.insert("@kind", "[\"r\",\"b\"]")
-    let records = [a, b].to_vec()
-    let w = doughnut_chart("sales", "Kinds", "kind").measure("amount", "").filtered_by("", "kind")
-    let html = draw(w, records)
-    assert html.contains("In draft</th><td>10</td>") && html.contains("Red, Blue</th><td>2</td>")
-    let form = DashboardFilter { options: ["draft", "b", "In draft"], option_labels: ["In draft", "Blue"] }
-    let draft = draw(w, records, filter_values(form, panel_values("pick=draft")))
-    assert draft.contains("In draft</th>") && !draft.contains("Red, Blue</th>")
-    let blue = draw(w, records, filter_values(form, panel_values("pick=b")))
-    assert blue.contains("Red, Blue</th>") && !blue.contains("In draft</th>")
-    assert draw(w, records, filter_values(form, panel_values("pick=In+draft"))).contains("No records yet")
-    let select = filter_html(form, filter_values(form, panel_values("pick=b")), "/admin")
-    assert select.contains("<option value=\"b\" selected>Blue</option>")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let fields: Vec<Field> = [
+            field("state", "State", "select").options(["draft", "live"]).option_labels(["In draft", "Live now"]),
+            field("colors", "Colors", "select").multiple().options(["r", "b"]).option_labels(["Red", "Blue"]),
+            field("amount", "Amount", "number"),
+        ]
+        let app = table_of(fields, [
+            Record { id: 1, revision: 1, values: panel_values("state=draft&amount=10") },
+            Record { id: 2, revision: 1, values: panel_values("state=live&colors=%5B%22r%22%2C%22b%22%5D&amount=2") },
+        ])?
+        let s = panel_actor("Administrator")
+        let states = doughnut_chart("items", "States", "state").measure("amount", "").filtered_by("", "state")
+        let colors = doughnut_chart("items", "Colors", "colors").measure("amount", "").filtered_by("", "colors")
+        let html = widgets(app, s, [states.clone(), colors.clone()], FilterValues {})?
+        assert html.contains("In draft</th><td>10</td>") && html.contains("Red, Blue</th><td>2</td>")
+        let draft = widgets(app, s, [states.clone()], FilterValues { pick: "draft" })?
+        assert draft.contains("In draft</th>") && !draft.contains("Live now</th>")
+        let blue = widgets(app, s, [colors.clone()], FilterValues { pick: "b" })?
+        assert blue.contains("Red, Blue</th>") && !blue.contains("Unspecified</th>")
+        assert widgets(app, s, [states.clone()], FilterValues { pick: "In draft" })?.contains("No records yet")
+        assert widgets(app, s, [stat("items", "Drafts").matching("state", "In draft")], FilterValues {})?.contains("<dd>1</dd>")
+        let form = DashboardFilter { options: ["draft", "b"], option_labels: ["In draft", "Blue"] }
+        let select = filter_html(form, filter_values(form, panel_values("pick=b")), "/admin")
+        assert select.contains("<option value=\"b\" selected>Blue</option>")
+    }
 }

@@ -3,7 +3,7 @@ namespace filament
 // Drive the real router, sign-in and session handling without a socket.
 priv struct Reply { status: u16, body: str, location: str, cookies: Vec<str> }
 
-priv fn exchange(state: std.sync.Mutex<Runtime>, method: str, target: str, cookie: str, form: str, referer: str = "") -> Reply needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+priv fn exchange(state: std.sync.Mutex<Runtime>, method: str, target: str, cookie: str, form: str, referer: str = "") -> Reply needs { std.sys.Clock, sql.Db, std.sys.Random } {
     let req = if method == "GET" { http.TestReq.get(target) } else {
         http.TestReq.post(target).header("Content-Type", "application/x-www-form-urlencoded").body_text(form)
     }
@@ -27,7 +27,7 @@ priv fn csrf_of(page: str) -> str {
     page[at..at + 64].clone()
 }
 
-priv fn server_fixture() -> std.sync.Mutex<Runtime> needs { std.sys.Fs } fails { StoreError } {
+priv fn server_fixture() -> std.sync.Mutex<Runtime> needs { sql.Db } fails { StoreError, std.sys.IoError } {
     let app = action_fixture()?
     app.panel.brand = "Journal <&>"
     app.panel.accent = "#7c3aed"
@@ -36,7 +36,7 @@ priv fn server_fixture() -> std.sync.Mutex<Runtime> needs { std.sys.Fs } fails {
 }
 
 test "a write shows one message once and keeps it in the inbox of its role" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         let signed = exchange(state, "POST", "/login", "", "key=editor-key")
@@ -70,7 +70,7 @@ test "a write shows one message once and keeps it in the inbox of its role" {
 }
 
 test "theme choice is validated, remembered and returns to a readable page" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         let me = cookie_pair(exchange(state, "POST", "/login", "", "key=admin-key"), "filament_9000")
@@ -95,7 +95,7 @@ test "theme choice is validated, remembered and returns to a readable page" {
 }
 
 test "failed sign-ins do not lock out a browser that signed in before" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         let device = cookie_pair(exchange(state, "POST", "/login", "", "key=viewer-key"), "filament_device_9000")

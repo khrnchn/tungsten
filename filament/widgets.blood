@@ -1,7 +1,7 @@
 namespace filament
 
-/// Widget definitions are evaluated against the same scoped records as
-/// resource pages. A resource missing from the supplied map stays hidden.
+/// Widgets read the same scoped records as resource pages. A widget over a
+/// resource that this user cannot open stays hidden.
 @derive(Copy)
 pub enum WidgetKind {
     Stat
@@ -110,12 +110,6 @@ pub fn Widget.subtitle(move w: Widget, key: str) -> Widget {
     Widget { detail: key.clone(), ..w }
 }
 
-priv fn Widget.includes(w: Widget, row: Record) -> bool {
-    if w.filter_key.is_empty() { return true }
-    let .Some(value) = row.values.lookup(w.filter_key) else { return false }
-    value == w.filter_value || table_stored(row, w.filter_key) == w.filter_value
-}
-
 priv fn widget_icon(key: str) -> str {
     let path = match key {
         "clients" => "M16 20v-1a5 5 0 0 0-5-5H8a5 5 0 0 0-5 5v1M13 7.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM17 4.3a3.5 3.5 0 0 1 0 6.4M18 14a5 5 0 0 1 3 5v1",
@@ -157,9 +151,9 @@ priv fn widget_value(w: Widget, rows: Vec<Record>) -> str {
     esc(widget_number(w, total))
 }
 
-priv fn widget_stat(w: Widget, rows: Vec<Record>) -> str {
+priv fn widget_stat(w: Widget, rows: Vec<Record>, value: str) -> str {
     let icon = if w.amount.is_empty() { widget_icon(w.slug) } else { widget_icon("total") }
-    let html = "<dt><span class=\"fw-icon\">$icon</span>${esc(w.label)}</dt><dd>${widget_value(w, rows)}</dd>"
+    let html = "<dt><span class=\"fw-icon\">$icon</span>${esc(w.label)}</dt><dd>$value</dd>"
     if !w.about.is_empty() { html.push("<dd class=\"fw-about\">${esc(w.about)}</dd>") }
     if !w.trend_key.is_empty() { html.push(trend_html(w, rows)) }
     html
@@ -206,13 +200,9 @@ priv fn widget_chart(w: Widget, rows: Vec<Record>) -> str {
 }
 
 priv fn widget_latest(w: Widget, rows: Vec<Record>, path: str) -> str {
-    let indices: Vec<u64> = []
-    for i in 0..rows.len() { indices.push(i) }
-    if indices.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
-    indices.sort_by_key { i => std.Reverse.new(rows[i].id) }
+    if rows.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
     let list = "<ol class=\"fw-latest\">"
-    for i in 0..std.num.min(indices.len(), w.limit) {
-        let row = rows[indices[i]]
+    for row in rows {
         let title = row.values.get(w.key) ?? ""
         let name = if title.is_empty() { "#${row.id}" } else { esc(title) }
         let detail = shown_value(row, w.detail)
@@ -225,20 +215,15 @@ priv fn widget_latest(w: Widget, rows: Vec<Record>, path: str) -> str {
     list
 }
 
-priv fn widget_table(w: Widget, rows: Vec<Record>, path: str) -> str {
+priv fn widget_table(w: Widget, rows: Vec<Record>, total: u64, path: str) -> str {
     if rows.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
-    let order: Vec<u64> = []
-    for i in 0..rows.len() { order.push(i) }
-    order.sort_by_key { i => std.Reverse.new(rows[i].id) }
     let out = "<div class=\"fw-rows\" tabindex=\"0\" role=\"region\" aria-label=\"${esc(w.label)}\"><table><thead><tr>"
     for c in w.columns {
         let align = if c.is_numeric { " class=\"ft-number\"" } else { "" }
         out.push("<th scope=\"col\"$align>${esc(c.label)}</th>")
     }
     out.push("</tr></thead><tbody>")
-    let shown = std.num.min(order.len(), w.limit)
-    for at in 0..shown {
-        let row = rows[order[at]]
+    for row in rows {
         out.push("<tr>")
         for i in 0..w.columns.len() {
             let c = w.columns[i]
@@ -249,24 +234,39 @@ priv fn widget_table(w: Widget, rows: Vec<Record>, path: str) -> str {
         }
         out.push("</tr>")
     }
-    out.push("</tbody></table></div><p class=\"fw-note\">Newest $shown of ${rows.len()}</p>")
+    out.push("</tbody></table></div><p class=\"fw-note\">Newest ${rows.len()} of $total</p>")
     out
 }
 
-/// Render the widgets whose resource is in `data`. Without spans, consecutive small
-/// and large cards form rows. One explicit span puts every card on a 12 column grid.
-pub fn widgets(items: Vec<Widget>, data: Map<str, Vec<Record>>, filter: FilterValues = FilterValues {}) -> str {
+/// Without spans, consecutive small and large cards form rows. One explicit span
+/// puts every card on a 12 column grid.
+priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: FilterValues) -> str
+    needs { sql.Db } fails { StoreError } {
     let html = ""
     let current = ""
     let spans = items.any({ w => w.span > 0 })
+    let known: Map<str,Vec<Field>> = []
     for w in items {
-        let .Some(source) = data.get_view(w.slug) else { continue }
-        let all: Vec<Record> = []
+        let .Some(r) = app.panel.resource(w.slug) else { continue }
+        if !r.allowed(s) { continue }
+        if !known.contains(r.slug) { known.insert(r.slug.clone(), schema(app, r, s)?) }
+        let fields = known.get(r.slug) ?? []
+        let needed: Vec<str> = []
+        for key in [w.key.clone(), w.detail.clone(), w.amount.clone(), w.trend_key.clone()] {
+            if !key.is_empty() && !needed.contains(key) { needed.push(key.clone()) }
+        }
+        let every = visible(app, r, s).pick(needed)
+        if !w.filter_key.is_empty() { every = every.reading(w.filter_key, w.filter_value) }
+        let query = every.clone()
+        if !w.filter_select.is_empty() && !filter.pick.is_empty() { query = query.filter(w.filter_select, filter.pick) }
+        if !w.filter_date.is_empty() { query = query.between(w.filter_date, filter.from, filter.until) }
+        let counted = w.kind is .Stat && w.amount.is_empty() && w.trend_key.is_empty()
+        let newest = w.kind is .Latest | .Table
         let rows: Vec<Record> = []
-        for row in source {
-            if !w.includes(row) { continue }
-            if w.kind is .Doughnut { all.push(row.clone()) }
-            if filter_includes(filter, w, row) { rows.push(row.clone()) }
+        if newest {
+            rows = labelled(r, fields, query.clone().pick([]).limit(w.limit).get()?)
+        } else if !counted {
+            rows = labelled(r, fields, query.get()?)
         }
         let small = w.kind is .Stat
         let layout = if spans { "fw-cols" } else if small { "fw-stats" } else { "fw-panels" }
@@ -284,7 +284,7 @@ pub fn widgets(items: Vec<Widget>, data: Map<str, Vec<Record>>, filter: FilterVa
         }
         let tag = if filter_applies(filter, w) { "<span class=\"fw-tag\">Filtered</span>" } else { "" }
         if small {
-            html.push("<dl class=\"fw-stat$class\"$place>${widget_stat(w, rows)}")
+            html.push("<dl class=\"fw-stat$class\"$place>${widget_stat(w, rows, if counted { esc(widget_number(w, decimal.Decimal.from_u64(query.count()?))) } else { widget_value(w, rows) })}")
             if !tag.is_empty() { html.push("<dd class=\"fw-about\">$tag</dd>") }
             html.push("</dl>")
             continue
@@ -297,9 +297,9 @@ pub fn widgets(items: Vec<Widget>, data: Map<str, Vec<Record>>, filter: FilterVa
         if !w.about.is_empty() { html.push("<p class=\"fw-note fw-intro\">${esc(w.about)}</p>") }
         html.push(match w.kind {
             .Latest => widget_latest(w, rows, path),
-            .Table => widget_table(w, rows, path),
+            .Table => widget_table(w, rows, query.count()?, path),
             .Chart => widget_chart(w, rows),
-            _ => chart_html(w, rows, all),
+            _ => chart_html(w, rows, if w.kind is .Doughnut { labelled(r, fields, every.get()?) } else { [] }),
         })
         html.push("</section>")
     }

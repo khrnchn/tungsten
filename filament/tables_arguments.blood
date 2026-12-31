@@ -128,7 +128,8 @@ priv struct TableData {
 
 /// GET data?arguments={...}. Access matches the CSV export, and records carry
 /// configured columns only, with the same text as the export.
-priv fn table_data(app: Application, r: Resource, s: Session, query: Map<str,str>) -> http.Response {
+priv fn table_data(app: Application, r: Resource, s: Session, query: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { StoreError } {
     let error = ""
     for key in query.keys_view() {
         if key != "arguments" { error = key.clone() }
@@ -147,14 +148,12 @@ priv fn table_data(app: Application, r: Resource, s: Session, query: Map<str,str
             return http.Response.json(422, problem)
         },
     }
-    let rows = display_rows(app, r, s)
-    let page = select_table(r.columns, rows, params)
+    let page = select_table(visible(app, r, s), r.columns, schema(app, r, s)?, params)?
     let data: Vec<Record> = []
-    for i in page.first..page.last {
-        let row = rows[page.indices[i]]
+    for row in page.rows {
         let values: Map<str,str> = []
         for c in r.columns { values.insert(c.name.clone(), table_text(c, row)) }
         data.push(Record { id: row.id, revision: row.revision, values })
     }
-    http.Response.json(200, TableData { data, page: page.page, pages: page.pages, per_page: page.per_page, total: page.indices.len() })
+    http.Response.json(200, TableData { data, page: page.page, pages: page.pages, per_page: page.per_page, total: page.total })
 }

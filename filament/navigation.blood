@@ -77,15 +77,13 @@ priv fn extras_valid(panel: Panel) -> bool {
     true
 }
 
-priv fn nav_badges(app: Application, s: Session) -> Map<str,u64> {
+priv fn nav_badges(app: Application, s: Session) -> Map<str,u64> needs { sql.Db } fails { StoreError } {
     let badges: Map<str,u64> = []
     for r in app.panel.resources {
         if (!r.nav_badge && r.badge_key.is_empty()) || !r.allowed(s) { continue }
-        let count: u64 = 0
-        for row in visible_rows(app, r, s) {
-            if r.badge_key.is_empty() || row.values.lookup(r.badge_key) == .Some(r.badge_value.clone()) { count += 1 }
-        }
-        badges.insert(r.slug.clone(), count)
+        let query = visible(app, r, s)
+        if !r.badge_key.is_empty() { query = query.filter(r.badge_key, r.badge_value) }
+        badges.insert(r.slug.clone(), query.count()?)
     }
     badges
 }
@@ -168,9 +166,10 @@ priv fn user_menu(panel: Panel, s: Session) -> str {
     out
 }
 
-priv fn custom_page(app: Application, s: Session, p: Page, params: Map<str,str>) -> http.Response {
+priv fn custom_page(app: Application, s: Session, p: Page, params: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { StoreError } {
     if !role_allowed(p.roles, s) { return denied(app.panel, s) }
     let body = p.content.clone()
-    body.push(widget_area(app, s, p.widgets, p.filter, "/admin/${p.slug}", params))
+    body.push(widget_area(app, s, p.widgets, p.filter, "/admin/${p.slug}", params)?)
     page(200, shell(app.panel, s, p.slug, p.title, "", body))
 }

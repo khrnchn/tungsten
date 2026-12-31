@@ -353,7 +353,7 @@ test "sections, tabs and affixes keep errors reachable" {
 }
 
 test "row buttons, confirmations and locked values through the panel" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let orders = Resource {
             slug: "orders", title: "name", singular: "Order", plural: "Orders",
             fields: [
@@ -368,46 +368,46 @@ test "row buttons, confirmations and locked values through the panel" {
             columns: [column("name", "Name")],
             actions: [Action { name: "finish", label: "Finish", key: "state", value: "Done" }],
         }
-        let app = Application { panel: Panel { brand: "Orders", resources: [orders] }, store: load_store("orders.json")? }
+        let app = seeded_app(Panel { brand: "Orders", resources: [orders] }, [])?
         assert app.panel.valid()
         let editor = panel_actor("Editor")
         let admin = panel_actor("Administrator")
         let create = "/admin/orders/create"
         let typed = panel_values("name=First&again=Wrong&state=Open&lines.0=1&lines.0.item=Pen&%40rows=add+lines+0")
-        let more = dispatch(mut app, editor, create, true, typed)
+        let more = served(mut app, editor, create, true, typed)
         let page = panel_body(more)
-        assert more.status == 200 && rows(app.store, "orders").is_empty()
+        assert more.status == 200 && rows(app, "orders")?.is_empty()
         assert page.contains("value=\"First\"") && page.contains("value=\"Pen\"") && page.contains("name=\"lines.1.item\"")
         assert !page.contains("Check the highlighted fields")
-        assert dispatch(mut app, panel_actor("Viewer"), create, true, typed).status == 403
+        assert served(mut app, panel_actor("Viewer"), create, true, typed).status == 403
         let _ = typed.remove("@rows")
-        let wrong = dispatch(mut app, editor, create, true, typed)
+        let wrong = served(mut app, editor, create, true, typed)
         assert wrong.status == 422 && panel_body(wrong).contains("This must match Name.")
         typed.insert("again", "First")
         typed.insert("body", "**Bold** <b>raw</b>")
-        assert dispatch(mut app, editor, create, true, typed).status == 303
-        assert !rows(app.store, "orders")[0].values.contains("again")
-        let detail = panel_body(dispatch(mut app, editor, "/admin/orders/1", false, []))
+        assert served(mut app, editor, create, true, typed).status == 303
+        assert !rows(app, "orders")?[0].values.contains("again")
+        let detail = panel_body(served(mut app, editor, "/admin/orders/1", false, []))
         assert detail.contains("<strong>Bold</strong> &lt;b&gt;raw&lt;/b&gt;") && detail.contains("<td>Pen</td>")
 
-        let finish = dispatch(mut app, editor, "/admin/orders/1/action/finish", true, panel_values("revision=1"))
+        let finish = served(mut app, editor, "/admin/orders/1/action/finish", true, panel_values("revision=1"))
         assert finish.status == 303
-        let restore = dispatch(mut app, admin, "/admin/orders/1/history/2", true, panel_values("revision=2&field_state=1"))
+        let restore = served(mut app, admin, "/admin/orders/1/history/2", true, panel_values("revision=2&field_state=1"))
         assert restore.status == 303
-        let restored = rows(app.store, "orders")[0].clone()
+        let restored = rows(app, "orders")?[0].clone()
         assert restored.values.get("state")? == "Open" && restored.values.get("lines")? == "[{\"item\":\"Pen\"}]"
 
         // Comparisons use the stored locked value, whatever the browser sends.
         restored.values.insert("opened", "2027-05-05")
-        let _ = save_record(mut app.store, "orders", 1, 3, restored.values)?
+        let _ = save_record(app.panel, "orders", 1, 3, restored.values)?
         typed.insert("revision", "4")
         typed.insert("opened", "2020-01-01")
         typed.insert("due", "2027-05-01")
-        let early = dispatch(mut app, editor, "/admin/orders/1/edit", true, typed)
+        let early = served(mut app, editor, "/admin/orders/1/edit", true, typed)
         assert early.status == 422 && panel_body(early).contains("This must be after Opened.")
         assert panel_body(early).contains("value=\"2027-05-05\"")
         typed.insert("revision", "3")
         typed.insert("@rows", "add lines 0")
-        assert dispatch(mut app, editor, "/admin/orders/1/edit", true, typed).status == 409
+        assert served(mut app, editor, "/admin/orders/1/edit", true, typed).status == 409
     }
 }

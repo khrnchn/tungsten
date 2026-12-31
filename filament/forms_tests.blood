@@ -439,35 +439,47 @@ test "details with a key keep their tabs apart" {
     assert first.contains("name=\"@tab-1\"") && !first.contains("name=\"@tab\"")
 }
 
-test "typed validation uses exact decimals, calendar bounds and escaped messages" {
+test "typed rules use exact decimals, calendar bounds and escaped messages" {
     let fields: Vec<Field> = [
-        field("sku", "SKU", "text").pattern("AA-###").length(6).message("Use <code> & digits"),
-        field("pin", "PIN", "text").digits_between(3, 5).not_in(["000"]),
+        field("sku", "SKU", "text").matching("[A-Z]{2}-[0-9]+").message("Use <code> & digits").required(),
         field("cost", "Cost", "number").decimal(2).range(0, 100).multiple_of("0.05"),
         field("price", "Price", "number").decimal(2).greater_than("cost"),
+        field("deposit", "Deposit", "number").decimal(2).less_than("price", true),
         field("start", "Start", "date").date_range("2028-02-01", "2028-02-29"),
-        field("end", "End", "date").after_or_equal("start"),
-        field("reference", "Reference", "text").format("ascii").ending_with([".org"]).not_starting_with(["."]).required_with("sku"),
-        field("phone", "Phone", "tel").required_if("pin", "123"),
+        field("end", "End", "date").after("start", true),
+        field("reference", "Reference", "text").required_with("start"),
+        field("reason", "Reason", "text").required_with("reference", true),
+        field("phone", "Phone", "tel").required_if("sku", "MY-1"),
+        field("fax", "Fax", "tel").required_if("sku", "MY-1", true),
     ]
     assert fields_valid(fields)
-    let input = panel_values("sku=MY-001&pin=123&cost=9.95&price=10.00&start=2028-02-29&end=2028-02-29&reference=a.org&phone=%2B60+12-345")
+    let input = panel_values("sku=MY-1&cost=9.95&price=10.00&deposit=5&start=2028-02-29&end=2028-02-29&reference=a&phone=%2B60+12-345")
     assert validate(fields, input).is_empty()
     let html = render_fields(fields, input, [])
-    assert html.contains("pattern=\"[A-Z][A-Z]-[0-9][0-9][0-9]\"")
-    assert html.contains("minlength=\"6\"") && html.contains("maxlength=\"6\"")
+    assert html.contains("pattern=\"[A-Z]{2}-[0-9]+\"")
     assert html.contains("min=\"0\" max=\"100\" inputmode=\"decimal\" step=\"0.05\"")
     assert html.contains("step=\"0.01\"") && html.contains("min=\"2028-02-01\" max=\"2028-02-29\"")
-    for (key, bad) in [("sku","My-001"), ("pin","000"), ("pin","12a"), ("cost","9.99"), ("cost","9.950"),
-        ("cost","1e1"), ("cost","100.05"), ("price","9.95"), ("price","2.0"), ("start","2028-01-31"),
-        ("end","2028-02-28"), ("phone",""), ("phone","Hello"), ("reference",""), ("reference","猫.org"), ("reference",".org")] {
+    for (key, bad) in [("sku","xMY-1x"), ("sku",""), ("cost","9.99"), ("cost","9.950"), ("cost","1e1"), ("cost","100.05"), ("price","9.95"),
+        ("deposit","10.01"), ("start","2028-01-31"), ("end","2028-02-28"), ("phone",""), ("phone","Hello"), ("phone","+")] {
         let invalid = input.clone()
         invalid.insert(key.clone(), bad.clone())
         let errors = validate(fields, invalid)
-        assert errors.len() == 1 && errors.contains(key)
-        if key == "sku" { assert render_fields(fields, invalid, errors).contains("Use &lt;code&gt; &amp; digits") }
+        assert errors.contains(key)
+        if key != "sku" { assert errors.len() == 1 }
+        if bad == "xMY-1x" { assert render_fields(fields, invalid, errors).contains("Use &lt;code&gt; &amp; digits") }
+        if key == "sku" && bad.is_empty() { assert errors.get("sku")? == "SKU is required." }
     }
+    // The two opposite rules only ask when their own condition holds.
+    let other = input.clone()
+    other.insert("sku", "MY-2")
+    other.insert("phone", "")
+    assert validate(fields, other).keys_view().to_vec() == ["fax"]
+    let bare = input.clone()
+    bare.insert("reference", "")
+    let missing = validate(fields, bare)
+    assert missing.len() == 2 && missing.contains("reference") && missing.contains("reason")
     assert !fields_valid([field("x","X","number").multiple_of("0")])
+    assert !fields_valid([field("x","X","text").matching("[")])
     assert !fields_valid([field("x","X","date").date_range("2027-02-29","")])
     assert !fields_valid([field("x","X","text").greater_than("y"),field("y","Y","number")])
 }

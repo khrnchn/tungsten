@@ -11,7 +11,7 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
         if !f.container.is_empty() && f.heading.is_empty() { return false }
         if f.remember && (f.heading.is_empty() || f.folding.is_empty()) { return false }
         if f.upload() && !upload_valid(f) { return false }
-        if !(f.charset is "" | "alpha" | "alphanumeric" | "slug" | "digits" | "lowercase" | "uppercase" | "ascii" | "json" | "uuid" | "ip") { return false }
+        if !(f.charset is "" | "alpha" | "alphanumeric" | "slug" | "digits" | "lowercase" | "uppercase") { return false }
         if f.row_columns > 12 || (f.row_columns > 0 && f.kind != "repeater") { return false }
         for key in f.display.icons.keys_view() {
             if icon_shape(f.display.icons.get(key) ?? "").is_empty() { return false }
@@ -30,7 +30,7 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
             for other in fields {
                 if other.name != key || key == f.name { continue }
                 found = match rule {
-                    "same" | "different" | "with" | "without" | "if" | "unless" | "prohibits" => true,
+                    "same" | "different" | "with" | "without" | "if" | "unless" => true,
                     "greater" | "less" | "at_least" | "at_most" => (f.kind is "number" | "range") && (other.kind is "number" | "range"),
                     "after" | "before" | "after_equal" | "before_equal" => other.kind == f.kind && (f.kind is "date" | "time" | "datetime-local"),
                     _ => false,
@@ -71,7 +71,7 @@ pub fn validate(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
             }
         }
         if !error.is_empty() {
-            if !f.rules.message.is_empty() { error = f.rules.message.clone() }
+            if !value.is_empty() && !f.rules.message.is_empty() { error = f.rules.message.clone() }
             errors.insert(f.name.clone(), move error)
         }
         if f.children.is_empty() { continue }
@@ -149,25 +149,11 @@ priv fn field_error(f: Field, value: str) -> str {
     let length = std.text.char_count(value)
     if f.max_length > 0 && length > f.max_length { return "Use at most ${f.max_length} characters." }
     if length < f.min_chars { return "Use at least ${f.min_chars} characters." }
-    if f.rules.excluded.contains(value) { return "Choose another value." }
-    if !f.rules.endings.is_empty() && !f.rules.endings.any({ suffix => value.ends_with(suffix) }) {
-        return "End with ${std.text.join(f.rules.endings, " or ")}."
+    if !f.rules.pattern.is_empty() {
+        let .Ok(whole) = (try regex.Matcher.compile("^(?:${f.rules.pattern})$", regex.CompileOptions {})) else { return "Use the requested format." }
+        if !regex.is_match(whole, value) { return "Use the requested format." }
     }
-    if f.rules.forbidden_starts.any({ prefix => value.starts_with(prefix) }) { return "Use a different start." }
-    if f.rules.forbidden_ends.any({ suffix => value.ends_with(suffix) }) { return "Use a different ending." }
-    if !f.rules.mask.is_empty() {
-        if value.len() != f.rules.mask.len() { return "Use the requested format." }
-        for i in 0..value.len() {
-            let c = value.byte(i)
-            let matches = match f.rules.mask.byte(i) {
-                '#' => std.text.is_ascii_digit(c),
-                'A' => std.text.is_ascii_upper(c),
-                'a' => std.text.is_ascii_lower(c),
-                _ => c == f.rules.mask.byte(i),
-            }
-            if !matches { return "Use the requested format." }
-        }
-    } else if f.kind == "tel" {
+    if f.kind == "tel" {
         let digits = false
         for i in 0..value.len() {
             let c = value.byte(i)
@@ -176,13 +162,8 @@ priv fn field_error(f: Field, value: str) -> str {
         }
         if !digits { return "Enter a valid phone number." }
     }
-    if f.charset == "ip" && (try std.sys.IpAddr.parse(value)).is_err() { return "Enter a valid IP address." }
-    if f.charset == "uuid" && (try std.Uuid.parse(value)).is_err() { return "Enter a valid UUID." }
-    if f.charset == "json" && (try std.json.Doc.parse(value)).is_err() { return "Enter valid JSON." }
-    if !f.openings.is_empty() {
-        let matched = false
-        for opening in f.openings { if value.starts_with(opening) { matched = true } }
-        if !matched { return "Start with ${std.text.join(f.openings, " or ")}." }
+    if !f.openings.is_empty() && !f.openings.any({ opening => value.starts_with(opening) }) {
+        return "Start with ${std.text.join(f.openings, " or ")}."
     }
     for i in 0..value.len() {
         let c = value.byte(i)
@@ -190,7 +171,6 @@ priv fn field_error(f: Field, value: str) -> str {
         let digit = std.text.is_ascii_digit(c)
         let upper = c >= 'A' && c <= 'Z'
         match f.charset {
-            "ascii" => if c >= 128 { return "Use only ASCII characters." },
             "alpha" => if !letter { return "Use only the letters A to Z." },
             "alphanumeric" => if !letter && !digit { return "Use only the letters A to Z and numbers." },
             "slug" => if !letter && !digit && c != '-' && c != '_' { return "Use only letters, numbers, dashes and underscores." },
@@ -259,39 +239,9 @@ pub struct FieldRules {
     pub multiple: str = ""
     pub earliest: str = ""
     pub latest: str = ""
-    pub endings: Vec<str> = []
-    pub forbidden_starts: Vec<str> = []
-    pub forbidden_ends: Vec<str> = []
-    pub excluded: Vec<str> = []
-    pub mask: str = ""
+    pub pattern: str = ""
     pub message: str = ""
     pub required_value: str = ""
-}
-
-pub fn Field.length(move f: Field, n: u64) -> Field { f.min_length(n).limit(n) }
-
-pub fn Field.digits_between(move f: Field, min: u64, max: u64) -> Field {
-    f.format("digits").min_length(min).limit(max)
-}
-
-pub fn Field.ending_with(move f: Field, values: Vec<str>) -> Field {
-    f.rules.endings = values.clone()
-    f
-}
-
-pub fn Field.not_starting_with(move f: Field, values: Vec<str>) -> Field {
-    f.rules.forbidden_starts = values.clone()
-    f
-}
-
-pub fn Field.not_ending_with(move f: Field, values: Vec<str>) -> Field {
-    f.rules.forbidden_ends = values.clone()
-    f
-}
-
-pub fn Field.not_in(move f: Field, values: Vec<str>) -> Field {
-    f.rules.excluded = values.clone()
-    f
 }
 
 /// Allow up to this many fractional digits on a number.
@@ -305,55 +255,43 @@ pub fn Field.multiple_of(move f: Field, step: str) -> Field {
     f
 }
 
+/// The first and last date to allow, such as "2027-01-31". Either may be empty.
 pub fn Field.date_range(move f: Field, min: str, max: str) -> Field {
     f.rules.earliest = min.clone()
     f.rules.latest = max.clone()
     f
 }
 
-pub fn Field.after_or_equal(move f: Field, key: str) -> Field {
-    f.compare.insert("after_equal", key.clone())
+pub fn Field.greater_than(move f: Field, key: str, or_equal: bool = false) -> Field {
+    f.compare.insert(if or_equal { "at_least" } else { "greater" }, key.clone())
     f
 }
 
-pub fn Field.before_or_equal(move f: Field, key: str) -> Field {
-    f.compare.insert("before_equal", key.clone())
+pub fn Field.less_than(move f: Field, key: str, or_equal: bool = false) -> Field {
+    f.compare.insert(if or_equal { "at_most" } else { "less" }, key.clone())
     f
 }
 
-pub fn Field.greater_than(move f: Field, key: str, inclusive: bool = false) -> Field {
-    f.compare.insert(if inclusive { "at_least" } else { "greater" }, key.clone())
-    f
-}
-
-pub fn Field.less_than(move f: Field, key: str, inclusive: bool = false) -> Field {
-    f.compare.insert(if inclusive { "at_most" } else { "less" }, key.clone())
-    f
-}
-
+/// Required while another field holds this value, or while it does not.
 pub fn Field.required_if(move f: Field, key: str, value: str, unless: bool = false) -> Field {
     f.compare.insert(if unless { "unless" } else { "if" }, key.clone())
     f.rules.required_value = value.clone()
     f
 }
 
+/// Required while another field is filled, or while it is empty.
 pub fn Field.required_with(move f: Field, key: str, without: bool = false) -> Field {
     f.compare.insert(if without { "without" } else { "with" }, key.clone())
     f
 }
 
-pub fn Field.prohibits(move f: Field, key: str) -> Field {
-    f.compare.insert("prohibits", key.clone())
+/// A regular expression for the whole value. Write [0-9] for digits, as \d also matches those of other scripts.
+pub fn Field.matching(move f: Field, pattern: str) -> Field {
+    f.rules.pattern = pattern.clone()
     f
 }
 
-/// Match a fixed ASCII pattern. Use # for a digit, A for an uppercase
-/// letter and a for a lowercase letter. Other characters are literals.
-pub fn Field.pattern(move f: Field, mask: str) -> Field {
-    f.rules.mask = mask.clone()
-    f
-}
-
+/// What to say when a filled value breaks any rule of this field.
 pub fn Field.message(move f: Field, text: str) -> Field {
     f.rules.message = text.clone()
     f
@@ -361,7 +299,7 @@ pub fn Field.message(move f: Field, text: str) -> Field {
 
 priv fn Field.rules_valid(f: Field) -> bool {
     let r = f.rules
-    if !std.text.is_ascii(r.mask) || r.mask.contains("\n") || r.mask.contains("\r") { return false }
+    if !r.pattern.is_empty() && (try regex.Matcher.compile("^(?:${r.pattern})$", regex.CompileOptions {})).is_err() { return false }
     if f.max_length > 0 && f.min_chars > f.max_length { return false }
     if r.places > 28 || (r.places > 0 && f.kind != "number") { return false }
     if !r.multiple.is_empty() {
@@ -389,7 +327,6 @@ priv fn comparison_error(f: Field, value: str, rule: str, label: str, expected: 
     if rule == "same" && value != expected { return "This must match $label." }
     if value.is_empty() || expected.is_empty() { return "" }
     match rule {
-        "prohibits" => return "Leave this empty when $label is filled.",
         "different" => if value == expected { return "This must be different from $label." },
         "after" => if value <= expected { return "This must be after $label." },
         "before" => if value >= expected { return "This must be before $label." },
@@ -408,31 +345,14 @@ priv fn comparison_error(f: Field, value: str, rule: str, label: str, expected: 
     ""
 }
 
+// The same rule for the browser, which also expects it to cover the whole value.
 priv fn input_pattern(f: Field) -> str {
-    if !f.rules.mask.is_empty() {
-        let pattern = ""
-        for i in 0..f.rules.mask.len() {
-            let c = f.rules.mask.byte(i)
-            if c >= 128 { return "" }
-            match c {
-                '#' => pattern.push("[0-9]"),
-                'A' => pattern.push("[A-Z]"),
-                'a' => pattern.push("[a-z]"),
-                _ => {
-                    if c is '^' | '$' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\' | '/' { pattern.push("\\") }
-                    pattern.push_ascii(std.text.Ascii(c))
-                },
-            }
-        }
-        return pattern
-    }
-    if f.kind == "tel" { return "\\+?[ .\\(\\)\\-\\/]*[0-9][0-9 .\\(\\)\\-\\/]*" }
+    if !f.rules.pattern.is_empty() { return f.rules.pattern.clone() }
     match f.charset {
         "digits" => "[0-9]+",
         "alpha" => "[A-Za-z]+",
         "alphanumeric" => "[A-Za-z0-9]+",
         "slug" => "[A-Za-z0-9_\\-]+",
-        "ascii" => "[\\x00-\\x7F]+",
         _ => "",
     }
 }

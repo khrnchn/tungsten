@@ -208,14 +208,14 @@ pub fn Field.different_from(move f: Field, key: str) -> Field {
 }
 
 /// Later than another field of the same date or time kind.
-pub fn Field.after(move f: Field, key: str) -> Field {
-    f.compare.insert("after", key.clone())
+pub fn Field.after(move f: Field, key: str, or_equal: bool = false) -> Field {
+    f.compare.insert(if or_equal { "after_equal" } else { "after" }, key.clone())
     f
 }
 
 /// Earlier than another field of the same date or time kind.
-pub fn Field.before(move f: Field, key: str) -> Field {
-    f.compare.insert("before", key.clone())
+pub fn Field.before(move f: Field, key: str, or_equal: bool = false) -> Field {
+    f.compare.insert(if or_equal { "before_equal" } else { "before" }, key.clone())
     f
 }
 

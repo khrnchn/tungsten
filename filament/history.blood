@@ -29,7 +29,7 @@ priv fn page_section(heading: str, about: str, action: str, content: str) -> str
 }
 
 priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Record, step: str, post: bool, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { marrow.Error } {
+    -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     if !r.can(s,.History,row) { return denied(app.panel,s) }
     if step.is_empty() {
         if post { return http.Response.status(405) }
@@ -60,7 +60,7 @@ priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Recor
             errors.push("${f.label} does not apply with the other values of this record.")
         }
     }
-    let invalid = validate(fields,proposed)
+    let invalid = validate(fields,proposed,row.values)
     for key in invalid.keys_view() { errors.push(invalid.get(key) ?? "") }
     if !errors.is_empty() { return undo_page(app,r,s,row,change,.Some(selected),errors)? }
     write_row(mut app,r,s,row,proposed,"undone",.Edit)?
@@ -228,7 +228,10 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
         return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first, including any in the trash.")
     }
     if step == "purge" {
+        let files: Vec<StoredFile> = []
+        for row in selected { files.append_move(record_files(app,r,row)?) }
         app.schema.delete(r.slug,selected) catch { e => return failed_write(app.panel,s,e) }
+        app.loose.append_move(move files)
         return finish(mut app, "purged", "${selected.len()} from ${r.plural}", "${r.base()}/trash")
     }
     let inputs = hidden("csrf",s.csrf)

@@ -16,7 +16,7 @@ priv fn assistant_app() -> Application needs { sql.Db } fails { marrow.Error, st
             field("skills", "Skills", "checkboxes").options(["a", "b"]).option_labels(["Art", "Biology"]),
             field("about", "About", "markdown"),
         ],
-        columns: [column("name", "Name").searchable(), column("pin", "Pin"), column("points", "Points")],
+        columns: [column("name", "Name").searchable(), column("trace", "Trace"), column("points", "Points")],
     })
     seeded_app(panel, [
         marrow.Write { table: "members", values: panel_values("name=Mia&email=mia%40example.com&pin=pin-1234&trace=trace-99&points=30&active=1&tags=%5B%22vip%22%5D&skills=%5B%22a%22%5D") },
@@ -113,6 +113,19 @@ test "reading stays inside the scope and never shows private fields" {
             assert use_tool(app, admin, "list_records", "{\"resource\":\"members\",\"sort\":\"$name\"}")?.text.starts_with("Error")
             assert use_tool(app, admin, "create_record", "{\"resource\":\"members\",\"values\":[{\"field\":\"$name\",\"value\":\"1\"}]}")?.text.starts_with("Error: members has no field")
         }
+    }
+}
+
+test "password fields stay out of lists, exports and data" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = assistant_app()?
+        let viewer = panel_actor("Viewer")
+        for path in ["/admin/members", "/admin/members/1", "/admin/members/export", "/admin/members/data"] {
+            let response = served(mut app, viewer, path, false, [])
+            assert response.status == 200 && !panel_body(response).contains("pin-1234")
+        }
+        app.panel.resources[3].columns.push(column("pin", "Pin"))
+        assert !app.panel.valid()
     }
 }
 
@@ -460,5 +473,80 @@ test "a conversation ends with its session" {
                 assert exchange(state, "POST", ending, next, back).status == 303
             }
         }
+    }
+}
+
+test "questions are limited for an account, not for a conversation or a session" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = assistant_app()?
+        let a = awake()
+        let handed: u64 = 0
+        for i in 0u64..60 {
+            let s = asker("Viewer", 1 + i % 3)
+            let _ = sent(mut a, mut app, s, "do=ask&text=Hi")
+            while a.next_job() is .Some(_) { handed += 1 }
+            let _ = sent(mut a, mut app, s, if i % 2 == 0 { "do=clear" } else { "do=stop" })
+        }
+        assert handed == QUESTIONS
+        let refused = sent(mut a, mut app, asker("Viewer", 9), "do=ask&text=One+more")
+        assert refused.status == 429 && panel_body(refused).contains("Too many questions. Please try again in 600 seconds.")
+        assert panel_body(refused).contains("One more</textarea>") && a.next_job().is_none()
+        // The filters of a list draw on the same number, and other accounts have their own.
+        let r = app.panel.resources[1].clone()
+        assert sentence_page(mut a, app, r, asker("Viewer"), true, panel_values("text=drafts"))?.status == 429
+        assert sent(mut a, mut app, asker("Editor", 20), "do=ask&text=Hi").status == 303
+        let later = Session { now: "2027-01-01T08:10:00Z", ..asker("Viewer", 9) }
+        assert sent(mut a, mut app, later, "do=ask&text=Hi").status == 303
+    }
+}
+
+test "requests that nobody waits for are never sent, and the queue has an end" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = assistant_app()?
+        let a = awake()
+        let s = asker("Viewer")
+        let r = app.panel.resources[1].clone()
+        for ending in ["do=stop", "do=clear"] {
+            let _ = sent(mut a, mut app, s, "do=ask&text=Hi")
+            let .Some(job) = a.next_job() else { fail NotFound {} }
+            assert a.awaits(job)
+            let _ = sent(mut a, mut app, s, ending)
+            assert !a.awaits(job)
+        }
+        let _ = sentence_page(mut a, app, r, s, true, panel_values("text=drafts"))?
+        let .Some(first) = a.next_job() else { fail NotFound {} }
+        let _ = sentence_page(mut a, app, r, s, true, panel_values("text=published"))?
+        assert !a.awaits(first) && a.awaits(a.jobs[0])
+        a.sentences.clear()
+        assert a.next_job().is_none()
+        for i in 0..WAITING_JOBS {
+            assert sent(mut a, mut app, Session { id: 100 + i, account: Account { id: 100 + i, ..s.account.clone() }, ..s.clone() }, "do=ask&text=Hi").status == 303
+        }
+        let full = sent(mut a, mut app, s, "do=ask&text=Hi")
+        assert full.status == 429 && panel_body(full).contains("The assistant is busy.") && a.jobs.len() == WAITING_JOBS
+        assert sentence_page(mut a, app, r, s, true, panel_values("text=drafts"))?.status == 429
+        let _ = a.next_job()
+        assert sent(mut a, mut app, s, "do=ask&text=Hi").status == 303
+    }
+}
+
+test "discarding a proposal that is no longer open changes nothing" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = assistant_app()?
+        let a = awake()
+        let s = asker("Editor")
+        let change = calls("update_record", "{\"resource\":\"posts\",\"id\":1,\"values\":[{\"field\":\"title\",\"value\":\"Renamed\"}]}")
+        let _ = sent(mut a, mut app, s, "do=ask&text=Rename+post+one")
+        let id = proposal_id(answered(mut a, mut app, s, change)?)
+        assert sent(mut a, mut app, s, "do=confirm&id=$id").status == 303
+        assert rows(app, "posts")?[0].revision == 2
+        for stale in ["$id", "0", "999", ""] {
+            let refused = sent(mut a, mut app, s, "do=discard&id=$stale")
+            assert refused.status == 409 && panel_body(refused).contains("This proposal is no longer open.")
+        }
+        let after = panel_body(assistant_page(mut a, mut app, s, false, []))
+        assert after.contains("Confirmed") && !after.contains("Discarded")
+        let _ = sent(mut a, mut app, s, "do=ask&text=Thanks")
+        assert (a.next_job() ?? { fail NotFound {} }).body.contains("The user confirmed this proposal")
     }
 }

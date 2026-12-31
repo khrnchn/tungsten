@@ -38,6 +38,8 @@ pub struct Field {
     pub controller: str = ""
     pub expected: str = ""
     pub locked: bool = false
+    // Its options are the records of a parent that this user may see.
+    linked: bool = false
     pub initial: str = ""
     pub saved: bool = true
     pub many: bool = false
@@ -59,6 +61,7 @@ pub struct Field {
     pub distinct: bool = false
     pub media: Vec<str> = []
     pub file_bytes: u64 = FILE_BYTES
+    // Set for one page: the address and the saved files of its record.
     priv file_path: str = ""
     priv related_path: str = ""
     pub copy_text: bool = false
@@ -66,11 +69,14 @@ pub struct Field {
     pub row_title: str = ""
     pub cloned: bool = false
     pub display: Column = Column { name: "", label: "" }
+    priv file_stored: str = ""
 }
 
 /// Kinds: text, textarea, markdown, email, url, tel, number, range, password,
 /// date, time, datetime-local, color, checkbox, toggle, select, radio, buttons,
 /// checkboxes, tags, keyvalue, repeater, file, image and hidden. Any other kind is plain text.
+/// A password is stored as an Argon2id hash and never shown again. Left blank
+/// in an edit form, it stays as it is.
 pub fn field(name: str, label: str, kind: str) -> Field {
     let grouped = kind == "keyvalue" || kind == "repeater"
     let children: Vec<Field> = []
@@ -513,8 +519,9 @@ priv fn render_choice(f: Field, id: str, name: str, attrs: str, value: str) -> s
 priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> str {
     let attrs = field_attrs(f, id, error)
     if f.upload() {
-        if !value.is_empty() { attrs = field_attrs(Field { mandatory: false, ..f.clone() }, id, error) }
-        return upload_control(f,id,name,value,!error.is_empty(),attrs)
+        // The browser must not insist on a new file where one is stored.
+        if !f.file_stored.is_empty() { attrs = field_attrs(Field { mandatory: false, ..f.clone() }, id, error) }
+        return upload_control(f, name, value, " id=\"$id\"$attrs")
     }
     if f.multi() || f.single_choice() { return render_choice(f, id, name, attrs, value) }
     if f.boolean() {

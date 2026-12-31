@@ -101,6 +101,10 @@ priv fn hash_from(done: Vec<PasswordHash>, password: str, against: str) -> str f
 }
 
 const TRY_WINDOW: i64 = 60
+// For browsers that no account knows yet, all together. Enough failures still
+// shut those out for the rest of the minute. That is the price of a bound on the
+// hashing, which at about 10 ms a try can take 3 of every 60 seconds.
+const PANEL_TRIES: i64 = 300
 
 // Count one try against every subject before the slow password check, so that
 // parallel requests cannot slip past a limit. Returns how many seconds to wait
@@ -160,7 +164,7 @@ pub fn Accounts.sign_in(a: Accounts, sent: Credentials, now: i64, done: Vec<Pass
     let email = std.text.lower(sent.email.trim())
     let found = a.schema.query("panel_accounts").filter("email", email).filter("disabled", "0").first()?
     let device = a.schema.query("panel_devices").filter("token", digest(sent.device)).first()?
-    let subjects: Vec<(str, i64)> = [("panel", 12), ("email ${digest(email)}", 5)]
+    let subjects: Vec<(str, i64)> = [("panel", PANEL_TRIES), ("email ${digest(email)}", 5)]
     if device is .Some(d) && found is .Some(row) && d.values.lookup("account") == .Some("${row.id}") && number_in(d, "expires") > now {
         subjects = [("device ${d.id}", 5)]
     }

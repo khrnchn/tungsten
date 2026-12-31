@@ -31,18 +31,21 @@ cd tungsten
 make run
 ```
 
-Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one account per role and prints their passwords in the terminal, once. They go with the demo data in `.build/panel.db`. Delete that file to start again with new ones.
+Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one account per role and prints their passwords in the terminal, once. They go with the demo data in `.build/panel.db`. Delete that file and the folder `.build/panel.db.uploads` to start again with new ones.
 
 | Variable | What it sets |
 | --- | --- |
 | `FILAMENT_ADMIN_KEY` | Setup key for the first administrator, see below. One is made up and printed if this is empty |
 | `FILAMENT_PORT` | Port, 8789 by default |
 | `FILAMENT_DATA` | Path of the SQLite database |
+| `FILAMENT_UPLOADS` | Folder of uploaded files, the database path with `.uploads` added by default |
 | `FILAMENT_SEED` | Set to `0` to start without demo data and demo accounts |
 | `FILAMENT_AI_KEY` | Key of your AI provider. Without one the assistant is off |
 | `FILAMENT_AI_PROVIDER` | `gemini`, `anthropic` or `openai`, `gemini` by default. `openai` also covers servers that speak its chat completions format |
 | `FILAMENT_AI_MODEL` | Model to ask. Only `openai` has no default |
 | `FILAMENT_AI_URL` | Address to post requests to, if it is not the provider's own. It must use HTTPS |
+
+The database stores the names of uploaded files, and the folder holds the files themselves. To back up, stop the panel and copy the database and that folder together. Restore both from the same copy: the panel deletes files at the start that no record names.
 
 ## Accounts and roles
 
@@ -69,7 +72,7 @@ Use `.only("Editor", "owner", .Me)` to show people nothing but records that hold
 
 ## The assistant
 
-Set `FILAMENT_AI_KEY` and the panel gets an Assistant page. It reads what the signed-in account may read, and the policies above decide every step. A change waits as a proposal that shows each field before and after, and only the person who asked can confirm it, once and within ten minutes. Conversations stay in memory and end with the session.
+Set `FILAMENT_AI_KEY` and the panel gets an Assistant page. It reads what the signed-in account may read, and the policies above decide every step. A change waits as a proposal that shows each field before and after, and only the person who asked can confirm it, once and within ten minutes. Conversations stay in memory and end with the session. An account may ask 20 questions in ten minutes, counting the sentences above lists.
 
 Questions, and the records needed to answer them, go to the provider you chose. Your account ID and role go along. Passwords, hidden inputs, other accounts, sessions and notifications never do.
 
@@ -101,21 +104,21 @@ app.schema.query("projects").filter("status", "Active").between("budget", "5000"
 
 ## What works
 
-- **Tables:** search, sort, filters, grouping, totals, inline editing, column types, paging and CSV export
-- **Forms:** tabs, sections, repeaters, tags, multi-selects, markdown, fields that depend on other fields, and validation on the server
-- **Actions:** custom actions that ask for input, bulk actions, replicate and CSV import
-- **Resources:** relation tables with attach and detach, trash and restore, and a policy per role and record
+- **Tables:** search, sort, filters, list tabs, groups that collapse, totals, inline editing, reordering, column types, paging, and CSV or Excel export with the columns you choose
+- **Forms:** tabs, sections, repeaters, tags, multi-selects, markdown, file and image uploads, fields that depend on other fields, and validation on the server
+- **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
+- **Resources:** relation tables in tabs with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
 - **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters
 - **Panel:** notifications, navigation groups and badges, accent color, light and dark themes, and search across all resources
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
-Not here yet: file uploads, a rich text editor, nested repeaters, password reset by email, two-factor sign-in, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
+Not here yet: a rich text editor, nested repeaters, password reset by email, two-factor sign-in, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
 
 ## Before you use it
 
-Do not put this on the internet. It listens on your own machine only and has no HTTPS. Passwords are stored as Argon2id hashes and session tokens as SHA-256, but Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
+Do not put this on the internet. It listens on your own machine only and has no HTTPS. Passwords, also those in password fields of your resources, are stored as Argon2id hashes and session tokens as SHA-256, but Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
 
 ## Development
 

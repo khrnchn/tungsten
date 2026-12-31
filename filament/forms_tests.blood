@@ -355,6 +355,11 @@ test "text rules and comparisons between fields" {
         field("a", "A", "date").after("code"),
     ]
     assert !fields_valid([field("terms", "Terms", "checkbox").unsaved(), field("a", "A", "text").visible_when("terms", "1")])
+    let kind = field("kind", "Kind", "select").options(["a", "b"])
+    let extra = field("extra", "Extra", "text").visible_when("kind", "b")
+    assert fields_valid([kind.clone(), extra.clone()])
+    // A misspelled field, or one that only follows later, would hide this one for good.
+    assert !fields_valid([kind.clone(), extra.clone().visible_when("knid", "b")]) && !fields_valid([extra, kind])
     for mistake in mistakes { assert !fields_valid([mistake.clone(), field("code", "Code", "text")]) }
 }
 

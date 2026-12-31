@@ -14,7 +14,7 @@ pub fn Field.repeat_grid(move f: Field, columns: u64) -> Field {
 priv fn entry_text(f: Field, value: str) -> str {
     let nothing = "<p class=\"fi-in-placeholder\">-</p>"
     if value.is_empty() { return nothing }
-    if f.upload() { return upload_links(f,value,f.file_path) }
+    if f.upload() { return upload_entry(f, value) }
     if f.boolean() {
         return if value == "1" { "<div class=\"fi-in-icon\">${icon("o-check-circle", "lg", "fi-color fi-color-success fi-text-color-600 dark:fi-text-color-600")}<span class=\"fi-sr-only\">Yes</span></div>" }
             else { "<div class=\"fi-in-icon\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-text-color-500 dark:fi-text-color-600")}<span class=\"fi-sr-only\">No</span></div>" }

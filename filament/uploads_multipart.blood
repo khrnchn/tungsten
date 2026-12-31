@@ -1,6 +1,8 @@
 namespace filament
 
-const FORM_BYTES: u64 = 4_194_304
+// All files of one form together, and a whole form with its text.
+const FILES_BYTES: u64 = 4_194_304
+const FORM_BYTES: u64 = 4_456_448
 const FILE_BYTES: u64 = 2_097_152
 
 priv struct FilePart {
@@ -63,7 +65,7 @@ priv fn disposition(line: str) -> (str, Option<str>) fails { FormError } {
 }
 
 priv fn multipart(content: str, body: [u8]) -> Submission fails { FormError } {
-    let large = FormError { message: "Use up to 256 parts, 16 files, 2 MiB per file and 4 MiB total.", status: 413 }
+    let large = FormError { message: "Send at most 256 values and 16 files, 4 MB in total.", status: 413 }
     if body.len() > FORM_BYTES || content.len() > 256 { fail large }
     let bad = FormError { message: "Missing or invalid multipart boundary." }
     for ch in content.chars() { if ch < 32 || ch >= 127 { fail bad } }
@@ -134,8 +136,8 @@ priv fn multipart(content: str, body: [u8]) -> Submission fails { FormError } {
             if form.params.contains(field) { fail invalid }
             let _ = seen.insert(field.clone())
             if filename.is_empty() && data.len() == 0 { continue }
-            if filename.is_empty() || data.len() == 0 { fail FormError { message: "Choose a nonempty file with a name." } }
-            if form.files.len() >= 16 || data.len() > FILE_BYTES { fail large }
+            if filename.is_empty() { fail FormError { message: "Choose a file with a name." } }
+            if form.files.len() >= 16 { fail large }
             form.files.push(FilePart { field, name: filename, data: data.to_vec() })
         } else {
             if !seen.insert(field.clone()) { fail FormError { message: "Duplicate form field." } }

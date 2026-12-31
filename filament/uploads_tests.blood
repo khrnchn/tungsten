@@ -36,7 +36,9 @@ test "uploads reject ambiguous boundaries, duplicate names, paths and malformed 
     let part = "$head; filename=\"x.txt\"\r\n\r\n"
     let empty = multipart(MULTIPART_TEST,"$head; filename=\"\"\r\n\r\n\r\n--abc--")?
     assert empty.files.is_empty()
-    for body in ["$part${std.text.repeat("x",FILE_BYTES+1)}\r\n--abc--", "${std.text.repeat("${part}x\r\n",17)}--abc--",
+    // The field refuses a large file with a message, so the parser lets it through.
+    assert multipart(MULTIPART_TEST,"$part${std.text.repeat("x",FILE_BYTES+1)}\r\n--abc--")?.files.len() == 1
+    for body in ["${std.text.repeat("${part}x\r\n",17)}--abc--",
         "${std.text.repeat("$head; filename=\"\"\r\n\r\n\r\n",257)}--abc--", std.text.repeat("x",FORM_BYTES+1)] {
         assert (try multipart(MULTIPART_TEST,body)).err().get()?.status == 413
     }
@@ -78,6 +80,15 @@ test "uploads are private, policy checked, removable and collected only after th
         let values = panel_values("name=Test&team=Private")
         assert dispatch(mut app,viewer,"$path/create",true,values,[doc.clone()])?.status == 403
         assert dispatch(mut app,user,"$path/create",true,values,[doc.clone(),doc.clone(),doc.clone()])?.status == 422
+        for (name, data, why) in [("a.txt", "", "“a.txt” is empty."), ("a.png", "text", "“a.png” is not a valid JPEG, PNG, PDF or plain text file."),
+            ("a.txt", std.text.repeat("x",FILE_BYTES+1), "“a.txt” is larger than 2 MB.")] {
+            let refused = dispatch(mut app,user,"$path/create",true,values,[FilePart { field: "doc", name: name.clone(), data: std.bytes.of_str(data) }])?
+            assert refused.status == 422 && panel_body(refused).contains(why)
+        }
+        // The form comes back without files, so it names the ones to choose again.
+        let again = panel_body(dispatch(mut app,user,"$path/create",true,panel_values("team=Private"),[doc.clone()])?)
+        assert again.contains("Name is required.") && again.contains("Choose 月 &quot;x&quot;&lt;.txt again.")
+        let _ = std.mem.take(mut app.loose)
         collect_uploads(app,r)?
         assert std.sys.Fs.list(folder)?.is_empty()
         assert dispatch(mut app,user,"$path/create",true,values,[doc,photo])?.status == 303
@@ -99,6 +110,8 @@ test "uploads are private, policy checked, removable and collected only after th
         let preview = dispatch(mut app,user,"$path/1/files/${avatar.key}",false,panel_values("preview=1"))?
         assert (preview.header("Content-Disposition") ?? "").starts_with("inline;")
         assert dispatch(mut app,user,"$path/1/edit",true,panel_values("revision=1&doc=forged"))?.status == 400
+        let ticked = panel_body(dispatch(mut app,user,"$path/1/edit",true,panel_values("revision=1&team=Private&remove.doc.${item.key}=1"),[])?)
+        assert ticked.contains("name=\"remove.doc.${item.key}\" value=\"1\" checked") && ticked.contains("name=\"remove.avatar.${avatar.key}\" value=\"1\">")
         assert dispatch(mut app,user,"$path/1/edit",true,panel_values("revision=1&name=Test&team=Private&remove.doc.${item.key}=1&remove.avatar.${avatar.key}=1"))?.status == 303
         let other = "$folder/${std.text.repeat("a",48)}"
         std.sys.write_text(other,"unrelated")?
@@ -151,8 +164,24 @@ test "uploads pass through the router with origin, login, CSRF and revision chec
         assert download.status == 200 && download.body_text()? == "data"
         assert download.header("X-Content-Type-Options") == .Some("nosniff")
         let edit = http.TestReq.post("/admin/notes/1/edit").host("127.0.0.1:9000").header("Content-Type",MULTIPART_TEST).header("Cookie",me)
-        assert upload_request(state,edit.body_text(body)).status == 409
+        assert upload_request(state,edit.clone().body_text(body)).status == 409
         assert std.sys.Fs.list(folder)?.len() == 1
+        // An owned file that no record names shows whether a request read the whole table.
+        let orphan = std.text.repeat("a",48)
+        std.sys.write_text("$folder/$orphan","old")?
+        let _ = sql"insert into panel_uploads (token, resource, field) values ($orphan, 'notes', 'doc')".exec()?
+        let revised = "$head\"revision\"\r\n\r\n1\r\n${body.replace("; filename=\"notes.txt\"","; filename=\"\"").replace("\r\n\r\ndata\r\n","\r\n\r\n\r\n")}"
+        assert upload_request(state,edit.clone().body_text(revised)).status == 303
+        assert upload_request(state,edit.clone().body_text(revised)).status == 409
+        assert std.sys.Fs.list(folder)?.len() == 2
+        assert upload_request(state,edit.body_text(revised.replace("\r\n1\r\n$head","\r\n2\r\n$head").replace("$head\"name\"","$head\"remove.doc.$key\"\r\n\r\n1\r\n$head\"name\""))).status == 303
+        state.with { mut run =>
+            assert run.app.loose.is_empty()
+            assert rows(run.app,"notes")?[0].values.get("doc")? == ""
+            collect_uploads(run.app,run.app.panel.resources[0])?
+        }
+        // The history still names the removed file.
+        assert std.sys.Fs.list(folder)?.len() == 1 && std.sys.Fs.exists("$folder/$key")?
     }
 }
 
@@ -188,5 +217,86 @@ test "uploads never serve a symlink or content changed after the save" {
         app.schema.delete("files",[row.clone()])?
         collect_uploads(app,r)?
         assert std.sys.Fs.lstat(target)?.kind is .Symlink && std.sys.Fs.read_text(other)? == "<svg>"
+    }
+}
+
+test "uploads are removed when the assistant deletes its record for good" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = dir.join("private")?
+        let app = Panel { brand: "Test", resources: [Resource {
+            slug: "notes", title: "name", singular: "Note", plural: "Notes",
+            fields: [field("name", "Name", "text").required(), field("doc", "File", "file")],
+            columns: [column("name", "Name")],
+        }] }.start()?
+        app.open_uploads(folder)?
+        app.assistant = awake()
+        let hash = password_hash(OWNER_PASSWORD, "$$argon2id$$v=19$$m=19456,t=2,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$")?
+        let _ = app.accounts.schema.save("panel_accounts", 0, 0, marrow.values([
+            ("name", "Ada"), ("email", "ada@example.com"), ("role", "Administrator"), ("password", hash),
+        ]))?
+        let doc = FilePart { field: "doc", name: "a.txt", data: std.bytes.of_str("private") }
+        assert dispatch(mut app, panel_actor("Administrator"), "/admin/notes/create", true, panel_values("name=One"), [doc])?.status == 303
+        let state = std.sync.Mutex.new(Runtime { gate: Gate { setup_key: "", port: 9000 }, app })
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=ada%40example.com&password=correct+horse+battery"), "filament_9000")
+        let csrf = csrf_of(exchange(state, "GET", "/admin/notes/create", me, "").body)
+        assert exchange(state, "POST", "/admin/assistant", me, "csrf=$csrf&do=ask&text=Delete+it").status == 303
+        // exchange hands the waiting request to a closed queue, so play the provider directly.
+        state.with { mut run =>
+            for id in run.app.assistant.conversations.keys_view().to_vec() {
+                let talk = run.app.assistant.conversations.remove(id) ?? { continue }
+                talk.reply = .Some(assistant_reply("gemini", calls("delete_record", "{\"resource\":\"notes\",\"id\":1}")))
+                run.app.assistant.conversations.insert(id, talk)
+            }
+        }
+        let html = exchange(state, "GET", "/admin/assistant", me, "").body
+        assert exchange(state, "POST", "/admin/assistant", me, "csrf=$csrf&do=confirm&id=${proposal_id(html)}").status == 303
+        assert exchange(state, "GET", "/admin/notes/1", me, "").status == 404
+        assert std.sys.Fs.list(folder)?.is_empty()
+    }
+}
+
+priv fn send_note(state: std.sync.Mutex<Runtime>, me: str, csrf: str, path: str, revision: u64, name: str, code: str) -> http.TestRes
+    needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Random } {
+    let part = "--abc\r\nContent-Disposition: form-data; name="
+    let body = "$part\"csrf\"\r\n\r\n$csrf\r\n$part\"revision\"\r\n\r\n$revision\r\n$part\"name\"\r\n\r\n$name\r\n$part\"code\"\r\n\r\n$code\r\n$part\"doc\"; filename=\"$name.txt\"\r\n\r\ndata\r\n--abc--\r\n"
+    upload_request(state,http.TestReq.post(path).host("127.0.0.1:9000").header("Content-Type",MULTIPART_TEST).header("Cookie",me).body_text(body))
+}
+
+test "uploads survive a stale edit and a password that is hashed outside the lock" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = dir.join("private")?
+        let app = Panel { brand: "Test", resources: [Resource {
+            slug: "notes", title: "name", singular: "Note", plural: "Notes",
+            fields: [field("name","Name","text").required(),field("code","Code","password"),field("doc","File","file").items(0,2)],
+            columns: [column("name","Name")],
+        }] }.start()?
+        app.open_uploads(folder)?
+        let hash = password_hash(OWNER_PASSWORD, "$$argon2id$$v=19$$m=19456,t=2,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$")?
+        let _ = app.accounts.schema.save("panel_accounts", 0, 0, marrow.values([
+            ("name","Editor"),("email","editor@example.com"),("role","Editor"),("password",hash),
+        ]))?
+        let state = std.sync.Mutex.new(Runtime { gate: Gate { setup_key: "", port: 9000 }, app })
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state,"POST","/login","","email=editor%40example.com&password=correct+horse+battery"),"filament_9000")
+        let csrf = csrf_of(exchange(state,"GET","/admin/notes/create",me,"").body)
+        let part = "--abc\r\nContent-Disposition: form-data; name="
+        // The request runs twice, before and after the hash, and leaves one file.
+        assert send_note(state,me,csrf,"/admin/notes/create",0,"one","keypad 1").status == 303 && std.sys.Fs.list(folder)?.len() == 1
+        assert send_note(state,me,csrf,"/admin/notes/1/edit",1,"two","").status == 303 && std.sys.Fs.list(folder)?.len() == 2
+        let stale = send_note(state,me,csrf,"/admin/notes/1/edit",1,"three","")
+        let html = stale.body_text()?
+        assert stale.status == 409 && html.contains("Changed in the meantime") && html.contains("enctype=\"multipart/form-data\"")
+        assert html.contains("Choose three.txt again.") && html.contains(">one.txt</a>") && html.contains(">two.txt</a>")
+        assert std.sys.Fs.list(folder)?.len() == 2
+
+        let crowded = "$part\"csrf\"\r\n\r\n$csrf\r\n"
+        for i in 0..256 { crowded.push("$part\"extra.$i\"\r\n\r\n1\r\n") }
+        let refused = upload_request(state,http.TestReq.post("/admin/notes/create").host("127.0.0.1:9000").header("Content-Type",MULTIPART_TEST).header("Cookie",me).body_text("$crowded--abc--\r\n"))
+        assert refused.status == 413 && refused.body_text()?.contains("at most 256 values and 16 files at once.")
     }
 }

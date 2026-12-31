@@ -38,6 +38,8 @@ priv fn sentence_page(mut a: Assistant, app: Application, r: Resource, s: Sessio
         let error = if text.is_empty() { "Describe the records to show." }
             else if std.text.char_count(text) > SENTENCE_LENGTH { "Use at most $SENTENCE_LENGTH characters." } else { "" }
         if !error.is_empty() { return sentence_answer(app, r, s, view, text, error) }
+        let refused = count_question(mut a, s.account.id, now)
+        if !refused.is_empty() { return sentence_answer(app, r, s, view, text, refused, 429) }
         a.last_id += 1
         let (rules, tool) = sentence_request(app, r, s, fields)?
         a.jobs.retain { job => job.session != s.id || job.step > 0 }
@@ -62,10 +64,10 @@ priv fn sentence_page(mut a: Assistant, app: Application, r: Resource, s: Sessio
     }
 }
 
-priv fn sentence_answer(app: Application, r: Resource, s: Session, view: str, text: str, error: str) -> http.Response {
+priv fn sentence_answer(app: Application, r: Resource, s: Session, view: str, text: str, error: str, status: u16 = 422) -> http.Response {
     let form = sentence_form(r.base(), "${hidden("csrf", s.csrf)}${hidden("view", view)}", text, error)
     let back = "<a class=\"${btn("gray")}\" href=\"${r.base()}\">Back to ${esc(std.text.lower(r.plural))}</a>"
-    page(422, shell(app.panel, s, r.slug, r.plural, back, form, [("Filters", "")]))
+    page(status, shell(app.panel, s, r.slug, r.plural, back, form, [("Filters", "")]))
 }
 
 // The arguments are those of table_arguments, limited to the columns of this list.

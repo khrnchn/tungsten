@@ -112,7 +112,8 @@ test "panel rejects inaccessible parents, forged scope and malformed form values
         assert served(mut app, panel_actor("Administrator"), create, true, params).status == 422
         params.insert("board", "1")
         params.insert("team", "Private")
-        assert served(mut app, editor, create, true, params).status == 403
+        let outside = served(mut app, editor, create, true, params)
+        assert outside.status == 422 && panel_body(outside).contains("Your account can only save “Open” here.")
         params.insert("team", "Open")
         params.insert("title", " ")
         let invalid = served(mut app, editor, create, true, params)

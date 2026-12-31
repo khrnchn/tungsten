@@ -129,3 +129,23 @@ test "import resolves lists and refuses fields it cannot fill" {
         assert rows(app, "jobs")?.len() == 2
     }
 }
+
+test "an import preview names every value that must be unique and is not" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = import_fixture()?
+        app.panel.resources[1].fields.push(field("ref", "Ref", "text").unique())
+        app.panel.resources[1].fields.push(field("seat", "Seat", "number").unique())
+        app = app.panel.clone().start()?
+        let _ = app.schema.save("jobs", 0, 0, panel_values("name=Old&client=1&ref=R1&seat=5"))?
+        let editor = panel_actor("Editor")
+        let path = "/admin/jobs/import"
+        let head = "Name,Client,Ref,Seat\n"
+        let preview = served(mut app, editor, path, true, csv_input("${head}a,Teras,R1,\nb,Teras,R2,7\nc,Teras,R2,05\nd,Teras,,07\ne,Teras,,\n"))
+        let html = panel_body(preview)
+        assert preview.status == 422 && !html.contains("$path/run")
+        assert html.contains("Row 2, Ref: Another record already has this value.") && html.contains("Row 4, Ref: Row 3 has the same value.")
+        assert html.contains("Row 4, Seat: Another record already has this value.") && html.contains("Row 5, Seat: Row 3 has the same value.")
+        assert html.split("Row 2").len() == 2 && !html.contains("Row 3, ") && !html.contains("Row 6")
+        assert served(mut app, editor, path, true, csv_input("${head}a,Teras,R3,\nb,Teras,,8\nc,Teras,,\n")).status == 200
+    }
+}

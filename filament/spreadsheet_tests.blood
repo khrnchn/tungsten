@@ -45,19 +45,27 @@ test "spreadsheet chooser scopes rows, preserves filters and uses the requested 
         let viewer = panel_actor("Viewer")
         let path = "/admin/items/export/options"
         let form = panel_body(served(mut app,viewer,path,false,panel_values("filter_state=draft&sort=name")))
-        assert form.contains("Excel (.xlsx)") && form.contains("filter_state=draft") && !form.contains("Secret")
-        let pick = "view=filter_state%3Ddraft%26sort%3Dname&column.0=hot&column.1=name"
-        let csv = served(mut app,viewer,path,false,panel_values("format=csv&$pick"))
+        assert form.contains("Export Items</h2>") && form.contains("filter_state=draft") && !form.contains("Secret")
+        // The order of the inputs is the order of the columns. The state is left out but still filters.
+        let pick = "view=filter_state%3Ddraft%26sort%3Dname&column.hot=1&column.name=1&column.state=1&pick.name=1&pick.hot=1"
+        let csv = served(mut app,viewer,path,true,panel_values("format=csv&$pick"))
         assert panel_body(csv) == "Hot,Name\r\n0,One\r\n"
-        let excel = served(mut app,viewer,path,false,panel_values("format=xlsx&$pick"))
+        assert csv.header("Content-Disposition") == .Some("attachment; filename=\"items.csv\"")
+        let excel = served(mut app,viewer,path,true,panel_values("format=xlsx&$pick"))
         assert excel.header("Content-Type") == .Some(EXCEL_TYPE)
         let .Bytes(data) = excel.body else { fail marrow.Error.Invalid }
         assert read_workbook(data)? == panel_body(csv)
-        for query in ["column.0=secret", "column.0=name&column.1=name", "column.0="] {
-            assert served(mut app,viewer,path,false,panel_values("format=csv&$query")).status == 422
+        for query in ["column.secret=1&pick.secret=1", "column.name=1", "pick.name=1", ""] {
+            let refused = served(mut app,viewer,path,true,panel_values("format=csv&$query"))
+            assert refused.status == 422 && panel_body(refused).contains("Choose at least one column to export.")
         }
+        assert served(mut app,viewer,path,true,panel_values("format=pdf&$pick")).status == 400
+        let moved = panel_body(served(mut app,viewer,path,true,panel_values("$pick&move=name")))
+        assert moved.find("name=\"column.name\"")? < moved.find("name=\"column.hot\"")?
+        assert moved.contains("name=\"pick.hot\" value=\"1\" checked") && moved.contains("name=\"pick.state\" value=\"1\">")
         let denied = action_fixture()?
         assert served(mut denied,panel_actor("Editor"),"/admin/log/export/options",false,[]).status == 403
+        assert served(mut denied,panel_actor("Editor"),"/admin/log/export/options",true,panel_values("format=csv&$pick")).status == 403
     }
 }
 
@@ -86,9 +94,9 @@ test "spreadsheet rejects hidden columns and repeated shared text beyond the pre
         let viewer = panel_actor("Viewer")
         let path = "/admin/projects/export/options"
         let form = panel_body(served(mut app,viewer,path,false,panel_values("hide_tags=1")))
-        assert !form.contains("value=\"tags\"")
-        let query = panel_values("format=xlsx&view=hide_tags%3D1&column.0=tags")
-        assert served(mut app,viewer,path,false,query).status == 422
+        assert form.contains("name=\"pick.name\"") && !form.contains("name=\"pick.tags\"")
+        let query = panel_values("format=xlsx&view=hide_tags%3D1&column.tags=1&pick.tags=1")
+        assert served(mut app,viewer,path,true,query).status == 422
     }
     let book = zip.Archive.new()
     book.put("xl/workbook.xml","<workbook><sheets><sheet/></sheets></workbook>",.Deflated)?
@@ -96,4 +104,126 @@ test "spreadsheet rejects hidden columns and repeated shared text beyond the pre
     let row = "<row><c t=\"s\"><v>0</v></c></row>"
     book.put("xl/worksheets/sheet1.xml","<worksheet><sheetData>$row$row</sheetData></worksheet>",.Deflated)?
     assert (try read_workbook(book.to_bytes())).err().get()?.status == 413
+}
+
+test "spreadsheet export leaves out characters that XML cannot hold" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        let editor = panel_actor("Editor")
+        let made = served(mut app, editor, "/admin/posts/create", true, panel_values("title=Bell%07&board=1&team=Open&state=Draft"))
+        assert made.status == 303
+        let pick = "format=xlsx&view=&column.title=1&pick.title=1"
+        let file = served(mut app, editor, "/admin/posts/export/options", true, panel_values(pick))
+        let .Bytes(data) = file.body else { fail marrow.Error.Invalid }
+        assert file.status == 200 && read_workbook(data)?.contains("Bell\r\n")
+    }
+}
+
+test "spreadsheet import ignores phonetic text" {
+    let book = zip.Archive.new()
+    book.put("xl/workbook.xml", "<workbook><sheets><sheet/></sheets></workbook>", .Deflated)?
+    book.put("xl/sharedStrings.xml", "<sst><si><t>Name</t></si><si><t>東京</t><rPh sb=\"0\" eb=\"2\"><t>トウキョウ</t></rPh></si></sst>", .Deflated)?
+    book.put("xl/worksheets/sheet1.xml", "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c></row><row r=\"2\"><c r=\"A2\" t=\"s\"><v>1</v></c></row></sheetData></worksheet>", .Deflated)?
+    assert read_workbook(book.to_bytes())? == "Name\r\n東京\r\n"
+}
+
+test "spreadsheet import reads a date in any date format" {
+    let book = zip.Archive.new()
+    book.put("xl/workbook.xml", "<workbook><sheets><sheet/></sheets></workbook>", .Deflated)?
+    book.put("xl/styles.xml", "<styleSheet><numFmts><numFmt numFmtId=\"164\" formatCode=\"d/m/yyyy\"/></numFmts><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"164\"/></cellXfs></styleSheet>", .Deflated)?
+    book.put("xl/worksheets/sheet1.xml", "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>When</t></is></c></row><row r=\"2\"><c r=\"A2\" s=\"1\"><v>45351</v></c></row></sheetData></worksheet>", .Deflated)?
+    assert read_workbook(book.to_bytes())? == "When\r\n2024-02-29\r\n"
+}
+
+test "spreadsheet import errors name the rows of the workbook" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let app = import_fixture()?
+        let book = zip.Archive.new()
+        book.put("xl/workbook.xml", "<workbook><sheets><sheet/></sheets></workbook>", .Deflated)?
+        let cell = "<c t=\"inlineStr\"><is><t>"
+        book.put("xl/worksheets/sheet1.xml", "<worksheet><sheetData><row r=\"1\">${cell}Job</t></is></c>${cell}Client</t></is></c></row><row r=\"6\">${cell}New</t></is></c>${cell}Nobody</t></is></c></row></sheetData></worksheet>", .Deflated)?
+        let part = FilePart { field: "workbook", name: "input.xlsx", data: book.to_bytes() }
+        let html = panel_body(dispatch(mut app, panel_actor("Editor"), "/admin/jobs/import", true, [], [part])?)
+        assert html.contains("Fix these rows first")
+        assert html.contains("Row 6, Client: No record is titled") && !html.contains("Row 2")
+    }
+}
+
+test "spreadsheet import reads what a number format shows and refuses what it cannot" {
+    for (code, value, text) in [
+        ("yyyy-mm-dd h:mm:ss", "45351.4375", "2024-02-29T10:30"), ("yyyy-mm-dd h:mm:ss", "45351", "2024-02-29"),
+        ("[$$-409]d mmm yyyy;@", "45351.9", "2024-02-29"), ("mmm", "59", "1900-02-28"), ("h:mm AM/PM", "0.75", "18:00"),
+        ("General", "0.28999999999999998", "0.29"), ("#,##0.00 \"days\"", "1234.5", "1234.5"), ("[Red]0;0", "1E3", "1000"),
+        ("\\d0", "7", "7"), ("0", "12345678901234567890", "12345678901234567890"),
+    ] {
+        assert read_workbook(formatted_book(code, value)?)? == "Value\r\n$text\r\n"
+    }
+    for (code, value) in [("[h]:mm", "1.5"), ("d/m/yyyy", "60"), ("d/m/yyyy", "-1"), ("d/m/yyyy", "9999999"), ("d/m/yyyy", "0.5")] {
+        assert (try read_workbook(formatted_book(code, value)?)).err().get()?.message.starts_with("Cell A2 ")
+    }
+}
+
+priv fn formatted_book(code: str, value: str) -> Vec<u8> fails { zip.Error } {
+    let book = zip.Archive.new()
+    book.put("xl/workbook.xml", "<workbook><sheets><sheet/></sheets></workbook>", .Deflated)?
+    book.put("xl/styles.xml", "<styleSheet><numFmts><numFmt numFmtId=\"164\" formatCode=\"${esc(code)}\"/></numFmts><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"164\"/></cellXfs></styleSheet>", .Deflated)?
+    book.put("xl/worksheets/sheet1.xml", "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Value</t></is></c><c r=\"B1\" s=\"1\"/></row><row r=\"2\"><c r=\"A2\" s=\"1\"><v>$value</v></c></row></sheetData></worksheet>", .Deflated)?
+    book.to_bytes()
+}
+
+test "spreadsheet import says which cell or sheet is in the way" {
+    let path = "xl/worksheets/sheet1.xml"
+    for (sheets, cell, why) in [
+        ("<sheet/><sheet/>", "", "This workbook has 2 sheets."), ("<sheet/>", "<f>1</f><v>1</v>", "Cell B3 holds a formula."),
+        ("<sheet/>", "<v>#N/A</v>", "Cell B3 holds the error #N/A."),
+    ] {
+        let book = zip.Archive.new()
+        book.put("xl/workbook.xml", "<workbook><sheets>$sheets</sheets></workbook>", .Deflated)?
+        book.put(path, "<worksheet><sheetData><row r=\"3\"><c r=\"B3\" t=\"e\">$cell</c></row></sheetData></worksheet>", .Deflated)?
+        assert (try read_workbook(book.to_bytes())).err().get()?.message.starts_with(why)
+    }
+}
+
+test "spreadsheet import leaves empty rows out of the row limit" {
+    let book = zip.Archive.new()
+    book.put("xl/workbook.xml", "<workbook><sheets><sheet/></sheets></workbook>", .Deflated)?
+    let sheet = "<row r=\"2\"><c><v>1</v></c></row>${std.text.repeat("<row><c/></row>", 900)}<row><c><v>2</v></c></row>"
+    book.put("xl/worksheets/sheet1.xml", "<worksheet><sheetData>$sheet</sheetData></worksheet>", .Deflated)?
+    assert read_workbook(book.to_bytes())? == "\r\n1\r\n${std.text.repeat("\r\n", 900)}2\r\n"
+}
+
+test "spreadsheet chooser keeps the tab and the group of the list" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = seeded_app(demo_panel(),demo_data())?
+        let viewer = panel_actor("Viewer")
+        let list = "tab=held&group=client_id&group_dir=desc"
+        let html = panel_body(served(mut app,viewer,"/admin/projects/export/options",false,panel_values(list)))
+        assert html.contains("tab=held&amp;group=client_id&amp;group_dir=desc")
+        let whole = panel_body(served(mut app,viewer,"/admin/projects/export",false,panel_values(list)))
+        let names: Vec<str> = []
+        for line in whole.trim().split("\r\n") { names.push(line.split(",")[0].clone()) }
+        let params = panel_values("format=csv&column.name=1&pick.name=1")
+        params.insert("view",list)
+        let picked = panel_body(served(mut app,viewer,"/admin/projects/export/options",true,params))
+        assert names.len() > 2 && picked.trim() == std.text.join(names,"\r\n")
+    }
+}
+
+test "spreadsheet import checks unique values against the sheet and the records" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let app = import_fixture()?
+        for f in mut app.panel.resources[1].fields { if f.name == "name" { f.distinct = true } }
+        let _ = app.schema.save("jobs",0,0,panel_values("name=Old&client=1"))?
+        let cols: Vec<Column> = [column("name","Job"),column("client","Client")]
+        let data: Vec<marrow.Record> = []
+        for name in ["Old","New","New"] {
+            let values = panel_values("client=Teras")
+            values.insert("name",name.clone())
+            data.push(marrow.Record { id: 1, revision: 1, values })
+        }
+        let part = FilePart { field: "workbook", name: "input.xlsx", data: workbook("Jobs",cols,[],data)? }
+        let html = panel_body(dispatch(mut app,panel_actor("Editor"),"/admin/jobs/import",true,[],[part])?)
+        assert html.contains("Row 2, Job name: Another record already has this value.")
+        assert html.contains("Row 4, Job name: Row 3 has the same value.")
+    }
 }

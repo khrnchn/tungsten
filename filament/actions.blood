@@ -14,6 +14,11 @@ pub struct Action {
     pub danger: bool = false
     pub when_key: str = ""
     pub when_value: str = ""
+    pub symbol: str = ""
+    pub color: str = "gray"
+    pub hint: str = ""
+    pub hidden_if: Option<(str,str)> = .None
+    pub disabled_if: Option<(str,str)> = .None
     pub for_selection: bool = false
 }
 
@@ -32,9 +37,27 @@ pub fn Action.ask(move a: Action, move f: Field) -> Action {
 }
 
 pub fn Action.confirm(move a: Action, text: str) -> Action { Action { prompt: text.clone(), ..a } }
-pub fn Action.destructive(move a: Action) -> Action { Action { danger: true, ..a } }
+pub fn Action.destructive(move a: Action) -> Action { Action { danger: true, color: "danger", ..a } }
 pub fn Action.admin_only(move a: Action) -> Action { Action { admins_only: true, ..a } }
 pub fn Action.bulk(move a: Action) -> Action { Action { for_selection: true, ..a } }
+
+/// Icon and color show in menus. See icon_key for the names.
+pub fn Action.icon(move a: Action, name: str) -> Action { Action { symbol: name.clone(), ..a } }
+pub fn Action.tone(move a: Action, color: str) -> Action { Action { color: color.clone(), ..a } }
+pub fn Action.tooltip(move a: Action, hint: str) -> Action { Action { hint: hint.clone(), ..a } }
+/// Leave the action out while the record holds this value.
+pub fn Action.hidden_when(move a: Action, key: str, value: str) -> Action {
+    Action { hidden_if: .Some((key.clone(),value.clone())), ..a }
+}
+/// Show the action but refuse it while the record holds this value.
+pub fn Action.disabled_when(move a: Action, key: str, value: str) -> Action {
+    Action { disabled_if: .Some((key.clone(),value.clone())), ..a }
+}
+
+priv fn disabled(a: Action, row: marrow.Record) -> bool {
+    let .Some(rule) = a.disabled_if else { return false }
+    (row.values.get(rule.0) ?? "") == rule.1
+}
 
 /// Offer the action only while the record holds this value.
 pub fn Action.only_when(move a: Action, key: str, value: str) -> Action {
@@ -49,6 +72,7 @@ pub fn Action.changes(a: Action) -> Map<str,str> {
 }
 
 priv fn applies(a: Action, row: marrow.Record) -> bool {
+    if a.hidden_if is .Some(rule) && (row.values.get(rule.0) ?? "") == rule.1 { return false }
     if !a.when_key.is_empty() && (row.values.get(a.when_key) ?? "") != a.when_value { return false }
     if !a.inputs.is_empty() { return true }
     let changes = a.changes()
@@ -60,6 +84,11 @@ priv fn applies(a: Action, row: marrow.Record) -> bool {
 
 priv fn valid_action(a: Action, names: Set<str>) -> bool {
     let changes = a.changes()
+    if !a.symbol.is_empty() && icon_shape(a.symbol).is_empty() { return false }
+    if !["gray","primary","success","danger","info","warning"].to_vec().contains(a.color) { return false }
+    for rule in [a.hidden_if.clone(),a.disabled_if.clone()] {
+        if rule is .Some(pair) && !names.contains(pair.0) { return false }
+    }
     if changes.is_empty() && a.inputs.is_empty() { return false }
     for key in changes.keys_view() {
         if !names.contains(key) { return false }
@@ -67,7 +96,7 @@ priv fn valid_action(a: Action, names: Set<str>) -> bool {
     if !fields_valid(a.inputs) || a.inputs.any({ f => f.stepped }) { return false }
     let asked: Set<str> = Set.new()
     for f in a.inputs {
-        if !identifier(f.name) || !asked.insert(f.name.clone()) || changes.contains(f.name) { return false }
+        if f.upload() || !identifier(f.name) || !asked.insert(f.name.clone()) || changes.contains(f.name) { return false }
         // These names carry the token, revision and selection of the same form.
         if f.name == "csrf" || f.name == "revision" || f.name.starts_with("row_") { return false }
         if f.saved && !names.contains(f.name) { return false }
@@ -93,8 +122,23 @@ priv fn failed_write(panel: Panel, s: Session, error: marrow.Error) -> http.Resp
     }
 }
 
+/// The record with these values. A password that is blank stays as it is, and
+/// a new one is hashed. Unless `typed`, the values may hold the old hash as well.
+priv fn changed(s: Session, fields: Vec<Field>, row: marrow.Record, values: Map<str,str>, typed: bool) -> marrow.Record fails { HashNeeded } {
+    let out = row.clone()
+    for f in fields {
+        let .Some(value) = values.lookup(f.name) else { continue }
+        if f.kind == "password" {
+            if value.is_empty() || (!typed && row.values.lookup(f.name) == .Some(value.clone())) { continue }
+            value = hash_from(s.hashes, value, "")?
+        }
+        out.values.insert(f.name.clone(), value)
+    }
+    out
+}
+
 priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Record,
-    params: Map<str,str>, event: str, ability: Ability, only: str = "") -> http.Response needs { sql.Db } fails { marrow.Error } {
+    params: Map<str,str>, event: str, ability: Ability, only: str = "") -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     if !(if row.id == 0 { r.offers(s, ability) } else { r.can(s, ability, row) }) { return denied(app.panel, s) }
     let submitted = event == "saved" || event == "created"
     let input = if submitted { form_input(r.fields, params, "") } else { params.clone() }
@@ -106,10 +150,21 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         let _ = input.remove(f.name)
         if row.values.lookup(f.name) is .Some(value) { input.insert(f.name.clone(), value) }
     }
-    if submitted && params.lookup("@rows") is .Some(command) {
-        return edit_page(app, r, s, row, change_rows(fields, input, command), [])?
+    let command = if submitted { params.get("@rows") ?? "" } else { "" }
+    if !command.is_empty() { input = change_rows(fields, input, command) }
+    if submitted && row.id > 0 && revision(params) < row.revision {
+        for f in fields { if f.kind == "hidden" { input.insert(f.name.clone(), row.values.get(f.name) ?? "") } }
+        return edit_page(app, r, s, row, input, [], newer_version(app, r, fields, row, input, revision(params))?)?
     }
-    let errors = validate(fields, input)
+    if !command.is_empty() { return edit_page(app, r, s, row, input, [])? }
+    if submitted {
+        // Where only one value is allowed, a blank stands for it.
+        let needed = r.rules().unmet(s.account, ability, marrow.Record { id: 0, revision: 0, values: [] })
+        for f in fields {
+            if field_value(f, input, false).is_empty() && needed.lookup(f.name) is .Some(value) { input.insert(f.name.clone(), value) }
+        }
+    }
+    let errors = validate(fields, input, row.values)
     for f in fields {
         let value = field_value(f, input, false)
         if !f.distinct || value.is_empty() || errors.contains(f.name) { continue }
@@ -128,18 +183,36 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         if submitted || !only.is_empty() { return edit_page(app, r, s, row, input, errors)? }
         return problem(app.panel, s, 422, "This change no longer passes validation. Edit the record to review it.")
     }
-    let updated = row.clone()
     let changes = clean(fields, input)
-    for key in changes.keys_view() {
-        if !only.is_empty() && key != only { continue }
-        updated.values.insert(key.clone(), changes.get(key) ?? "")
-    }
+    if !only.is_empty() { for key in changes.keys() { if key != only { let _ = changes.remove(key) } } }
+    let updated = changed(s, fields, row, changes, submitted)?
     // An action may leave the state that its own rule asks for.
-    if !r.can(s, if event == "action" { Ability.View } else { ability }, updated) { return denied(app.panel, s) }
+    if !r.can(s, if event == "action" { Ability.View } else { ability }, updated) {
+        let unmet = r.rules().unmet(s.account, ability, updated)
+        for f in fields {
+            let .Some(value) = unmet.lookup(f.name) else { continue }
+            if !submitted || !changes.contains(f.name) { continue }
+            let label = value.clone()
+            for i in 0..f.choices.len() { if f.choices[i] == value { label = f.option_label(i) } }
+            let known = !value.is_empty() && (f.choices.is_empty() || f.choices.contains(value))
+            errors.insert(f.name.clone(), if known { "Your account can only save “$label” here." } else { "Your account cannot save this value." })
+        }
+        return if errors.is_empty() { denied(app.panel, s) } else { edit_page(app, r, s, row, input, errors)? }
+    }
+    let creating_another = event == "created" && params.lookup("@another") == .Some("1")
     let saved = app.schema.save(r.slug, row.id, row.revision, updated.values, s.account.email, s.now) catch {
         e => return failed_write(app.panel, s, e),
     }
-    finish(mut app, event, "${r.singular} #${saved.id}", "${r.base()}/${saved.id}")
+    for f in r.fields {
+        if !f.upload() { continue }
+        let kept = saved.values.get(f.name) ?? ""
+        for file in attachments(row.values.get(f.name) ?? "") {
+            if !kept.contains(file.key) { app.loose.push(StoredFile { slug: r.slug.clone(), record: row.id, key: file.key.clone() }) }
+        }
+    }
+    let result = finish(mut app, event, "${r.singular} #${saved.id}", "${r.base()}/${saved.id}")
+    if creating_another { return redirect("${r.base()}/create") }
+    result
 }
 
 /// The classes of a button. The shades follow Filament's own contrast rules for its default palettes.
@@ -196,10 +269,12 @@ priv fn modal(m: Modal) -> str {
     out
 }
 
-priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<marrow.Record>) -> http.Response {
+priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<marrow.Record>, scope: str = "") -> http.Response {
     let inputs = hidden("csrf",s.csrf)
+    inputs.push(scope)
     let list = ""
     for row in selection {
+        if !scope.is_empty() { break }
         inputs.push(hidden("row_${row.id}", "${row.revision}"))
         list.push("<li class=\"fi-in-text-item fi-size-sm\">${esc(record_title(r,row))}</li>")
     }
@@ -207,7 +282,8 @@ priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<mar
         target: "${r.base()}/bulk/delete", cancel: r.base(), inputs, danger: true, symbol: "trash",
         heading: if selection.len() == 1 { "Delete ${record_title(r,selection[0])}" } else { "Delete selected ${r.plural}" },
         description: if r.soft_delete { "Move these records to the trash?" } else { "Delete these records permanently?" },
-        content: if selection.len() == 1 { "" } else { "<ul class=\"fi-in-text fi-bulleted\">$list</ul>" },
+        eyebrow: if scope.is_empty() { "" } else { "${selection.len()} matching records" },
+        content: if !scope.is_empty() || selection.len() == 1 { "" } else { "<ul class=\"fi-in-text fi-bulleted\">$list</ul>" },
         submit: "Confirm deletion",
     })
     page(200, shell(panel, s, r.slug, "Delete selection", "", form))
@@ -217,14 +293,33 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let ability: Ability = if step == "export" { .Export } else { .Delete }
     if !r.offers(s, ability) { return denied(app.panel,s) }
+    let chosen = params.clone()
+    let all = params.contains("@all")
+    let export = step == "export"
+    let confirmed = step == "delete" || (export && params.contains("@confirm"))
+    if all {
+        let query = visible(app,r,s)
+        let target = if export { "${r.base()}/bulk/export" } else { "${r.base()}/bulk/delete" }
+        if across_pages(app,r,s,query,r.columns,r.tabs,target,ability,confirmed,mut chosen,{ _ => true })? is .Some(response) { return response }
+        if export {
+            if confirmed { return table_download(app,r,s,params_of(std.bytes.of_str(chosen.get("@scope") ?? "")) ?? [],[],params.get("format") ?? "csv")? }
+            let form = modal(Modal {
+                target, cancel: r.base(), inputs: "${hidden("csrf",s.csrf)}${selection_inputs(chosen)}",
+                heading: "Export ${(chosen.get("@all") ?? "").split(":")[0]} matching records?", content: export_format("csv"), submit: "Export selected",
+            })
+            return page(200,shell(app.panel,s,r.slug,"Export selected","",form))
+        }
+    }
     let selected: Vec<marrow.Record> = []
-    for key in params.keys_view() {
+    for key in chosen.keys_view() {
+        if all && key.starts_with("@") { continue }
         if key == "csrf" || key == "view" { continue }
         if !key.starts_with("row_") { return http.Response.status(400) }
         let id = std.num.parse_u64(key[4..]) ?? 0
-        let v = std.num.parse_u64(params.get(key) ?? "") ?? 0
+        let v = std.num.parse_u64(chosen.get(key) ?? "") ?? 0
         if key != "row_$id" || id == 0 { return http.Response.status(400) }
-        let .Some(row) = app.schema.query(r.slug).find(id)? else { return failed_write(app.panel,s,.Conflict) }
+        // A hidden record gets the answer of a missing one.
+        let .Some(row) = visible(app,r,s).find(id)? else { return failed_write(app.panel,s,.Conflict) }
         if !r.can(s,ability,row) { return denied(app.panel,s) }
         if row.revision != v { return failed_write(app.panel,s,.Conflict) }
         selected.push(row.clone())
@@ -235,12 +330,15 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
         let extent = if r.soft_delete { "" } else { ", including any in the trash" }
         return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first$extent.")
     }
-    if step != "delete" { return confirm_delete(app.panel,r,s,selected) }
+    if step != "delete" { return confirm_delete(app.panel,r,s,selected,selection_inputs(chosen)) }
     if r.soft_delete {
         app.schema.trash(r.slug, selected, s.account.email, s.now) catch { e => return failed_write(app.panel,s,e) }
         return finish(mut app, "trashed", "${selected.len()} from ${r.plural}", r.base())
     }
+    let files: Vec<StoredFile> = []
+    for row in selected { files.append_move(record_files(app,r,row)?) }
     app.schema.delete(r.slug, selected) catch { e => return failed_write(app.panel,s,e) }
+    app.loose.append_move(move files)
     finish(mut app, "deleted", "${selected.len()} from ${r.plural}", r.base())
 }
 
@@ -249,13 +347,13 @@ priv fn bulk_buttons(r: Resource, s: Session) -> str {
     let out = ""
     for a in r.actions {
         if !a.for_selection || !r.offers(s, .Run(a.name.clone())) { continue }
-        out.push("<button class=\"${btn(if a.danger { "danger" } else { "gray" })}\" formaction=\"${r.base()}/bulk/ask/${a.name}\" data-modal>${esc(a.label)}</button>")
+        out.push(bulk_item("${r.base()}/bulk/ask/${a.name}", a.label, a.color, a.symbol, true))
     }
     out
 }
 
 priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, selection: Vec<marrow.Record>, bulk: bool,
-    input: Map<str,str>, errors: Map<str,str>) -> http.Response needs { sql.Db } fails { marrow.Error } {
+    input: Map<str,str>, errors: Map<str,str>, scope: str = "") -> http.Response needs { sql.Db } fails { marrow.Error } {
     let cancel = if bulk { r.base() } else { "${r.base()}/${selection[0].id}" }
     let target = if bulk { "$cancel/bulk/action/${a.name}" } else { "$cancel/action/${a.name}" }
     let inputs = hidden("csrf",s.csrf)
@@ -269,7 +367,9 @@ priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, sel
         }
     }
     let content = ""
-    if bulk {
+    if !scope.is_empty() {
+        inputs.push(scope)
+    } else if bulk {
         content.push("<ul class=\"fi-in-text fi-bulleted\">")
         for row in selection {
             inputs.push(hidden("row_${row.id}","${row.revision}"))
@@ -310,11 +410,11 @@ priv fn unlocked(r: Resource, changes: Map<str,str>) -> Resource {
 }
 
 priv fn run_action(mut app: Application, r: Resource, s: Session, row: marrow.Record, key: str, post: bool, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { marrow.Error } {
+    -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     for a in r.actions {
         if a.name != key { continue }
         if !r.can(s, .Run(key.clone()), row) { return denied(app.panel,s) }
-        if !applies(a, row) { return problem(app.panel,s,409,"This action does not apply to the record's current state.") }
+        if !applies(a, row) || disabled(a,row) { return problem(app.panel,s,409,"This action does not apply to the record's current state.") }
         if !post { return confirm_action(app,r,s,a,[row.clone()],false,row.values,[])? }
         let submitted = form_input(a.inputs,params,"")
         let inputs = action_inputs(app,r,s,a,submitted)?
@@ -331,7 +431,7 @@ priv fn run_action(mut app: Application, r: Resource, s: Session, row: marrow.Re
         for name in changes.keys_view() { input.insert(name.clone(),changes.get(name) ?? "") }
         let fields = schema(app,open,s,.Some(input.clone()))?
         fields.retain { f => f.saved }
-        let conflicts = validate(fields,input)
+        let conflicts = validate(fields,input,row.values)
         if !conflicts.is_empty() { return confirm_action(app,r,s,a,[row.clone()],false,submitted,conflicts)? }
         return write_row(mut app,open,s,row,input,"action",.Run(key.clone()))?
     }
@@ -353,7 +453,7 @@ priv struct Batch {
 /// Errors on `pending` fields are left out: the next page asks for them.
 /// `rule` returns a reason to refuse a record, or an empty string.
 priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str,str>, changes: Map<str,str>,
-    pending: Vec<str>, ability: Ability, rule: marrow.Record -> str) -> Batch needs { sql.Db } fails { marrow.Error } {
+    pending: Vec<str>, ability: Ability, rule: marrow.Record -> str) -> Batch needs { sql.Db } fails { marrow.Error, HashNeeded } {
     let batch = Batch {}
     let fields = schema(app, unlocked(r, changes), s)?
     // Stored values never include unsaved fields, so they cannot be checked here.
@@ -376,7 +476,7 @@ priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str,st
         let input = row.values.clone()
         for name in changes.keys_view() { input.insert(name.clone(), changes.get(name) ?? "") }
         if reason.is_empty() {
-            let errors = validate(fields, input)
+            let errors = validate(fields, input, row.values)
             for name in errors.keys_view() {
                 // Errors inside a repeater are keyed as name.0.child.
                 let owner = name.split(".")[0]
@@ -386,9 +486,8 @@ priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str,st
                 }
             }
         }
-        let updated = row.clone()
         let values = clean(fields, input)
-        for name in values.keys_view() { updated.values.insert(name.clone(), values.get(name) ?? "") }
+        let updated = changed(s, fields, row, values, false)?
         if reason.is_empty() {
             for name in changes.keys_view() {
                 if !values.contains(name) { reason = "The change is not possible in its current state." }
@@ -420,7 +519,7 @@ priv fn refused_batch(app: Application, r: Resource, s: Session, batch: Batch, t
 }
 
 priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, params: Map<str,str>, confirmed: bool)
-    -> http.Response needs { sql.Db } fails { marrow.Error } {
+    -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     let .Some(index) = r.actions.find_index({ a => a.name == name && a.for_selection }) else { return http.Response.status(404) }
     let a = r.actions[index]
     if !r.offers(s, .Run(name.clone())) { return denied(app.panel,s) }
@@ -445,14 +544,19 @@ priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, pa
     } else {
         for f in inputs { pending.push(f.name.clone()) }
     }
-    let batch = plan_batch(app,r,s,params,changes,pending,.Run(name.clone()), { row =>
-        if applies(a,row) { "" } else { "This action does not apply to its current state." }
+    let chosen = params.clone()
+    if params.contains("@all") {
+        let query = visible(app,r,s)
+        if across_pages(app,r,s,query,r.columns,r.tabs,"${r.base()}/bulk/action/$name",.Run(name.clone()),confirmed,mut chosen,{ row => applies(a,row) && !disabled(a,row) })? is .Some(response) { return response }
+    }
+    let batch = plan_batch(app,r,s,chosen,changes,pending,.Run(name.clone()), { row =>
+        if applies(a,row) && !disabled(a,row) { "" } else { "This action does not apply to its current state." }
     })?
     if !batch.refused.is_empty() {
         return refused_batch(app,r,s,batch,a.label,"${r.base()}/bulk/ask/$name",r.base())
     }
     if batch.records.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
-    if !ready { return confirm_action(app,r,s,a,batch.records,true,input,errors)? }
+    if !ready { return confirm_action(app,r,s,a,batch.records,true,input,errors,selection_inputs(chosen))? }
     let _ = app.schema.save_all(batch.writes) catch { e => return failed_write(app.panel,s,e) }
     finish(mut app,"action","${a.label}: ${batch.records.len()} from ${r.plural}",r.base())
 }
@@ -473,7 +577,13 @@ priv fn replica(app: Application, r: Resource, s: Session, row: marrow.Record) -
 }
 
 priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>, files: Vec<FilePart> = [])
-    -> http.Response needs { sql.Db, std.sys.Random, std.sys.Fs } fails { marrow.Error } {
+    -> http.Response needs { sql.Db, std.sys.Random, std.sys.Fs } fails { marrow.Error, HashNeeded } {
+    if post && !app.table_views.is_empty() && session.id != 0 {
+        let live = app.accounts.live_sessions()?
+        for id in app.table_views.keys() {
+            if !live.contains(id) { let _ = app.table_views.remove(id) }
+        }
+    }
     let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id)?, ..session.clone() }
     if path == "/admin" && !post { return dashboard(app,s,params)? }
     if path == "/admin/search" && !post { return search_page(app,s,params)? }
@@ -500,13 +610,14 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     if !r.offers(s, .List) { return denied(app.panel,s) }
     if parts.len() == 3 {
         if post { return http.Response.status(405) }
-        return list_page(app,r,s,params)?
+        return list_page(mut app,r,s,params)?
     }
     let key = parts[3]
-    if key == "export" && !post && parts.len() == 5 && parts[4] == "options" { return export_page(app,r,s,params)? }
+    if key == "export" && parts.len() == 5 && parts[4] == "options" { return export_page(app,r,s,post,params)? }
+    if key == "reorder" && parts.len() == 4 { return reorder_records(mut app,r,s,post,params)? }
     if key == "export" && !post && parts.len() == 4 {
         if !r.offers(s, .Export) { return denied(app.panel,s) }
-        return csv_download(app,r,s,params)?
+        return table_download(app,r,s,params)?
     }
     if key == "ask" && parts.len() == 4 {
         let assistant = std.mem.take(mut app.assistant)
@@ -514,12 +625,16 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
         app.assistant = move assistant
         return response?
     }
-    if key == "data" && !post && parts.len() == 4 { return table_data(app,r,s,params)? }
+    if key == "data" && !post && parts.len() == 4 {
+        if !r.offers(s, .Export) { return denied(app.panel,s) }
+        return table_data(app,r,s,params)?
+    }
     if key == "create" && parts.len() == 4 {
         if !r.offers(s, .Create) { return denied(app.panel,s) }
         let row = marrow.Record { id: 0, revision: 0, values: [] }
+        row.values = r.rules().unmet(s.account, .Create, row)
         if !post {
-            let defaults: Map<str,str> = []
+            let defaults = row.values.clone()
             for field_name in r.parents.keys_view() {
                 if params.lookup(field_name) is .Some(id) { defaults.insert(field_name.clone(),id.clone()) }
             }
@@ -556,10 +671,13 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
         // A copy leaves this record as it is.
         if !(if parts[4] == "replicate" { r.offers(s,.Create) } else { r.can(s,needed,row) }) { return denied(app.panel,s) }
     }
-    if post && revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
+    let sent = revision(params)
+    // An edit form comes back with its input and what changed since.
+    let outdated = parts.len() == 5 && parts[4] == "edit" && sent > 0 && sent < row.revision
+    if post && sent != row.revision && !outdated { return failed_write(app.panel,s,.Conflict) }
     if parts.len() == 5 {
         if parts[4] == "edit" {
-            if !post { return edit_page(app,r,s,row,row.values,[])? }
+            if !post { return edit_page(app,r,s,row,row.values,[],"",params)? }
             return save_uploads(mut app,r,s,row,params,files)?
         }
         if parts[4] == "replicate" && !post && r.replicable {

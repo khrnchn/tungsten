@@ -5,6 +5,7 @@ priv fn problem(panel: Panel, s: Session, status: u16, message: str) -> http.Res
         403 => "Access denied",
         404 => "Page not found",
         409 => "Changes blocked",
+        413 => "Too many values",
         _ => "Unable to complete request",
     }
     let content = "<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">${esc(message)}</p></div></div></div><div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"/admin\">Back to dashboard</a></div>"
@@ -32,9 +33,10 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let q = (params.get("q") ?? "").trim()
     let groups = ""
-    if !q.is_empty() {
+    // Without a term or a column to look in, a list would show every record.
+    if !table_terms(q).is_empty() {
         for r in app.panel.resources {
-            if !r.offers(s, .List) { continue }
+            if !r.offers(s, .List) || !r.columns.any({ c => c.can_search }) { continue }
             let input: Map<str,str> = []
             input.insert("q", q.clone())
             let matches = select_table(visible(app, r, s), r.columns, schema(app, r, s)?, input)?
@@ -57,14 +59,29 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
     page(200, shell(app.panel, s, "search", if q.is_empty() { "Global search" } else { "Results for “$q”" }, "", content))
 }
 
-priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str>)
+priv fn list_page(mut app: Application, r: Resource, s: Session, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let access = TableAccess {
-        writable: r.offers(s, .Edit), deletable: r.offers(s, .Delete), exportable: r.offers(s, .Export), bulk: bulk_buttons(r, s),
+        context: .Some((r.clone(),s.clone())), writable: r.offers(s, .Edit), deletable: r.offers(s, .Delete), exportable: r.offers(s, .Export), bulk: bulk_buttons(r, s), across_pages: true,
         sentence: s.assistant && r.columns.any({ c => c.can_filter || c.can_search }),
         singular: r.singular.clone(), plural: r.plural.clone(),
     }
-    let content = render_table(visible(app, r, s), r.columns, params, r.base(), s.csrf, access, schema(app, r, s)?)?
+    let fields = schema(app,r,s)?
+    let data = table_params(r,params)
+    if r.remember_table {
+        let views = app.table_views.remove(s.id) ?? []
+        // The database may give the number of an ended session to a new one, but never its token.
+        let key = "${s.csrf}:${r.slug}"
+        if params.is_empty() && views.lookup(key) is .Some(saved) {
+            data = params_of(saved) ?? data.clone()
+        }
+        data.insert("configured","1")
+        let state = table_state(r.columns,fields,data,r.tabs)
+        let saved = table_url("",state,1,state.sort,state.descending)
+        views.insert(key,saved[1..].clone())
+        app.table_views.insert(s.id,views)
+    }
+    let content = render_table(visible(app, r, s), r.columns, data, r.base(), s.csrf, access, fields)?
     let tools = trash_link(app, r, s)?
     if r.importable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/import\">Import</a>") }
     tools.push(create_link(r, s, ""))
@@ -77,8 +94,10 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
     let tools = if r.can(s, .History, row) { "<a class=\"${btn("gray")}\" href=\"$path/history\">History</a>" } else { "" }
     for action in r.actions {
         if !r.can(s, .Run(action.name.clone()), row) || !applies(action, row) { continue }
-        let tone = if action.danger { "danger" } else { "gray" }
-        tools.push("<a class=\"${btn(tone)}\" href=\"$path/action/${action.name}\" data-modal>${esc(action.label)}</a>")
+        let class = btn(if action.danger { "danger" } else { "gray" })
+        let title = if action.hint.is_empty() { "" } else { " title=\"${esc(action.hint)}\"" }
+        tools.push(if disabled(action, row) { "<button type=\"button\" class=\"$class fi-disabled\" disabled$title>${esc(action.label)}</button>" }
+            else { "<a class=\"$class\" href=\"$path/action/${action.name}\" data-modal$title>${esc(action.label)}</a>" })
     }
     if r.replicable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"$path/replicate\">Replicate</a>") }
     if r.can(s, .Delete, row) { tools.push("<a class=\"${btn("danger")}\" href=\"$path/delete\" data-modal>Delete</a>") }
@@ -95,36 +114,76 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
     page(200, shell(app.panel, s, r.slug, "View ${record_title(r,row)}", tools, body, [(record_title(r,row), path.clone()), ("View", "")]))
 }
 
-priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record, input: Map<str,str>, errors: Map<str,str>)
+/// What others saved since the version that this input started from, as HTML.
+priv fn newer_version(app: Application, r: Resource, fields: Vec<Field>, row: marrow.Record, input: Map<str,str>, since: u64)
+    -> str needs { sql.Db } fails { marrow.Error } {
+    let started: Map<str,str> = []
+    let withheld: Vec<str> = []
+    let people: Vec<str> = []
+    for version in app.schema.history(r.slug, row.id)? {
+        if version.number == since { started = version.values.clone() }
+        if version.number <= since { continue }
+        for name in version.withheld { withheld.push(name.clone()) }
+        let who = if version.actor.is_empty() { "Someone" } else { version.actor.clone() }
+        if !people.contains(who) { people.push(who) }
+    }
+    let changes = ""
+    for f in fields {
+        if !disclosed(f) || (!withheld.contains(f.name) && field_value(f, started, false) == field_value(f, row.values, false)) { continue }
+        changes.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</div>")}</td><td>${entry("Saved now", history_value(r, f, row.values))}</td><td>${entry("Yours", history_value(r, f, input))}</td></tr>")
+    }
+    let table = if changes.is_empty() { "<p class=\"fi-sc-text\">No visible fields changed.</p>" }
+        else { "<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Saved now</th><th scope=\"col\">Yours</th></tr></thead><tbody>$changes</tbody></table></div>" }
+    let reload = "<a class=\"${btn("gray")}\" href=\"${r.base()}/${row.id}/edit\">Reload the record</a>"
+    "${alert("${std.text.join(people, ", ")} changed this record while you were editing it. Your input is still below and nothing was saved.")}${page_section("Changed in the meantime", "Save anyway to replace these values with yours, or reload the record to drop your input.", reload, table)}"
+}
+
+/// `newer` tells about a version that this input would replace.
+priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record, input: Map<str,str>, errors: Map<str,str>, newer: str = "", params: Map<str,str> = [])
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let creating = row.id == 0
     let base = r.base()
     let cancel = if creating { base.clone() } else { "$base/${row.id}" }
     let target = if creating { "$base/create" } else { "$cancel/edit" }
     let heading = if creating { "Create ${r.singular}" } else { "Edit ${record_title(r,row)}" }
-    let submit = if creating { "Create" } else { "Save changes" }
-    let fields = schema(app,r,s,.Some(input.clone()))?
-    let shown = input.clone()
+    let submit = if creating { "Create" } else if newer.is_empty() { "Save changes" } else { "Save anyway" }
+    let dirty = if errors.is_empty() && newer.is_empty() { "" } else { " data-unsaved" }
+    let fields = schema(app, r, s, .Some(input.clone()))?
     let encoding = ""
     for f in mut fields {
         if !f.upload() { continue }
         encoding = " enctype=\"multipart/form-data\""
         if !creating { f.file_path = cancel.clone() }
-        shown.insert(f.name.clone(), row.values.get(f.name) ?? "")
+        f.file_stored = row.values.get(f.name) ?? ""
     }
-    let html = "<form class=\"fi-sc-form\" novalidate method=\"post\"$encoding action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}"
+    let html = "<form class=\"fi-sc-form\" data-record-form$dirty novalidate method=\"post\"$encoding action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}$newer"
     if !errors.is_empty() { html.push("<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">Check the highlighted fields.</p></div></div></div>") }
+    for f in mut fields {
+        if f.kind != "password" || f.locked { continue }
+        let kept = stored_password(f, row.values)
+        let typed = input.get(f.name) ?? ""
+        let notes: Vec<str> = if f.help.is_empty() { [] } else { [f.help.clone()] }
+        if !typed.is_empty() && typed != kept { notes.push("Enter it again.") }
+        if !kept.is_empty() {
+            notes.push("Leave this blank to keep the current one.")
+            f.mandatory = false
+        }
+        f.help = std.text.join(notes, " ")
+    }
     let save = "<button class=\"${btn("primary")}\">$submit</button>"
     let leave = "<a class=\"${btn("gray")}\" href=\"$cancel\">Cancel</a>"
+    let reminder = "<noscript><p class=\"fi-sc-text\">Save your changes before leaving this page.</p></noscript>"
     if creating && fields.any({ f => f.stepped }) {
-        html.push(render_fields(fields, shown, errors, .Some(WizardEnds { cancel: leave, submit: save })))
+        html.push(render_fields(fields, input, errors, .Some(WizardEnds { cancel: leave, submit: save })))
+        html.push(reminder)
     } else {
-        html.push(render_fields(fields, shown, errors))
-        html.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\">$save$leave</div></div>")
+        let another = if creating { "<button class=\"${btn("gray")}\" name=\"@another\" value=\"1\">Create &amp; create another</button>" } else { "" }
+        html.push("${render_fields(fields, input, errors)}$reminder<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\">$save$another$leave</div></div>")
     }
     html.push("</form>")
+    if !creating { html.push(related(app,r,s,row,params,true)?) }
     let trail: Vec<(str, str)> = []
     if !creating { trail.push((record_title(r,row), cancel.clone())) }
     trail.push((if creating { "Create" } else { "Edit" }, ""))
-    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, heading, "", html, trail))
+    page(if !newer.is_empty() { 409 } else if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, heading, "", html, trail))
 }

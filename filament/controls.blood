@@ -49,6 +49,20 @@ dialog [aria-busy] .fi-modal-footer{opacity:.7;pointer-events:none}
 @media(pointer:coarse){.fi-fo-date-time-picker-calendar-day{min-height:2.25rem;align-content:center}.fi-fo-date-time-picker-panel{min-width:20rem}}
 @media(forced-colors:active){.fi-tabs-item:has(:checked),.fi-select-input-option[data-active]{outline:2px solid Highlight;outline-offset:-2px}input.fi-toggle{appearance:auto}}
 
+/* Files. FilePond places its parts with a script, which these lay out in the normal flow. */
+.fi-fo-file-upload .filepond--root{contain:none;height:auto}.filepond--root ul{display:grid;gap:.5rem;padding:0 .75rem}.filepond--root ul:has(>li:not([hidden])){padding-block:.75rem}
+.fi-fo-file-upload .filepond--drop-label{position:relative;height:auto}.filepond--drop-label:has(input:focus-visible){outline:2px solid var(--primary-600);outline-offset:-2px;border-radius:.5rem}
+.js .filepond--drop-label input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}:root:not(.js) .filepond--drop-label input{max-width:100%;padding:0 .75rem}
+.fi-fo-file-upload:has([aria-invalid=true]) .filepond--root{box-shadow:0 0 0 1px var(--danger-600)}
+.fi-fo-file-upload .filepond--file{position:relative;align-items:center;gap:.75rem;min-height:2.75rem;padding:.5rem .75rem;overflow:hidden}
+.filepond--file[data-refused]{background-color:#c44e47}.filepond--file>label{display:flex;align-items:center;gap:.5rem;font-size:.75rem}
+.filepond--file .filepond--file-info{pointer-events:auto;user-select:auto;margin:0}.filepond--file-info a:hover{text-decoration:underline}
+.filepond--file[data-refused] .filepond--file-info-sub{white-space:normal}
+.filepond--file .filepond--file-action-button{position:relative;flex:none;cursor:pointer}
+.filepond--file:has(>img){flex-wrap:wrap;background:#222}.filepond--file>img{width:100%;height:10rem;object-fit:contain;order:1}
+[data-order]{display:grid;gap:.75rem}[data-order] li{display:flex;align-items:center;justify-content:space-between}[data-order] label{display:flex;align-items:center;gap:.75rem;font-size:.875rem}[data-order] li:first-child button{visibility:hidden}
+form[aria-busy]{opacity:.7;pointer-events:none}
+
 /* Shell, dashboard and notifications. */
 @font-face{font-family:'Inter Variable';font-display:swap;font-weight:100 900;src:url(/inter.woff2) format("woff2")}
 .fi-main-ctn{min-height:calc(100dvh - 4rem)}
@@ -90,15 +104,32 @@ dialog.fi-modal-slide-over .fi-modal-window{animation:fi-slide .3s}@keyframes fi
 @container(width<32rem){.chart-wide{display:none}.chart-many span{writing-mode:vertical-rl;max-height:7.5rem;margin:auto;margin-top:0;flex:none}.chart-many{justify-content:space-around;gap:0}}
 
 /* Tables. */
+[data-position]{scroll-margin-top:6rem}
+[data-position]:target,[data-drop]{outline:2px solid var(--primary-500);outline-offset:-2px}
+[data-position] .fi-ta-actions{justify-content:flex-start}
+:root:not(.js) [data-reorder] :is(.fi-ta-reorder-handle,.fi-ta-reorder-indicator span){display:none}
+/* Browsers do not start a drag from a touch. */
+@media(pointer:coarse){[data-reorder] :is(.fi-ta-reorder-handle,.fi-ta-reorder-indicator span){display:none}}
+.fi-ta-records:has([data-collapse]:not([open]))>tr[data-record]{display:none}
+[data-collapse]:not([open]) .fi-icon-btn{rotate:180deg}
+[data-record]{cursor:pointer}
+[data-table]>.fi-tabs{width:fit-content;margin-bottom:1.5rem}
+[data-record-menu] [popover]{position:fixed;margin:auto;inset:0;max-height:80dvh;color:inherit}
+@supports(position-area:bottom){[data-record-menu] [popover]{margin:.25rem 0;inset:auto;position-area:bottom span-left;justify-self:end;position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline}}
+[data-record-menu] .fi-disabled[title]{pointer-events:auto}
+.js [data-across]{display:none}
+[data-across] label{cursor:pointer;gap:.5rem}
 [data-table]:focus{outline:0}
-.fi-resource-relation-manager{scroll-margin-top:5.5rem}.fi-resource-relation-manager+.fi-resource-relation-manager{margin-top:2rem}
-[data-table]:not(:has([data-row]:checked)) [data-bulk],[data-bulk]:empty{display:none}
+.fi-resource-relation-manager{scroll-margin-top:5.5rem}
+[data-table]:not(:has([data-row]:checked,[name="@all"]:checked)) [data-bulk],[data-bulk]:empty{display:none}
 :root:not(.js) .fi-ta-row:has([data-row]:checked){background:var(--gray-50)}
 :root.dark:not(.js) .fi-ta-row:has([data-row]:checked){background:#ffffff0d}
 :root:not(.js) .fi-ta-row:has([data-row]:checked)>.fi-ta-cell:first-child{box-shadow:inset 2px 0 0 var(--primary-600)}
 .fi-ta-header-toolbar .fi-dropdown{position:relative}
 .fi-ta-header-toolbar .fi-dropdown>.fi-dropdown-panel{top:calc(100% + .75rem);inset-inline-end:-.5rem}
-.fi-ta-header-toolbar .fi-dropdown-trigger{list-style:none}
+.fi-ta-header-toolbar .fi-dropdown-trigger{list-style:none;cursor:pointer}
+.fi-ta-header-toolbar [data-bulk] .fi-dropdown-panel{inset-inline:0 auto}
+@media(max-width:39.99rem){.fi-ta-header-toolbar [data-bulk] .fi-dropdown-panel{inset-inline:1rem auto}[data-bulk] summary span{position:absolute;width:1px;height:1px;overflow:hidden}}
 @media(max-width:39.99rem){.fi-ta-header-toolbar{position:relative}.fi-ta-header-toolbar .fi-dropdown{position:static}.fi-ta-header-toolbar .fi-dropdown>.fi-dropdown-panel{top:calc(100% - .25rem);inset-inline:auto 1rem;max-width:calc(100% - 2rem)}.fi-ta-header-toolbar .fi-ta-grouping-settings .fi-dropdown-panel{inset-inline:1rem auto}
 :root:not(.js) .fi-ta-header-toolbar .fi-ta-grouping-settings>.fi-ta-grouping-settings-fields{display:flex}}
 .fi-pagination .fi-pagination-records-per-page-select:not(.fi-compact){display:inline}

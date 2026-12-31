@@ -148,7 +148,7 @@ priv fn table_data(app: Application, r: Resource, s: Session, query: Map<str,str
             return http.Response.json(422, problem)
         },
     }
-    let page = select_table(visible(app, r, s), r.columns, schema(app, r, s)?, params)?
+    let page = select_table(visible(app, r, s), r.columns, schema(app, r, s)?, table_params(r,params), r.tabs)?
     let data: Vec<marrow.Record> = []
     for row in page.rows {
         let values: Map<str,str> = []

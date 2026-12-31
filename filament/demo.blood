@@ -7,7 +7,14 @@ priv fn project_resource() -> Resource {
     parents.insert("client_id", "clients")
     Resource {
         slug: "projects", icon: "projects", singular: "project", plural: "Projects", title: "name",
-        parents, soft_delete: true, importable: true, replicable: true, replicate_except: ["code"],
+        remember_table: true,
+        tabs: [
+            TableTab { name: "all", label: "All" },
+            TableTab { name: "active", label: "Active", column: "status", value: "Active", symbol: "bolt" },
+            TableTab { name: "held", label: "On hold", column: "status", value: "On hold", symbol: "pause" },
+            TableTab { name: "completed", label: "Completed", column: "status", value: "Completed", symbol: "check" },
+        ],
+        parents, group_actions: true, soft_delete: true, importable: true, replicable: true, replicate_except: ["code"],
         fields: [
             field("name", "Project name", "text").required().limit(120),
             field("client_id", "Client", "select").required().placeholder("Select a client"),
@@ -44,17 +51,17 @@ priv fn project_resource() -> Resource {
             column("health", "Health").filterable().groupable().grouped_under("Progress")
                 .icon("ok", "check", "success").icon("risk", "warning", "warning").icon("late", "clock", "danger"),
             column("budget", "Budget").money("RM").sortable().summable().range_filter(),
-            column("due_date", "Due date").sortable().date("%d %b %Y").date_filter(),
+            column("due_date", "Due date").sortable().date("%d %b %Y").date_filter().group_by_day(),
             column("featured", "Featured").boolean().ternary_filter().editable(),
             column("tags", "Tags").tags().searchable().toggleable(),
         ],
         actions: [
-            action("activate", "Set active").set("status", "Active").bulk(),
-            action("complete", "Mark complete").set("status", "Completed").bulk(),
-            action("hold", "Put on hold").set("status", "On hold").only_when("status", "Active").bulk().destructive()
+            action("activate", "Set active").icon("bolt").hidden_when("status", "Completed").set("status", "Active").bulk(),
+            action("complete", "Mark complete").icon("check").tone("success").tooltip("Mark this project complete").disabled_when("status", "On hold").set("status", "Completed").bulk(),
+            action("hold", "Put on hold").icon("pause").set("status", "On hold").only_when("status", "Active").bulk().destructive()
                 .confirm("Work stops until someone sets the project active again.")
                 .ask(field("hold_reason", "Reason for hold", "text").required().limit(200)),
-            action("reopen", "Reopen").set("status", "Active").only_when("status", "Completed").admin_only(),
+            action("reopen", "Reopen").icon("archive").set("status", "Active").only_when("status", "Completed").admin_only(),
         ],
     }
 }
@@ -62,7 +69,7 @@ priv fn project_resource() -> Resource {
 priv fn client_resource() -> Resource {
     Resource {
         slug: "clients", icon: "clients", singular: "client", plural: "Clients", title: "name", nav_badge: true,
-        soft_delete: true, importable: true,
+        soft_delete: true, importable: true, default_sort: "name", edit_on_click: true,
         fields: [
             field("name", "Client name", "text").required().limit(100),
             field("country", "Country", "select").options(["MY", "SG", "ID"]).option_labels(["Malaysia", "Singapore", "Indonesia"]),
@@ -72,8 +79,8 @@ priv fn client_resource() -> Resource {
             field("phone", "Phone", "tel").limit(32),
             field("website", "Website", "url").placeholder("https://").limit(500),
             field("color", "Brand color", "color"),
-            field("logo", "Logo", "image"),
-            field("documents", "Documents", "file").accept(["application/pdf", "text/plain"]).items(0, 3).full(),
+            field("logo", "Logo", "image").accept([], 1_048_576),
+            field("documents", "Documents", "file").accept(["application/pdf", "text/plain"], 1_048_576).items(0, 3).full(),
             field("import_id", "CRM number", "text").readonly().prefix("#").section("Internal").description("Set when a client comes from another system.").collapsed().persist_collapsed(),
         ],
         columns: [
@@ -91,10 +98,11 @@ priv fn client_resource() -> Resource {
 priv fn task_resource() -> Resource {
     let parents: Map<str, str> = []
     parents.insert("project_id", "projects")
+    parents.insert("waiting_on", "clients")
     Resource {
         slug: "tasks", icon: "tasks", singular: "task", plural: "Tasks", title: "name",
-        badge_key: "status", badge_value: "To do",
-        parents, soft_delete: true, importable: true, replicable: true,
+        badge_key: "status", badge_value: "To do", order_column: "position",
+        parents, group_actions: true, soft_delete: true, importable: true, replicable: true,
         fields: [
             field("name", "Task name", "text").required().limit(160).full(),
             field("project_id", "Project", "select").placeholder("No project"),
@@ -102,6 +110,8 @@ priv fn task_resource() -> Resource {
             field("due_date", "Due date", "date").after("start_date"),
             field("priority", "Priority", "radio").options(["Low", "Medium", "High"]).default_value("Medium").required(),
             field("status", "Status", "select").options(["To do", "In progress", "Done"]).default_value("To do").required(),
+            field("waiting_on", "Waiting on", "select").placeholder("Nobody"),
+            field("position", "Position", "number").readonly(),
             field("hours", "Estimate", "number").range(0, 999).decimal(2).multiple_of("0.25").suffix("hours"),
         ],
         columns: [
@@ -109,8 +119,9 @@ priv fn task_resource() -> Resource {
             column("project_id", "Project").searchable().filterable().groupable(),
             column("priority", "Priority").badge().tone("High", "danger").tone("Medium", "info").filterable().groupable(),
             column("status", "Status").badge().multi_filter().groupable(),
+            column("position", "Position").numeric().sortable().toggleable(),
             column("hours", "Estimate").numeric().suffix(" h").sortable().summarize(),
-            column("due_date", "Due date").sortable().date("%d %b %Y").date_filter(),
+            column("due_date", "Due date").sortable().date("%d %b %Y").date_filter().group_by_day(),
         ],
         actions: [
             action("start", "Start").set("status", "In progress").only_when("status", "To do").bulk(),
@@ -314,7 +325,7 @@ pub fn demo_data() -> Vec<marrow.Write> {
         demo_task("Publish packing checklist", 15, "In progress", "Medium", "2027-02-02"),
 
         demo_invoice("INV-0001", 1, 1, "Paid", "2027-01-14", "Design and build", "14500"),
-        demo_invoice("INV-0002", 2, 2, "Paid", "2027-01-14", "Print artwork", "8000"),
+        demo_invoice("INV-0002", 2, 14, "Paid", "2027-01-14", "Membership research", "8000"),
         demo_invoice("INV-0003", 3, 15, "Sent", "2027-01-30", "Route sharing, first half", "29000.50"),
         demo_invoice("INV-0004", 5, 13, "Draft", "2027-02-15", "Order form", "12000"),
     ]
@@ -343,7 +354,11 @@ pub fn demo_data() -> Vec<marrow.Write> {
             }
         } else if item.table == "tasks" {
             tasks += 1
+            item.values.insert("position", "$tasks")
             item.values.insert("hours", "${2 + tasks * 5 % 11}")
+            // Tasks that need an answer from the client of their project.
+            if tasks == 3 { item.values.insert("waiting_on", "4") }
+            if tasks == 2 || tasks == 13 { item.values.insert("waiting_on", "3") }
         }
     }
     writes

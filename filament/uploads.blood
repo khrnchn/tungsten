@@ -8,8 +8,8 @@ priv struct Attachment {
 
 pub fn Field.upload(f: Field) -> bool { f.kind is "file" | "image" }
 
-/// Limit each uploaded file in bytes and restrict the built-in media types.
-/// Use items(min, max) for the number of files. The default is one.
+/// Restrict the media types and the size of each file. Use items(min, max) for
+/// the number of files, one by default. All files of one form may add up to 4 MB.
 pub fn Field.accept(move f: Field, types: Vec<str>, bytes: u64 = FILE_BYTES) -> Field {
     Field { media: types.clone(), file_bytes: bytes, ..f }
 }
@@ -32,6 +32,7 @@ priv fn upload_key(key: str) -> bool {
 
 priv fn attachments(value: str) -> Vec<Attachment> {
     let items: Vec<Attachment> = std.json.decode(value) ?? []
+    items.retain { item => upload_key(item.key) }
     items
 }
 
@@ -75,78 +76,122 @@ pub fn Application.open_uploads(mut app: Application, folder: str)
     for r in app.panel.resources { collect_uploads(app,r)? }
 }
 
-// Run under the same request lock as writes. Read every live, trashed and
-// historical value before removing anything. An unreadable snapshot aborts.
+// A file belongs to one record. Its key never moves to another.
+priv struct StoredFile { slug: str, record: u64, key: str }
+
+/// Every file that a record or an earlier version of it names.
+priv fn record_files(app: Application, r: Resource, row: marrow.Record) -> Vec<StoredFile> needs { sql.Db } fails { marrow.Error } {
+    let out: Vec<StoredFile> = []
+    if app.uploads.is_empty() || !r.fields.any({ f => f.upload() }) { return out }
+    let versions = app.schema.history(r.slug,row.id)?
+    for i in 0..=versions.len() {
+        for f in r.fields {
+            if !f.upload() { continue }
+            let value = if i == 0 { row.values.get(f.name) ?? "" } else { versions[i-1].values.get(f.name) ?? "" }
+            if value.is_empty() { continue }
+            let files: Vec<Attachment> = std.json.decode(value) ?? { fail .Io }
+            for file in files { out.push(StoredFile { slug: r.slug.clone(), record: row.id, key: file.key.clone() }) }
+        }
+    }
+    out
+}
+
+/// Remove at the start what an interrupted request left behind. This reads every
+/// live, trashed and historical value first. An unreadable snapshot aborts.
 priv fn collect_uploads(app: Application, r: Resource)
     needs { sql.Db, std.sys.Fs } fails { marrow.Error } {
     if app.uploads.is_empty() || !r.fields.any({ f => f.upload() }) { return }
-    if !private_folder(app.uploads) { fail .Io }
     let owned: Vec<UploadKey> = sql"select token, field from panel_uploads where resource = ${r.slug}".query_as() ?? { fail .Io }
     if owned.is_empty() { return }
     let keep: Set<str> = Set.new()
     for row in app.schema.query(r.slug).with_trashed().get()? {
-        let versions = app.schema.history(r.slug,row.id)?
-        for i in 0..=versions.len() {
-            for f in r.fields {
-                if !f.upload() { continue }
-                let value = if i == 0 { row.values.get(f.name) ?? "" } else { versions[i-1].values.get(f.name) ?? "" }
-                if value.is_empty() { continue }
-                let files: Vec<Attachment> = std.json.decode(value) ?? { fail .Io }
-                for file in files { let _ = keep.insert(file.key.clone()) }
-            }
-        }
+        for file in record_files(app,r,row)? { let _ = keep.insert(file.key.clone()) }
     }
     for item in owned {
-        if !upload_key(item.token) || keep.contains(item.token) { continue }
-        if !r.fields.any({ f => f.upload() && f.name == item.field }) { continue }
-        let path = std.path.join(app.uploads,item.token)
-        if std.sys.Fs.exists(path) ?? { fail .Io } {
-            let stat = std.sys.Fs.lstat(path) ?? { fail .Io }
-            if !(stat.kind is .File) { continue }
-            std.sys.Fs.remove(path) catch { _ => fail .Io }
-        }
-        let _ = sql"delete from panel_uploads where token = ${item.token}".exec() ?? { fail .Io }
+        if keep.contains(item.token) || !r.fields.any({ f => f.upload() && f.name == item.field }) { continue }
+        remove_upload(app,item.token)?
     }
 }
 
+/// Remove the files of a finished request that their record no longer names.
+priv fn release_uploads(app: Application, loose: Vec<StoredFile>)
+    needs { sql.Db, std.sys.Fs } fails { marrow.Error } {
+    for file in loose {
+        let .Some(r) = app.panel.resource(file.slug) else { continue }
+        let row = app.schema.query(r.slug).with_trashed().find(file.record)?
+        if row is .Some(kept) && record_files(app,r,kept)?.any({ f => f.key == file.key }) { continue }
+        remove_upload(app,file.key)?
+    }
+}
+
+priv fn remove_upload(app: Application, key: str) needs { sql.Db, std.sys.Fs } fails { marrow.Error } {
+    if !upload_key(key) { return }
+    if !private_folder(app.uploads) { fail .Io }
+    let path = std.path.join(app.uploads,key)
+    if std.sys.Fs.exists(path) ?? { fail .Io } {
+        let stat = std.sys.Fs.lstat(path) ?? { fail .Io }
+        if !(stat.kind is .File) { return }
+        std.sys.Fs.remove(path) catch { _ => fail .Io }
+    }
+    let _ = sql"delete from panel_uploads where token = $key".exec() ?? { fail .Io }
+}
+
 priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>, files: Vec<FilePart>)
-    -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random } fails { marrow.Error } {
+    -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random } fails { marrow.Error, HashNeeded } {
     let creating = row.id == 0
     if !creating && !r.can(s,.Edit,row) { return denied(app.panel,s) }
-    let input = params.clone()
-    let active: Map<str,str> = []
-    if r.fields.any({ f => f.upload() }) { active = form_state(r.fields,form_input(r.fields,params,""),false) }
-    let errors: Map<str,str> = []
-    let keys: Vec<str> = []
     for part in files {
-        if !r.fields.any({ f => f.upload() && f.name == part.field && active.contains(f.name) }) { return http.Response.text(400,"Unexpected file field.") }
-        keys.push(std.enc.hex_str(std.sys.Random.bytes(24) ?? { fail .Io }))
+        if !r.fields.any({ f => f.upload() && f.name == part.field }) { return http.Response.text(400,"Unexpected file field.") }
     }
+    let input = params.clone()
+    let active = form_state(r.fields,form_input(r.fields,params,""),false)
+    // Without a save the form comes back first, so its files are neither judged nor stored.
+    let returning = !(params.get("@rows") ?? "").is_empty() || (creating && params.contains("@go")) || (!creating && revision(params) < row.revision)
+    let errors: Map<str,str> = []
+    let accepted: Vec<(str, u64)> = []
     for f in r.fields {
         if !f.upload() { continue }
         if params.contains(f.name) { return http.Response.text(400,"Upload a file instead of submitting a reference.") }
+        // Like any other input, a file chosen before its field was hidden is left out.
         if !active.contains(f.name) { continue }
         let items = attachments(row.values.get(f.name) ?? "")
         items.retain { item => params.lookup("remove.${f.name}.${item.key}") != .Some("1") }
-        if f.most == 1 && files.any({ p => p.field == f.name }) { items.clear() }
+        let added: Vec<Attachment> = []
         for i in 0..files.len() {
             let part = files[i]
             if part.field != f.name { continue }
-            if file_type(f, part.name, part.data).is_empty() {
-                errors.insert(f.name.clone(), "Check the file type, contents and size. Choose the file again.")
+            let key = std.enc.hex_str(std.sys.Random.bytes(24) ?? { fail .Io })
+            if returning {
+                added.push(Attachment { key, name: part.name.clone() })
+                continue
             }
-            items.push(Attachment { key: keys[i].clone(), name: part.name.clone() })
+            if part.data.is_empty() {
+                errors.insert(f.name.clone(), "“${part.name}” is empty.")
+                continue
+            }
+            if part.data.len() > f.file_bytes {
+                errors.insert(f.name.clone(), "“${part.name}” is larger than ${upload_size(f.file_bytes)}.")
+                continue
+            }
+            if file_type(f, part.name, part.data).is_empty() {
+                errors.insert(f.name.clone(), "“${part.name}” is not a valid ${upload_types(f)} file.")
+                continue
+            }
+            added.push(Attachment { key: key.clone(), name: part.name.clone() })
+            accepted.push((key, i))
         }
-        if items.len() > f.most { errors.insert(f.name.clone(), "Keep at most ${f.most}.") }
+        if f.most == 1 && !added.is_empty() { items.clear() }
+        for item in added { items.push(item.clone()) }
+        if items.len() > f.most && !returning { errors.insert(f.name.clone(), "Keep at most ${f.most}.") }
         input.insert(f.name.clone(),if items.is_empty() { "" } else { std.json.encode(items) })
     }
     if !errors.is_empty() { return edit_page(app,r,s,row,form_input(r.fields,input,""),errors)? }
-    if !files.is_empty() && !params.contains("@rows") && !params.contains("@go") {
+    if !accepted.is_empty() {
         if !private_folder(app.uploads) { fail .Io }
-        for i in 0..files.len() {
-            let path = std.path.join(app.uploads,keys[i])
+        for (key, i) in accepted {
+            let path = std.path.join(app.uploads,key)
             if std.sys.Fs.exists(path) ?? { fail .Io } { fail .Io }
-            let _ = sql"insert into panel_uploads (token, resource, field) values (${keys[i]}, ${r.slug}, ${files[i].field})".exec() ?? { fail .Io }
+            let _ = sql"insert into panel_uploads (token, resource, field) values ($key, ${r.slug}, ${files[i].field})".exec() ?? { fail .Io }
             let staging = std.sys.AtomicFile.create(path,0o600) ?? { fail .Io }
             staging.write_all(files[i].data) catch {
                 _ => {
@@ -157,7 +202,12 @@ priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.
             std.sys.AtomicFile.commit_durable(move staging,.Ordered) catch { _ => fail .Io }
         }
     }
-    write_row(mut app,r,s,row,input,if creating { "created" } else { "saved" },if creating { .Create } else { .Edit })?
+    // The files are loose until a save names them. A password that must be
+    // hashed first also ends here, and the request then runs again.
+    for (key, _) in accepted { app.loose.push(StoredFile { slug: r.slug.clone(), record: row.id, key: key.clone() }) }
+    let response = write_row(mut app,r,s,row,input,if creating { "created" } else { "saved" },if creating { .Create } else { .Edit })?
+    if response.status == 303 { app.loose.retain { file => !accepted.any({ item => item.0 == file.key }) } }
+    response
 }
 
 priv fn download_upload(app: Application, r: Resource, s: Session, row: marrow.Record, key: str, preview: bool)

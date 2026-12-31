@@ -30,17 +30,24 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
             if !reachable { return false }
         }
         if f.most > 0 && f.fewest > f.most { return false }
+        let reachable = f.controller.is_empty()
         for other in fields {
+            // Only an earlier field can control this one.
+            if other.name == f.name { break }
             if other.name != f.controller { continue }
-            if other.multi() || other.kind == "tags" || !other.children.is_empty() { return false }
+            reachable = true
+            if other.multi() || other.kind == "tags" || other.kind == "password" || !other.children.is_empty() { return false }
             // Details, actions and restores could never tell that this field applies.
             if f.saved && !other.saved { return false }
         }
+        if !reachable { return false }
         for rule in f.compare.keys_view() {
             let key = f.compare.get(rule) ?? ""
             let found = false
             for other in fields {
                 if other.name != key || key == f.name { continue }
+                // A plain field that must match a password would show it.
+                if rule == "same" && (f.kind == "password") != (other.kind == "password") { return false }
                 found = match rule {
                     "same" | "different" | "with" | "without" | "if" | "unless" => true,
                     "greater" | "less" | "at_least" | "at_most" => (f.kind is "number" | "range") && (other.kind is "number" | "range"),
@@ -64,13 +71,17 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
 }
 
 /// Return at most one error per active field, keyed by storage name. Errors
-/// inside rows are keyed as name.0.child.
-pub fn validate(all: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
+/// inside rows are keyed as name.0.child. `stored` holds the values of the
+/// record as it is, for the passwords that stay the same.
+pub fn validate(all: Vec<Field>, input: Map<str, str>, stored: Map<str, str> = []) -> Map<str, str> {
     let fields = narrowed(all, input, false)
     let state = form_state(fields, input, false)
     let errors: Map<str, str> = Map.new()
     for f in fields {
         let .Some(value) = state.lookup(f.name) else { continue }
+        // Only a hash is left of a stored password, so its rules no longer apply.
+        let kept = stored_password(f, stored)
+        if !kept.is_empty() && (value == kept || (value.is_empty() && (state.get(password_source(f)) ?? "").is_empty())) { continue }
         let error = field_error(f, value)
         for rule in f.compare.keys_view() {
             if !error.is_empty() { break }
@@ -95,6 +106,13 @@ pub fn validate(all: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
         }
     }
     errors
+}
+
+// A confirmation follows the password that it repeats.
+priv fn password_source(f: Field) -> str { if f.saved { f.name.clone() } else { f.compare.get("same") ?? f.name.clone() } }
+
+priv fn stored_password(f: Field, stored: Map<str, str>) -> str {
+    if f.kind == "password" { stored.get(password_source(f)) ?? "" } else { "" }
 }
 
 priv fn valid_email_address(value: str) -> bool {

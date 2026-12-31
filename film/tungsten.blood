@@ -3,7 +3,7 @@
 namespace bloodshot.tungsten
 
 priv const SHOTS: str = "target/tungsten-shots"
-priv const LENGTH_MS: u64 = 28000
+priv const LENGTH_MS: u64 = 30000
 
 priv const VOID: ui.Color = ui.Color.srgb(9u8, 7u8, 6u8, 1.0)
 priv const COLD: ui.Color = ui.Color.srgb(58u8, 50u8, 46u8, 1.0)
@@ -40,10 +40,10 @@ priv const LETTERS: [f32; 32] = [
 ]
 
 priv const CAPTIONS: [(str, u64, u64); 4] = [
-    ("The dashboard", 5900, 8900),
-    ("Tabs and groups", 9300, 14300),
-    ("Filters from a sentence", 14700, 20000),
-    ("Changes appear live", 20500, 24100),
+    ("The dashboard", 6900, 9900),
+    ("Tabs and groups", 10300, 15300),
+    ("Filters from a sentence", 15700, 21000),
+    ("Changes appear live", 21500, 25100),
 ]
 
 /// A closed outline of the logo and the part of the wire it is made from, in logo widths.
@@ -58,6 +58,7 @@ pub struct Tungsten {
     priv captions: Vec<f32>
     priv title: f32
     priv line: f32
+    priv unofficial: f32
     priv address: f32
 }
 
@@ -179,12 +180,12 @@ priv fn cursor(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>,
 
 /// One window that goes from the dashboard to the filtered list.
 priv fn draw_panel_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
-    let shown = glide(t, 5350, 800) * (1.0 - glide(t, 19900, 500))
+    let shown = glide(t, 6350, 800) * (1.0 - glide(t, 20900, 500))
     if shown < 0.004 { return }
     let frame = ui.Rect.new(104.0, 18.0, 752.0, 470.0)
     let full = View2 { x: PAGE_W * 0.5, y: PAGE_H * 0.5 }
 
-    let near = glide(t, 14700, 1200) - glide(t, 18100, 1300)
+    let near = glide(t, 15700, 1200) - glide(t, 19100, 1300)
     // Close up, the page without its bar and menu fills the window.
     let view = View2 {
         zoom: mix(1.0, PAGE_W / (PAGE_W - SIDEBAR), near)
@@ -193,14 +194,14 @@ priv fn draw_panel_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloo
     let page = page_rect(frame, PAGE_W, PAGE_H, view)
     let s = page.w / PAGE_W
 
-    let size = mix(0.965, 1.0, bloodshot.ease_at(bloodshot.Ease.CubicOut, bloodshot.ramp(t, bloodshot.ms(5300), bloodshot.ms(3200))))
-    stage.layer_begin(v, bloodshot.gpu.LayerTransform { ty: 40.0 * (1.0 - glide(t, 5300, 1100)), sx: size, sy: size, anchor_x: 480.0, anchor_y: 253.0, opacity: shown })
+    let size = mix(0.965, 1.0, bloodshot.ease_at(bloodshot.Ease.CubicOut, bloodshot.ramp(t, bloodshot.ms(6300), bloodshot.ms(3200))))
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { ty: 40.0 * (1.0 - glide(t, 6300, 1100)), sx: size, sy: size, anchor_x: 480.0, anchor_y: 253.0, opacity: shown })
     stage.bleed_begin(v)
-    if t < bloodshot.ms(9500) { stage.image_clipped(DASHBOARD, page, frame, 1.0, false) }
+    if t < bloodshot.ms(10500) { stage.image_clipped(DASHBOARD, page, frame, 1.0, false) }
     // Each picture covers the one before it.
     let pictures: [(u32, u64, u64, u64); 6] = [
-        (LIST, 9000, 10900, 220), (ACTIVE, 10450, 12400, 180), (GROUP, 11950, 14900, 220),
-        (LIST, 14450, 16300, 200), (BLANK, 15700, 18200, 160), (ANSWER, 17900, 20600, 260),
+        (LIST, 10000, 11900, 220), (ACTIVE, 11450, 13400, 180), (GROUP, 12950, 15900, 220),
+        (LIST, 15450, 17300, 200), (BLANK, 16700, 19200, 160), (ANSWER, 18900, 21600, 260),
     ]
     for (slot, from, until, fade) in pictures {
         let a = bloodshot.ramp(t, bloodshot.ms(from), bloodshot.ms(fade))
@@ -208,14 +209,14 @@ priv fn draw_panel_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloo
         if slot != GROUP { stage.image_clipped(slot, page, frame, a, false); continue }
         // Only the content scrolls. The bar and the menu stay where they are.
         let tall = ui.Rect.new(page.x, page.y, page.w, TALL_H * s)
-        let scroll = 250.0 * glide(t, 12500, 1800) * s
+        let scroll = 250.0 * glide(t, 13500, 1800) * s
         let content = ui.Rect.new(page.x + SIDEBAR * s, page.y + TOPBAR * s, (PAGE_W - SIDEBAR) * s, (PAGE_H - TOPBAR) * s)
         stage.image_clipped(GROUP, tall, frame, a, false)
         if scroll > 0.0 { stage.image_clipped(GROUP, ui.Rect.new(tall.x, tall.y - scroll, tall.w, tall.h), content, a, false) }
     }
     let typed: u64 = 0
-    while typed < 32 && t >= bloodshot.ms(16000 + typed * 42) { typed += 1 }
-    if typed > 0 && t < bloodshot.ms(18200) {
+    while typed < 32 && t >= bloodshot.ms(17000 + typed * 42) { typed += 1 }
+    if typed > 0 && t < bloodshot.ms(19200) {
         let from = page.x + 388.0 * s
         let to = page.x + LETTERS[typed - 1] * s
         stage.image_clipped(TYPED, page, ui.Rect.new(from, page.y + 272.0 * s, to - from + 0.4, 28.0 * s), 1.0, false)
@@ -224,7 +225,7 @@ priv fn draw_panel_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloo
     finish_window(mut stage, v, frame)
 
     // Where the pointer goes on the page.
-    let stops: [(u64, u64, f32, f32); 4] = [(9600, 750, 735.0, 222.0), (11200, 650, 620.0, 354.0), (14900, 700, 560.0, 292.0), (17000, 700, 1284.0, 290.0)]
+    let stops: [(u64, u64, f32, f32); 4] = [(10600, 750, 735.0, 222.0), (12200, 650, 620.0, 354.0), (15900, 700, 560.0, 292.0), (18000, 700, 1284.0, 290.0)]
     let (x, y): (f32, f32) = (900.0, 620.0)
     for (from, len, to_x, to_y) in stops {
         let u = glide(t, from, len)
@@ -232,18 +233,18 @@ priv fn draw_panel_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloo
         y = mix(y, to_y, u)
     }
     let at = ui.canvas.Pt.new(page.x + x * s, page.y + y * s)
-    let seen = glide(t, 9300, 350) * (1.0 - glide(t, 12500, 300)) + glide(t, 14700, 350) * (1.0 - glide(t, 18300, 350))
-    cursor(mut stage, mut v, "cursor", t, at, [10450, 11950, 15700, 17850], seen)
+    let seen = glide(t, 10300, 350) * (1.0 - glide(t, 13500, 300)) + glide(t, 15700, 350) * (1.0 - glide(t, 19300, 350))
+    cursor(mut stage, mut v, "cursor", t, at, [11450, 12950, 16700, 18850], seen)
 }
 
 /// Two people look at the same list. One changes a status and the other sees it.
 priv fn draw_live_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
-    let shown = glide(t, 20350, 700) * (1.0 - glide(t, 24200, 600))
+    let shown = glide(t, 21350, 700) * (1.0 - glide(t, 25200, 600))
     if shown < 0.004 { return }
     let s: f32 = 432.0 / 700.0
-    let arrive = 1.0 - glide(t, 20350, 950)
+    let arrive = 1.0 - glide(t, 21350, 950)
     let windows: [(f32, f32, u32, u32, u64); 2] = [
-        (36.0, -1.0, EDITOR_BEFORE, EDITOR_AFTER, 22000), (492.0, 1.0, VIEWER_BEFORE, VIEWER_AFTER, 22500),
+        (36.0, -1.0, EDITOR_BEFORE, EDITOR_AFTER, 23000), (492.0, 1.0, VIEWER_BEFORE, VIEWER_AFTER, 23500),
     ]
     for (x, side, before, after, change) in windows {
         let frame = ui.Rect.new(x, 24.0, 432.0, 740.0 * s)
@@ -252,7 +253,7 @@ priv fn draw_live_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<blood
         stage.image(after, frame, bloodshot.ramp(t, bloodshot.ms(change), bloodshot.ms(200)))
         finish_window(mut stage, v, frame)
     }
-    let mark = glide(t, 22500, 250) * (1.0 - glide(t, 23500, 500)) * shown
+    let mark = glide(t, 23500, 250) * (1.0 - glide(t, 24500, 500)) * shown
     if mark > 0.004 {
         stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: mark })
         let row = ui.Rect.new(492.0 + 17.0 * s, 24.0 + 475.5 * s, 666.0 * s, 79.0 * s)
@@ -260,9 +261,9 @@ priv fn draw_live_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<blood
         stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow { threshold: 0.1, knee: 0.1, tint: ORANGE, radius_px: 40.0, intensity: 1.0 }))
         stage.layer_end(v)
     }
-    let go = glide(t, 21000, 850)
+    let go = glide(t, 22000, 850)
     let at = ui.canvas.Pt.new(36.0 + mix(330.0, 480.0, go) * s, 24.0 + mix(660.0, 517.0, go) * s)
-    cursor(mut stage, mut v, "hand", t, at, [21950], glide(t, 20800, 350) * (1.0 - glide(t, 23600, 400)))
+    cursor(mut stage, mut v, "hand", t, at, [22950], glide(t, 21800, 350) * (1.0 - glide(t, 24600, 400)))
 }
 
 impl bloodshot.Painter for Tungsten {
@@ -275,7 +276,7 @@ impl bloodshot.Painter for Tungsten {
                 vignette: 0.12, grain: 0.008
             }.with_grain_frame(sample.frame, 0))
 
-            let away = 1.0 - glide(t, 4900, 500)
+            let away = 1.0 - glide(t, 5900, 500)
             let filled = glide(t, 3700, 800)
             draw_wire(rig, mut stage, mut v, "wire", Wire {
                 x: 480.0, y: 262.0, width: 600.0, radius: 30.0, turns: 27.0, stroke: 2.2
@@ -303,12 +304,13 @@ impl bloodshot.Painter for Tungsten {
 
             draw_wire(rig, mut stage, mut v, "ember", Wire {
                 x: 480.0, y: 160.0, width: 210.0, radius: 13.0, turns: 27.0, stroke: 1.2
-                heat: glide(t, 24700, 1300), alpha: glide(t, 24600, 500)
+                heat: glide(t, 25700, 1300), alpha: glide(t, 25600, 500)
             })
-            let lines: [(str, str, f32, f32, f32, u8, ui.Color, u64); 3] = [
-                ("title", "Tungsten.", rig.title, 212.0, 68.0, ui.FACE_SEMIBOLD, PAPER, 25000),
-                ("line", "FilamentPHP, ported to Blood.", rig.line, 304.0, 27.0, ui.FACE_REGULAR, PAPER, 25500),
-                ("address", "github.com/khrnchn/tungsten", rig.address, 372.0, 18.0, ui.FACE_MEDIUM, SOFT, 26000),
+            let lines: [(str, str, f32, f32, f32, u8, ui.Color, u64); 4] = [
+                ("title", "Tungsten.", rig.title, 212.0, 68.0, ui.FACE_SEMIBOLD, PAPER, 26000),
+                ("line", "FilamentPHP, ported to Blood.", rig.line, 304.0, 27.0, ui.FACE_REGULAR, PAPER, 26500),
+                ("unofficial", "An unofficial fan port, made for fun.", rig.unofficial, 346.0, 19.0, ui.FACE_REGULAR, PAPER, 26900),
+                ("address", "github.com/khrnchn/tungsten", rig.address, 400.0, 18.0, ui.FACE_MEDIUM, SOFT, 27300),
             ]
             for (key, text, width, y, size, face, ink, from) in lines {
                 let a = glide(t, from, 650)
@@ -343,8 +345,8 @@ priv fn build_scene() -> bloodshot.Scene<Tungsten> needs { std.sys.Fs, bloodshot
 
     let seq = bloodshot.Seq.new()
     let beats: [(str, u64); 10] = [
-        ("Filament", 0), ("Lit", 2300), ("Logo", 4700), ("Dashboard", 7500), ("Tabs", 11200),
-        ("Groups", 14100), ("Sentence", 17400), ("Answer", 19700), ("Live", 23200), ("End", 27500),
+        ("Filament", 0), ("Lit", 2300), ("Logo", 5700), ("Dashboard", 8500), ("Tabs", 12200),
+        ("Groups", 15100), ("Sentence", 18400), ("Answer", 20700), ("Live", 24200), ("End", 28500),
     ]
     for (name, at) in beats {
         seq.seek(bloodshot.ms(at))
@@ -358,6 +360,7 @@ priv fn build_scene() -> bloodshot.Scene<Tungsten> needs { std.sys.Fs, bloodshot
             outlines, captions
             title: bloodshot.exact_advance("Tungsten.", 68.0, ui.FACE_SEMIBOLD)
             line: bloodshot.exact_advance("FilamentPHP, ported to Blood.", 27.0, ui.FACE_REGULAR)
+            unofficial: bloodshot.exact_advance("An unofficial fan port, made for fun.", 19.0, ui.FACE_REGULAR)
             address: bloodshot.exact_advance("github.com/khrnchn/tungsten", 18.0, ui.FACE_MEDIUM)
         }
         images, audio: [], auto_glide: true

@@ -1,6 +1,6 @@
 # The launch film
 
-28 seconds, 1080p60, silent. [Bloodshot](https://github.com/anomalyco/bloodshot) renders it from `tungsten.blood` and from pictures of the demo panel. It is not part of this repository.
+30 seconds, 1080p60, silent. [Bloodshot](https://github.com/anomalyco/bloodshot) renders it from `tungsten.blood` and from pictures of the demo panel. It is not part of this repository.
 
 | File | What it is |
 | --- | --- |

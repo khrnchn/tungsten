@@ -8,7 +8,7 @@
 | `shots.cjs` | Runs the panel on a fresh database, takes the pictures and traces the logo |
 | `answer.patch` | Gives the panel a fixed answer in place of an AI provider, for the pictures only |
 
-The list filtered by a sentence needs an AI provider. The patch replaces that one request, so the pictures need no key and come out the same each time. The panel still reads the answer and sets the filters itself.
+The list filtered by a sentence needs an AI provider. The patch replaces that one request, so the pictures need no key and come out the same each time. The panel still reads the answer and sets the filters itself. Gemini gave the same filters for this sentence in three tries out of three.
 
 ## Render it
 

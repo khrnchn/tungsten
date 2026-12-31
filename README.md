@@ -11,6 +11,12 @@
 
 Tungsten ports Filament's admin panels to [Blood](https://blood-lang.org). You describe your resources in Blood and get a native server that renders the whole panel. There is no PHP and no JavaScript framework: one small script makes menus, dialogs and dates nicer, and everything still works without it. The name comes from the metal in light bulb filaments.
 
+<p align="center">
+  <img src="docs/film.gif" width="640" alt="A glowing filament becomes the logo. Then the demo panel: the dashboard, tabs and groups, a list filtered by a sentence, and a change that appears in a second window">
+</p>
+
+The film is [written in Blood](film/README.md) too.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
   <img src="docs/dashboard-light.png" alt="The demo dashboard, with a date filter, stats, a line chart and a doughnut chart">

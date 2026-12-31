@@ -47,6 +47,7 @@ test "Table prefixes, suffixes and dates format the value but not an empty cell"
     assert table_cell(day, "2027-02-03").contains(">03 Feb 2027<")
     assert table_cell(day, "2027-02-30").contains(">2027-02-30<")
     assert table_cell(column("due", "Due").date("%d/%m %H:%M"), "2027-02-03T09:05").contains(">03/02 09:05<")
+    assert table_cell(column("updated_at", "Changed").date("%d/%m %H:%M"), "2027-02-03T09:05:59Z").contains(">03/02 09:05<")
 }
 
 test "Table headings span neighbors and descriptions show another field" {

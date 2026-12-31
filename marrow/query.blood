@@ -224,6 +224,17 @@ pub fn Query.sort(move q: Query, name: str, descending: bool = false) -> Query {
     q
 }
 
+/// Sort like `sort`, and keep records with the same stored value together where
+/// several values read the same, such as two parents with one title.
+pub fn Query.group(move q: Query, name: str, descending: bool = false) -> Query {
+    let c = q.column(name)
+    let out = q.sort(name, descending)
+    // A parent that is out of reach stays unknown, so its ID must not show in the order.
+    let shown = out.display_value(c)
+    out.order.push(sql"case when $shown is not null then t.${quoted(name)} end")
+    out
+}
+
 // Pushing the parts of a statement one by one copies their text once, where
 // nesting them copies it again at every level.
 priv fn Query.push_from(q: Query, mut out: sql.QueryBuilder) {

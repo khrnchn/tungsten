@@ -72,7 +72,7 @@ pub fn Column.swatch(move c: Column) -> Column { Column { as_swatch: true, ..c }
 pub fn Column.description(move c: Column, key: str) -> Column { Column { detail_key: key.clone(), ..c } }
 pub fn Column.prefix(move c: Column, text: str) -> Column { Column { before: text.clone(), ..c } }
 pub fn Column.suffix(move c: Column, text: str) -> Column { Column { after: text.clone(), ..c } }
-/// Format a stored date or local date and time with std.time directives such as "%d %b %Y".
+/// Format a stored date, or date and time, with std.time directives such as "%d %b %Y".
 pub fn Column.date(move c: Column, format: str) -> Column { Column { date_format: format.clone(), ..c } }
 /// Color one stored value: success, warning, danger, info, primary or gray.
 pub fn Column.tone(move c: Column, value: str, color: str) -> Column {
@@ -189,7 +189,7 @@ priv fn table_matches(query: marrow.Query, cols: Vec<Column>, page: TableSelecti
         if c.can_search { searched.push(c.name.clone()) }
     }
     for term in table_terms(page.search) { q = q.containing(searched, term) }
-    if !page.group.is_empty() { q = q.sort(page.group, page.group_descending) }
+    if !page.group.is_empty() { q = q.group(page.group, page.group_descending) }
     if !page.sort.is_empty() { q = q.sort(page.sort, page.descending) }
     // Equal records keep the direction of the list, and the newest come first without a sort.
     q.sort("id", page.sort.is_empty() || page.descending)

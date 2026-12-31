@@ -45,7 +45,9 @@ priv fn table_date(value: str, format: str) -> str {
     if value.len() == 10 && (try std.time.parse_date(value)).ok() is .Some(day) {
         return std.time.format_civil(std.time.DateTime { date: day, time: std.time.TimeOfDay { hour: 0, minute: 0, second: 0, nano: 0 } }, format)
     }
-    if value.len() == 16 && (try std.time.parse_rfc3339("$value:00Z")).ok() is .Some(at) {
+    // Fields hold local times without seconds. The times of a record itself are in UTC.
+    let full = if value.len() == 16 { "$value:00Z" } else { value.clone() }
+    if full.len() == 20 && (try std.time.parse_rfc3339(full)).ok() is .Some(at) {
         return std.time.format_civil(std.time.at_offset(at, 0), format)
     }
     value.clone()

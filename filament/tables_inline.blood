@@ -54,7 +54,7 @@ priv fn inline_control(c: Column, f: Field, id: str, row: marrow.Record, detail:
 }
 
 priv fn save_cell(mut app: Application, r: Resource, s: Session, row: marrow.Record, name: str, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { marrow.Error } {
+    -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     let fields = schema(app, r, s)?
     if !r.columns.any({ c => c.name == name && inline_field(c, fields, row.values).is_some() }) { return denied(app.panel, s) }
     let .Some(value) = params.lookup("value") else { return http.Response.status(400) }

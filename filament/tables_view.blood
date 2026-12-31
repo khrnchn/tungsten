@@ -281,8 +281,10 @@ pub fn render_table(
             let row = page.rows[i]
             if !page.group.is_empty() {
                 let label = row.values.get(page.group) ?? ""
-                if i == 0 || group != label {
-                    group = label.clone()
+                // Two parents may share a title, so the stored values decide.
+                let stored = table_stored(row, page.group)
+                if i == 0 || group != stored {
+                    group = stored
                     let heading = if label.is_empty() { "No value" } else { esc(label) }
                     for c in cols {
                         if c.name != page.group { continue }

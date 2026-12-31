@@ -16,7 +16,7 @@ priv fn assistant_app() -> Application needs { sql.Db } fails { marrow.Error, st
             field("skills", "Skills", "checkboxes").options(["a", "b"]).option_labels(["Art", "Biology"]),
             field("about", "About", "markdown"),
         ],
-        columns: [column("name", "Name").searchable(), column("pin", "Pin"), column("points", "Points")],
+        columns: [column("name", "Name").searchable(), column("trace", "Trace"), column("points", "Points")],
     })
     seeded_app(panel, [
         marrow.Write { table: "members", values: panel_values("name=Mia&email=mia%40example.com&pin=pin-1234&trace=trace-99&points=30&active=1&tags=%5B%22vip%22%5D&skills=%5B%22a%22%5D") },
@@ -113,6 +113,19 @@ test "reading stays inside the scope and never shows private fields" {
             assert use_tool(app, admin, "list_records", "{\"resource\":\"members\",\"sort\":\"$name\"}")?.text.starts_with("Error")
             assert use_tool(app, admin, "create_record", "{\"resource\":\"members\",\"values\":[{\"field\":\"$name\",\"value\":\"1\"}]}")?.text.starts_with("Error: members has no field")
         }
+    }
+}
+
+test "password fields stay out of lists, exports and data" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = assistant_app()?
+        let viewer = panel_actor("Viewer")
+        for path in ["/admin/members", "/admin/members/1", "/admin/members/export", "/admin/members/data"] {
+            let response = served(mut app, viewer, path, false, [])
+            assert response.status == 200 && !panel_body(response).contains("pin-1234")
+        }
+        app.panel.resources[3].columns.push(column("pin", "Pin"))
+        assert !app.panel.valid()
     }
 }
 

@@ -5,6 +5,7 @@ priv fn problem(panel: Panel, s: Session, status: u16, message: str) -> http.Res
         403 => "Access denied",
         404 => "Page not found",
         409 => "Changes blocked",
+        413 => "Too many values",
         _ => "Unable to complete request",
     }
     let content = "<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">${esc(message)}</p></div></div></div><div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"/admin\">Back to dashboard</a></div>"
@@ -32,9 +33,10 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let q = (params.get("q") ?? "").trim()
     let groups = ""
-    if !q.is_empty() {
+    // Without a term or a column to look in, a list would show every record.
+    if !table_terms(q).is_empty() {
         for r in app.panel.resources {
-            if !r.offers(s, .List) { continue }
+            if !r.offers(s, .List) || !r.columns.any({ c => c.can_search }) { continue }
             let input: Map<str,str> = []
             input.insert("q", q.clone())
             let matches = select_table(visible(app, r, s), r.columns, schema(app, r, s)?, input)?
@@ -88,20 +90,58 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
     page(200, shell(app.panel, s, r.slug, "View ${record_title(r,row)}", tools, body, [(record_title(r,row), path.clone()), ("View", "")]))
 }
 
-priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record, input: Map<str,str>, errors: Map<str,str>)
+/// What others saved since the version that this input started from, as HTML.
+priv fn newer_version(app: Application, r: Resource, fields: Vec<Field>, row: marrow.Record, input: Map<str,str>, since: u64)
+    -> str needs { sql.Db } fails { marrow.Error } {
+    let started: Map<str,str> = []
+    let withheld: Vec<str> = []
+    let people: Vec<str> = []
+    for version in app.schema.history(r.slug, row.id)? {
+        if version.number == since { started = version.values.clone() }
+        if version.number <= since { continue }
+        for name in version.withheld { withheld.push(name.clone()) }
+        let who = if version.actor.is_empty() { "Someone" } else { version.actor.clone() }
+        if !people.contains(who) { people.push(who) }
+    }
+    let changes = ""
+    for f in fields {
+        if !disclosed(f) || (!withheld.contains(f.name) && field_value(f, started, false) == field_value(f, row.values, false)) { continue }
+        changes.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</div>")}</td><td>${entry("Saved now", history_value(r, f, row.values))}</td><td>${entry("Yours", history_value(r, f, input))}</td></tr>")
+    }
+    let table = if changes.is_empty() { "<p class=\"fi-sc-text\">No visible fields changed.</p>" }
+        else { "<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Saved now</th><th scope=\"col\">Yours</th></tr></thead><tbody>$changes</tbody></table></div>" }
+    let reload = "<a class=\"${btn("gray")}\" href=\"${r.base()}/${row.id}/edit\">Reload the record</a>"
+    "${alert("${std.text.join(people, ", ")} changed this record while you were editing it. Your input is still below and nothing was saved.")}${page_section("Changed in the meantime", "Save anyway to replace these values with yours, or reload the record to drop your input.", reload, table)}"
+}
+
+/// `newer` tells about a version that this input would replace.
+priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record, input: Map<str,str>, errors: Map<str,str>, newer: str = "")
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let creating = row.id == 0
     let base = r.base()
     let cancel = if creating { base.clone() } else { "$base/${row.id}" }
     let target = if creating { "$base/create" } else { "$cancel/edit" }
     let heading = if creating { "Create ${r.singular}" } else { "Edit ${record_title(r,row)}" }
-    let submit = if creating { "Create" } else { "Save changes" }
-    let html = "<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}"
+    let submit = if creating { "Create" } else if newer.is_empty() { "Save changes" } else { "Save anyway" }
+    let html = "<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}$newer"
     if !errors.is_empty() { html.push("<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">Check the highlighted fields.</p></div></div></div>") }
-    html.push(render_fields(schema(app, r, s)?, input, errors))
+    let fields = schema(app, r, s)?
+    for f in mut fields {
+        if f.kind != "password" || f.locked { continue }
+        let kept = stored_password(f, row.values)
+        let typed = input.get(f.name) ?? ""
+        let notes: Vec<str> = if f.help.is_empty() { [] } else { [f.help.clone()] }
+        if !typed.is_empty() && typed != kept { notes.push("Enter it again.") }
+        if !kept.is_empty() {
+            notes.push("Leave this blank to keep the current one.")
+            f.mandatory = false
+        }
+        f.help = std.text.join(notes, " ")
+    }
+    html.push(render_fields(fields, input, errors))
     html.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">$submit</button><a class=\"${btn("gray")}\" href=\"$cancel\">Cancel</a></div></div></form>")
     let trail: Vec<(str, str)> = []
     if !creating { trail.push((record_title(r,row), cancel.clone())) }
     trail.push((if creating { "Create" } else { "Edit" }, ""))
-    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, heading, "", html, trail))
+    page(if !newer.is_empty() { 409 } else if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, heading, "", html, trail))
 }

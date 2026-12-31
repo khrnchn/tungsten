@@ -25,7 +25,7 @@ priv fn table_csv_field(mut out: std.bytes.Bytes, text: str) {
 pub fn table_csv(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> str
     needs { sql.Db } fails { marrow.Error } {
     if cols.is_empty() { return "" }
-    let matches = table_matches(query, cols, table_state(cols, fields, params)).get()?
+    let matches = table_matches(query, cols, fields, table_state(cols, fields, params)).get()?
     let out = std.bytes.Bytes.new()
     for i in 0..cols.len() {
         if i > 0 { out.push_byte(',') }

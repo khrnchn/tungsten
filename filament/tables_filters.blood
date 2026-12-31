@@ -73,9 +73,22 @@ priv fn table_filter(c: Column, fields: Vec<Field>, params: Map<str,str>) -> Opt
     .Some(TableFilter { column: c.clone(), values })
 }
 
-priv fn table_narrow(move q: marrow.Query, f: TableFilter) -> marrow.Query {
+// The only values a filter may look for, or none if any stored value will do.
+// Matching the ID of a parent this reader cannot see would tell which records link to it.
+priv fn table_closed(query: marrow.Query, name: str, fields: Vec<Field>) -> Option<Vec<str>> {
+    for f in fields {
+        if f.name == name && (query.links(name) || f.multi() || !f.choices.is_empty()) { return .Some(f.choices.clone()) }
+    }
+    .None
+}
+
+priv fn table_narrow(move q: marrow.Query, fields: Vec<Field>, f: TableFilter) -> marrow.Query {
     match f.column.filter_kind {
-        .Select | .Multiple | .Ternary => q.any_of(f.column.name, f.values),
+        .Select | .Multiple | .Ternary => {
+            let values = f.values.clone()
+            if table_closed(q, f.column.name, fields) is .Some(known) { values.retain { value => known.contains(value) } }
+            q.any_of(f.column.name, values)
+        },
         .Number | .Date => q.between(f.column.name, f.values[0], f.values[1]),
     }
 }
@@ -103,7 +116,7 @@ priv fn table_choices(query: marrow.Query, c: Column, fields: Vec<Field>, active
             choices.push(TableChoice { value: f.choices[i].clone(), label: f.option_label(i) })
         }
     }
-    if choices.is_empty() {
+    if choices.is_empty() && table_closed(query, c.name, fields).is_none() {
         for stored in query.values(c.name, true)? {
             for value in table_tags(stored) ?? [stored.clone()] {
                 if choices.any({ choice => choice.value == value }) { continue }

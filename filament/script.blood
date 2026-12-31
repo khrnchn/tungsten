@@ -117,7 +117,7 @@ document.addEventListener('toggle', event => {
   if (!menu.open && at >= 0) closeTo(at);
   if (!menu.open || at >= 0) return;
   closeTo(around(menu));
-  const panel = menu.matches('[data-menu]') && menu.querySelector('.fi-dropdown-panel');
+  const panel = menu.querySelector('.fi-dropdown-panel');
   if (panel) {
     // A long panel scrolls inside instead of running off the screen.
     panel.classList.add('fi-scrollable');
@@ -627,7 +627,7 @@ function hsvOf(hex) {
   return [hue * 60, high ? range / high : 0, high];
 }
 
-// The native control becomes the hex text field. Unlike before it can also be empty.
+// The native control becomes the hex text field, which can also be empty.
 function upgradeColor(native) {
   const name = nameOf(native);
   const start = native.getAttribute('value') || '';
@@ -1564,8 +1564,7 @@ document.addEventListener('submit', event => {
     row.previousElementSibling?.before(row);
     (row.previousElementSibling ? submitter : row.querySelector('input[type=checkbox]')).focus();
     say('Column moved up');
-  }
-  else if (form.matches('[data-reorder]')) moveRecord(form, submitter.value, submitter.dataset.move);
+  } else if (form.matches('[data-reorder]')) moveRecord(form, submitter.value, submitter.dataset.move);
   // The answer is a file, so there is no page to wait for.
   else if (dialog && /\/export(\/options)?$/.test(targetOf(form, submitter))) return void setTimeout(() => dialog.close());
   else if (dialog?.matches('.fi-no-database')) changeInbox(dialog, form, submitter);

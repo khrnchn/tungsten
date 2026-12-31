@@ -144,7 +144,6 @@ priv fn identifier(s: str) -> bool {
 
 pub fn Panel.valid(panel: Panel) -> bool {
     for r in panel.resources {
-        if r.slug == "panel_uploads" { return false }
         if !identifier(r.slug) || reserved_slug(r.slug) { return false }
         let names: Set<str> = Set.new()
         for f in r.fields {

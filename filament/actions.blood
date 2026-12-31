@@ -291,11 +291,11 @@ priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<mar
 
 priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>, step: str)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    let ability: Ability = if step == "export" { .Export } else { .Delete }
+    let export = step == "export"
+    let ability: Ability = if export { .Export } else { .Delete }
     if !r.offers(s, ability) { return denied(app.panel,s) }
     let chosen = params.clone()
     let all = params.contains("@all")
-    let export = step == "export"
     let confirmed = step == "delete" || (export && params.contains("@confirm"))
     if all {
         let query = visible(app,r,s)
@@ -325,7 +325,7 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
         selected.push(row.clone())
     }
     if selected.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
-    if step == "export" { return selected_csv(app,r,s,selected,params.get("view") ?? "")? }
+    if export { return selected_csv(app,r,s,selected,params.get("view") ?? "")? }
     if referenced(app,r,selected,!r.soft_delete)? {
         let extent = if r.soft_delete { "" } else { ", including any in the trash" }
         return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first$extent.")

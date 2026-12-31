@@ -176,14 +176,16 @@ priv fn table_row(
         let align = if c.is_numeric { " fi-align-end" } else { "" }
         let detail = if c.detail_key.is_empty() { "" } else { row.values.get(c.detail_key) ?? "" }
         html.push("<td class=\"fi-ta-cell fi-ta-cell-${esc(c.name)}$align\">")
-        if fields.find_index({ f => f.name == c.name && f.upload() }) is .Some(index) {
-            html.push("<div class=\"fi-ta-col\">${upload_links(fields[index],table_stored(row,c.name),path)}</div></td>")
-        } else if writable && inline_field(c, fields, stored) is .Some(f) {
+        if writable && inline_field(c, fields, stored) is .Some(f) {
             let id = "cell-${row.id}-${esc(c.name)}"
             html.push("<div class=\"fi-ta-col\">${inline_control(c, f, id, row, detail)}</div></td>")
             forms.push("<form id=\"$id\" method=\"post\" action=\"$path/cell/${esc(c.name)}\">$hidden_inputs${hidden("revision", "${row.revision}")}</form>")
         } else {
-            html.push("<a class=\"fi-ta-col\" href=\"$path\">${table_cell(c, row.values.get(c.name) ?? "", table_stored(row, c.name), detail)}</a></td>")
+            let value = row.values.get(c.name) ?? ""
+            let content = if !value.is_empty() && fields.any({ f => f.name == c.name && f.kind == "image" }) {
+                "<div class=\"fi-ta-image\">${upload_images(table_stored(row, c.name), path, "2.5rem")}</div>"
+            } else { table_cell(c, value, table_stored(row, c.name), detail) }
+            html.push("<a class=\"fi-ta-col\" href=\"$path\">$content</a></td>")
         }
     }
     html.push("<td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\"><a class=\"fi-link fi-size-sm\" href=\"$path\">${icon("c-eye", "sm")}<span class=\"fi-link-label\">View<span class=\"fi-sr-only\"> record ${row.id}</span></span></a>")

@@ -743,6 +743,86 @@ function upgradeMarkdown(native) {
   box.append(native.parentElement);
 }
 
+// ---------------------------------------------------------------- Files
+
+// FilePond's drop area and list. The native input lies invisible over the area, so the
+// browser itself handles clicks, keys and dropped files.
+function upgradeUpload(box) {
+  const input = box.querySelector('input[type=file]'), area = input.parentElement, list = box.querySelector('ul');
+  const { most, limit, size, types } = box.dataset, accepted = input.accept.split(',');
+  let files = [];
+
+  const item = (file, problem) => {
+    const row = make('li', { class: 'filepond--file filepond--item-panel', 'data-new': true, 'data-refused': !!problem, role: problem ? 'alert' : null },
+      make('div', { class: 'filepond--file-info' },
+        make('span', { class: 'filepond--file-info-main' }, file.name),
+        make('span', { class: 'filepond--file-info-sub' }, problem || (file.size < 1048576 ? `${Math.ceil(file.size / 1024)} KB` : `${(file.size / 1048576).toFixed(1)} MB`))),
+      remover(file.name, () => { files = files.filter(other => other !== file); draw(); input.focus(); }));
+    if (!problem && file.type.startsWith('image/')) {
+      const reader = new FileReader();
+      reader.onload = () => row.prepend(make('img', { src: reader.result, alt: '' }));
+      reader.readAsDataURL(file);
+    }
+    return row;
+  };
+  const draw = () => {
+    const sent = new DataTransfer(), stored = all(list, 'li:not([data-new])');
+    all(list, '[data-new]').forEach(row => row.remove());
+    for (const row of stored) row.hidden = !!row.querySelector('input')?.checked || (!input.multiple && files.length > 0);
+    let room = most - stored.filter(row => !row.hidden).length;
+    for (const file of files) {
+      const known = accepted.some(type => type === file.type || type.startsWith('.') && file.name.toLowerCase().endsWith(type));
+      const problem = !known ? `File is of invalid type. Expects ${types}.` : file.size > limit ? `File is too large. Maximum file size is ${size}.`
+        : !file.size ? 'File is empty.' : room < 1 ? `Too many files. Keep at most ${most}.` : '';
+      if (!problem) { sent.items.add(file); room--; }
+      list.append(item(file, problem));
+    }
+    input.files = sent.files;
+  };
+
+  for (const row of all(list, 'li')) {
+    const check = row.querySelector('input');
+    if (!check) continue;
+    check.parentElement.hidden = true;
+    row.append(remover(row.querySelector('a').textContent, () => { check.checked = true; draw(); input.focus(); }));
+  }
+  area.append(make('span', { 'aria-hidden': 'true' }, `Drag & Drop your ${input.multiple ? 'files' : 'file'} or `, make('span', { class: 'filepond--label-action' }, 'Browse')));
+  input.addEventListener('change', () => {
+    files = input.multiple ? [...files, ...input.files] : [...input.files];
+    draw();
+    if (files.length) say(`${files.length} ${files.length === 1 ? 'file' : 'files'} chosen`);
+  });
+  // The files a refused form held, which a new page starts without.
+  input.keep = held => {
+    const names = JSON.parse(box.dataset.again || '[]');
+    files = held.filter(file => names.includes(file.name));
+    draw();
+    if (files.length === names.length) box.querySelector('[data-lost]')?.remove();
+  };
+  draw();
+}
+
+const remover = (name, click) => button({ class: 'filepond--file-action-button', 'aria-label': `Remove ${name}`, title: 'Remove', click }, cross());
+
+// Send a form with files from here, so that they survive an answer that asks for corrections.
+async function sendFiles(form, submitter) {
+  if (form.getAttribute('aria-busy')) return;
+  const sum = all(form, 'input[type=file]').flatMap(input => [...input.files]).reduce((bytes, file) => bytes + file.size, 0);
+  if (sum > (form.querySelector('[data-total]')?.dataset.total ?? Infinity)) return notSaved('The files are too large together. Remove one, or save them one at a time.');
+  form.setAttribute('aria-busy', 'true');
+  const held = all(form, 'input[type=file]').map(input => [input.name, [...input.files]]);
+  let fresh;
+  try { fresh = await fetchPage(targetOf(form, submitter), post(form, submitter)); } catch {
+    form.removeAttribute('aria-busy');
+    // The server may have saved this. Sending it again could do it twice.
+    return notSaved('There was no answer from the server. The change may already be saved, so check before you try again.');
+  }
+  showPage(fresh, submitter);
+  if (fresh.redirected) return;
+  for (const [name, files] of held) document.querySelector(`#main input[type=file][name="${name}"]`)?.keep(files);
+  document.querySelector('#main [aria-invalid=true]:not(.ui-native)')?.focus();
+}
+
 // ---------------------------------------------------------------- Pages from the server
 
 // Every request returns a whole page. An answer without the panel is the sign-in page.
@@ -759,6 +839,8 @@ async function fetchPage(url, options) {
 
 const post = (form, submitter) => {
   const data = new FormData(form, submitter);
+  // Redrawing the rows of a field needs no files.
+  if (submitter?.name === '@rows') all(form, 'input[type=file]').forEach(input => data.delete(input.name));
   return { method: 'POST', body: form.enctype === 'multipart/form-data' ? data : new URLSearchParams(data) };
 };
 
@@ -972,10 +1054,7 @@ function saveCell(control, value) {
     } catch {}
     const here = document.getElementById(id) && document.querySelector(`#main [name=value][form="${id}"]`);
     if (here) here.sent = undefined;
-    const note = document.importNode(document.querySelector('[data-toast-template]').content, true).firstElementChild;
-    note.querySelector('.fi-no-notification-title').append('Not saved.');
-    note.querySelector('.fi-no-notification-body').textContent = problem;
-    toasts([note]);
+    notSaved(problem);
     if (!here) return;
     if (stale || here.tagName === 'SELECT') {
       // Show what is stored instead of a choice that was refused.
@@ -1143,6 +1222,13 @@ function toasts(notes) {
   while (region.children.length > 5) region.firstElementChild.remove();
 }
 
+function notSaved(problem) {
+  const note = document.importNode(document.querySelector('[data-toast-template]').content, true).firstElementChild;
+  note.querySelector('.fi-no-notification-title').append('Not saved.');
+  note.querySelector('.fi-no-notification-body').textContent = problem;
+  toasts([note]);
+}
+
 // Show the notifications page in a slide-over, and again after each change made in it.
 function openInbox(link, fresh) {
   const dialog = document.importNode(document.querySelector('[data-inbox-template]').content, true).firstElementChild;
@@ -1242,6 +1328,16 @@ document.addEventListener('submit', event => {
   const form = event.target, submitter = event.submitter, dialog = form.closest('dialog');
   if (native || event.defaultPrevented) return;
   if (submitter?.name === '@rows') changeRows(form, submitter);
+  else if (submitter?.matches('[data-order] button')) {
+    const row = submitter.closest('li');
+    row.previousElementSibling?.before(row);
+    (row.previousElementSibling ? submitter : row.querySelector('input[type=checkbox]')).focus();
+    say('Column moved up');
+  } else if (/\/export(\/options)?$/.test(targetOf(form, submitter))) {
+    // The answer is a file, which leaves the page as it is.
+    if (dialog) setTimeout(() => dialog.close());
+    return;
+  }
   else if (dialog?.matches('.fi-no-database')) changeInbox(dialog, form, submitter);
   else if (dialog) submitDialog(dialog, form, submitter);
   else if (submitter?.hasAttribute('data-modal')) openDialog(submitter, targetOf(form, submitter), post(form, submitter), () => submitNatively(form, submitter));
@@ -1249,10 +1345,10 @@ document.addEventListener('submit', event => {
   else if (form.matches('[data-table] > [id^="cell-"]')) {
     const control = submitter?.matches('[data-inline]') ? submitter : document.querySelector(`[data-inline][form="${form.getAttribute('id')}"]`);
     saveCell(control, control.value);
-  } else {
-    // Export answers with a file and leaves the page as it is, so it may run again.
+  } else if (form.enctype === 'multipart/form-data') sendFiles(form, submitter);
+  else {
     if (form.sent) event.preventDefault();
-    form.sent = !/\/export(\/options)?$/.test(targetOf(form, submitter));
+    form.sent = true;
     return;
   }
   event.preventDefault();
@@ -1308,6 +1404,7 @@ function upgrade(scope) {
   fresh('input[type=date], input[type=time], input[type=datetime-local]').forEach(upgradeDate);
   fresh('input[type=color]').forEach(upgradeColor);
   fresh('textarea[data-markdown]').forEach(upgradeMarkdown);
+  fresh('[data-upload]').forEach(upgradeUpload);
   // The server stores which columns to hide. People expect to pick the ones to show.
   fresh('[data-column] > input[name]').forEach(input => {
     const label = input.parentElement;

@@ -67,7 +67,7 @@ priv fn valid_action(a: Action, names: Set<str>) -> bool {
     if !fields_valid(a.inputs) { return false }
     let asked: Set<str> = Set.new()
     for f in a.inputs {
-        if !identifier(f.name) || !asked.insert(f.name.clone()) || changes.contains(f.name) { return false }
+        if f.upload() || !identifier(f.name) || !asked.insert(f.name.clone()) || changes.contains(f.name) { return false }
         // These names carry the token, revision and selection of the same form.
         if f.name == "csrf" || f.name == "revision" || f.name.starts_with("row_") { return false }
         if f.saved && !names.contains(f.name) { return false }

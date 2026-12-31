@@ -44,6 +44,20 @@ dialog [aria-busy] .fi-modal-footer{opacity:.7;pointer-events:none}
 @media(pointer:coarse){.fi-fo-date-time-picker-calendar-day{min-height:2.25rem;align-content:center}.fi-fo-date-time-picker-panel{min-width:20rem}}
 @media(forced-colors:active){.fi-tabs-item:has(:checked),.fi-select-input-option[data-active]{outline:2px solid Highlight;outline-offset:-2px}input.fi-toggle{appearance:auto}}
 
+/* Files. FilePond places its parts with a script, which these lay out in the normal flow. */
+.fi-fo-file-upload .filepond--root{contain:none;height:auto}.filepond--root ul{display:grid;gap:.5rem;padding:0 .75rem}.filepond--root ul:has(>li:not([hidden])){padding-block:.75rem}
+.fi-fo-file-upload .filepond--drop-label{position:relative;height:auto}.filepond--drop-label:has(input:focus-visible){outline:2px solid var(--primary-600);outline-offset:-2px;border-radius:.5rem}
+.js .filepond--drop-label input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}:root:not(.js) .filepond--drop-label input{max-width:100%;padding:0 .75rem}
+.fi-fo-file-upload:has([aria-invalid=true]) .filepond--root{box-shadow:0 0 0 1px var(--danger-600)}
+.fi-fo-file-upload .filepond--file{position:relative;align-items:center;gap:.75rem;min-height:2.75rem;padding:.5rem .75rem;overflow:hidden}
+.filepond--file[data-refused]{background-color:#c44e47}.filepond--file>label{display:flex;align-items:center;gap:.5rem;font-size:.75rem}
+.filepond--file .filepond--file-info{pointer-events:auto;user-select:auto;margin:0}.filepond--file-info a:hover{text-decoration:underline}
+.filepond--file[data-refused] .filepond--file-info-sub{white-space:normal}
+.filepond--file .filepond--file-action-button{position:relative;flex:none;cursor:pointer}
+.filepond--file:has(>img){flex-wrap:wrap;background:#222}.filepond--file>img{width:100%;height:10rem;object-fit:contain;order:1}
+[data-order]{display:grid;gap:.75rem}[data-order] li{display:flex;align-items:center;justify-content:space-between}[data-order] label{display:flex;align-items:center;gap:.75rem;font-size:.875rem}[data-order] li:first-child button{visibility:hidden}
+form[aria-busy]{opacity:.7;pointer-events:none}
+
 /* Shell, dashboard and notifications. */
 @font-face{font-family:'Inter Variable';font-display:swap;font-weight:100 900;src:url(/inter.woff2) format("woff2")}
 .fi-main-ctn{min-height:calc(100dvh - 4rem)}

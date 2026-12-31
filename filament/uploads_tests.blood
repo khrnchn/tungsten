@@ -36,7 +36,9 @@ test "uploads reject ambiguous boundaries, duplicate names, paths and malformed 
     let part = "$head; filename=\"x.txt\"\r\n\r\n"
     let empty = multipart(MULTIPART_TEST,"$head; filename=\"\"\r\n\r\n\r\n--abc--")?
     assert empty.files.is_empty()
-    for body in ["$part${std.text.repeat("x",FILE_BYTES+1)}\r\n--abc--", "${std.text.repeat("${part}x\r\n",17)}--abc--",
+    // The field refuses a large file with a message, so the parser lets it through.
+    assert multipart(MULTIPART_TEST,"$part${std.text.repeat("x",FILE_BYTES+1)}\r\n--abc--")?.files.len() == 1
+    for body in ["${std.text.repeat("${part}x\r\n",17)}--abc--",
         "${std.text.repeat("$head; filename=\"\"\r\n\r\n\r\n",257)}--abc--", std.text.repeat("x",FORM_BYTES+1)] {
         assert (try multipart(MULTIPART_TEST,body)).err().get()?.status == 413
     }
@@ -78,6 +80,15 @@ test "uploads are private, policy checked, removable and collected only after th
         let values = panel_values("name=Test&team=Private")
         assert dispatch(mut app,viewer,"$path/create",true,values,[doc.clone()])?.status == 403
         assert dispatch(mut app,user,"$path/create",true,values,[doc.clone(),doc.clone(),doc.clone()])?.status == 422
+        for (name, data, why) in [("a.txt", "", "“a.txt” is empty."), ("a.png", "text", "“a.png” is not a valid JPEG, PNG, PDF or plain text file."),
+            ("a.txt", std.text.repeat("x",FILE_BYTES+1), "“a.txt” is larger than 2 MB.")] {
+            let refused = dispatch(mut app,user,"$path/create",true,values,[FilePart { field: "doc", name: name.clone(), data: std.bytes.of_str(data) }])?
+            assert refused.status == 422 && panel_body(refused).contains(why)
+        }
+        // The form comes back without files, so it names the ones to choose again.
+        let again = panel_body(dispatch(mut app,user,"$path/create",true,panel_values("team=Private"),[doc.clone()])?)
+        assert again.contains("Name is required.") && again.contains("Choose 月 &quot;x&quot;&lt;.txt again.")
+        let _ = std.mem.take(mut app.loose)
         collect_uploads(app,r)?
         assert std.sys.Fs.list(folder)?.is_empty()
         assert dispatch(mut app,user,"$path/create",true,values,[doc,photo])?.status == 303
@@ -99,6 +110,8 @@ test "uploads are private, policy checked, removable and collected only after th
         let preview = dispatch(mut app,user,"$path/1/files/${avatar.key}",false,panel_values("preview=1"))?
         assert (preview.header("Content-Disposition") ?? "").starts_with("inline;")
         assert dispatch(mut app,user,"$path/1/edit",true,panel_values("revision=1&doc=forged"))?.status == 400
+        let ticked = panel_body(dispatch(mut app,user,"$path/1/edit",true,panel_values("revision=1&team=Private&remove.doc.${item.key}=1"),[])?)
+        assert ticked.contains("name=\"remove.doc.${item.key}\" value=\"1\" checked") && ticked.contains("name=\"remove.avatar.${avatar.key}\" value=\"1\">")
         assert dispatch(mut app,user,"$path/1/edit",true,panel_values("revision=1&name=Test&team=Private&remove.doc.${item.key}=1&remove.avatar.${avatar.key}=1"))?.status == 303
         let other = "$folder/${std.text.repeat("a",48)}"
         std.sys.write_text(other,"unrelated")?
@@ -151,8 +164,24 @@ test "uploads pass through the router with origin, login, CSRF and revision chec
         assert download.status == 200 && download.body_text()? == "data"
         assert download.header("X-Content-Type-Options") == .Some("nosniff")
         let edit = http.TestReq.post("/admin/notes/1/edit").host("127.0.0.1:9000").header("Content-Type",MULTIPART_TEST).header("Cookie",me)
-        assert upload_request(state,edit.body_text(body)).status == 409
+        assert upload_request(state,edit.clone().body_text(body)).status == 409
         assert std.sys.Fs.list(folder)?.len() == 1
+        // An owned file that no record names shows whether a request read the whole table.
+        let orphan = std.text.repeat("a",48)
+        std.sys.write_text("$folder/$orphan","old")?
+        let _ = sql"insert into panel_uploads (token, resource, field) values ($orphan, 'notes', 'doc')".exec()?
+        let revised = "$head\"revision\"\r\n\r\n1\r\n${body.replace("; filename=\"notes.txt\"","; filename=\"\"").replace("\r\n\r\ndata\r\n","\r\n\r\n\r\n")}"
+        assert upload_request(state,edit.clone().body_text(revised)).status == 303
+        assert upload_request(state,edit.clone().body_text(revised)).status == 409
+        assert std.sys.Fs.list(folder)?.len() == 2
+        assert upload_request(state,edit.body_text(revised.replace("\r\n1\r\n$head","\r\n2\r\n$head").replace("$head\"name\"","$head\"remove.doc.$key\"\r\n\r\n1\r\n$head\"name\""))).status == 303
+        state.with { mut run =>
+            assert run.app.loose.is_empty()
+            assert rows(run.app,"notes")?[0].values.get("doc")? == ""
+            collect_uploads(run.app,run.app.panel.resources[0])?
+        }
+        // The history still names the removed file.
+        assert std.sys.Fs.list(folder)?.len() == 1 && std.sys.Fs.exists("$folder/$key")?
     }
 }
 

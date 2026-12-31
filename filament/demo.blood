@@ -72,8 +72,8 @@ priv fn client_resource() -> Resource {
             field("phone", "Phone", "tel").limit(32),
             field("website", "Website", "url").placeholder("https://").limit(500),
             field("color", "Brand color", "color"),
-            field("logo", "Logo", "image"),
-            field("documents", "Documents", "file").accept(["application/pdf", "text/plain"]).items(0, 3).full(),
+            field("logo", "Logo", "image").accept([], 1_048_576),
+            field("documents", "Documents", "file").accept(["application/pdf", "text/plain"], 1_048_576).items(0, 3).full(),
             field("import_id", "CRM number", "text").readonly().prefix("#").section("Internal").description("Set when a client comes from another system.").collapsed(),
         ],
         columns: [

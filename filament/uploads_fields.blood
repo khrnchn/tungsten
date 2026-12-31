@@ -1,7 +1,7 @@
 namespace filament
 
 priv fn upload_valid(f: Field) -> bool {
-    if !f.saved || !f.initial.is_empty() || f.most == 0 || f.most > 16 || f.file_bytes == 0 || f.file_bytes > FILE_BYTES { return false }
+    if !f.saved || !f.initial.is_empty() || f.most == 0 || f.most > 16 || f.file_bytes == 0 || f.file_bytes > FILES_BYTES { return false }
     for mime in f.media {
         if mime is "image/png" | "image/jpeg" { continue }
         if f.kind == "image" || (mime != "application/pdf" && mime != "text/plain") { return false }
@@ -9,36 +9,84 @@ priv fn upload_valid(f: Field) -> bool {
     true
 }
 
-priv fn upload_links(f: Field, value: str, path: str, editing: bool = false) -> str {
+priv fn upload_types(f: Field) -> str {
+    let names: Vec<str> = []
+    for mime in f.file_types() {
+        names.push(match mime {
+            "image/jpeg" => "JPEG",
+            "image/png" => "PNG",
+            "application/pdf" => "PDF",
+            "text/plain" => "plain text",
+            ".csv" => "CSV",
+            ".xlsx" => "Excel",
+            _ => mime.clone(),
+        })
+    }
+    let last = names.pop() ?? ""
+    if names.is_empty() { last } else { "${std.text.join(names, ", ")} or $last" }
+}
+
+priv fn upload_size(bytes: u64) -> str {
+    if bytes % 1048576 == 0 { "${bytes / 1048576} MB" } else if bytes % 1024 == 0 { "${bytes / 1024} KB" } else { "$bytes bytes" }
+}
+
+/// The pictures of an image field, each `height` high.
+priv fn upload_images(value: str, path: str, height: str) -> str {
     let out = ""
     for item in attachments(value) {
-        if !upload_key(item.key) { continue }
-        let name = esc(item.name)
-        let url = "$path/files/${item.key}"
-        out.push("<div style=\"overflow-wrap:anywhere\">")
-        if path.is_empty() { out.push(name) }
-        else {
-            if f.kind == "image" {
-                out.push("<div class=\"fi-in-image\"><img src=\"$url?preview=1\" width=\"96\" height=\"96\" style=\"max-width:100%;object-fit:contain\" alt=\"$name\"></div>")
-            }
-            out.push("<a class=\"fi-link fi-size-sm\" href=\"$url\" download><span class=\"fi-link-label\">$name</span></a>")
-        }
-        if editing && !f.locked {
-            out.push(" <label class=\"fi-fo-field-label\"><input type=\"checkbox\" class=\"fi-checkbox-input\" name=\"remove.${esc(f.name)}.${item.key}\" value=\"1\"> Remove<span class=\"fi-sr-only\"> $name</span></label>")
-        }
-        out.push("</div>")
+        out.push("<img src=\"$path/files/${item.key}?preview=1\" alt=\"${esc(item.name)}\" style=\"height:$height;max-width:100%\">")
     }
     out
 }
 
-priv fn upload_control(f: Field, id: str, name: str, value: str, invalid: bool, attrs: str) -> str {
-    let state = if invalid { " fi-invalid" } else if f.locked { " fi-disabled" } else { "" }
-    let types = std.text.join(f.file_types(),", ")
-    let several = if f.most > 1 { " multiple" } else { "" }
-    let count = if f.most == 1 { "1 file" } else { "${f.most} files" }
-    let size = if f.file_bytes % 1024 == 0 { "${f.file_bytes/1024} KiB" } else { "${f.file_bytes} bytes" }
-    let out = "<div class=\"fi-fo-file-upload\">${upload_links(f,value,f.file_path,true)}<div class=\"fi-fo-file-upload-input-ctn\">"
-    out.push("<div class=\"fi-input-wrp$state\"><div class=\"fi-input-wrp-content-ctn\"><input class=\"fi-input\" style=\"max-width:100%\" type=\"file\" id=\"$id\" name=\"$name\" accept=\"${esc(types)}\"$several$attrs></div></div></div>")
-    out.push("<p class=\"fi-sc-text fi-size-sm\">Up to $count, $size each. ${esc(types)}.</p></div>")
+/// The files of a record on its page. The history and the trash have no `path` and show names only.
+priv fn upload_entry(f: Field, value: str) -> str {
+    if f.kind == "image" && !f.file_path.is_empty() {
+        return "<div class=\"fi-in-image fi-wrapped\">${upload_images(value, f.file_path, "8rem")}</div>"
+    }
+    let out = "<ul class=\"fi-in-text\">"
+    for item in attachments(value) {
+        let name = esc(item.name)
+        if !f.file_path.is_empty() { name = "<a class=\"${table_colors("primary", "link")}fi-link fi-size-sm\" href=\"${f.file_path}/files/${item.key}\" download>$name</a>" }
+        out.push("<li class=\"fi-in-text-item fi-size-sm\" style=\"overflow-wrap:anywhere\">$name</li>")
+    }
+    out.push("</ul>")
+    out
+}
+
+/// Without a script this is the browser's own file input above the stored files.
+/// The classes are those of FilePond, which Filament uses. `value` is what the
+/// form would have saved, so it also tells what the person had chosen before an error.
+priv fn upload_control(f: Field, name: str, value: str, attrs: str) -> str {
+    let stored = attachments(f.file_stored)
+    let wanted = attachments(value)
+    let lost: Vec<str> = []
+    for item in wanted {
+        if !stored.any({ s => s.key == item.key }) { lost.push(item.name.clone()) }
+    }
+    let types = upload_types(f)
+    let size = upload_size(f.file_bytes)
+    let again = if lost.is_empty() { "" } else { " data-again=\"${esc(std.json.encode(lost))}\"" }
+    let out = "<div class=\"fi-fo-file-upload\" data-upload data-most=\"${f.most}\" data-limit=\"${f.file_bytes}\" data-size=\"$size\" data-total=\"$FILES_BYTES\" data-types=\"$types\"$again>"
+    out.push("<div class=\"fi-fo-file-upload-input-ctn\"><div class=\"filepond--root\"${if f.locked { " data-disabled=\"disabled\"" } else { "" }}>")
+    out.push("<div class=\"filepond--drop-label\"><input type=\"file\" name=\"$name\" accept=\"${std.text.join(f.file_types(), ",")}\"${if f.most > 1 { " multiple" } else { "" }}$attrs></div><ul>")
+    for item in stored {
+        let label = esc(item.name)
+        let url = "${f.file_path}/files/${item.key}"
+        out.push("<li class=\"filepond--file filepond--item-panel\">")
+        if f.kind == "image" { out.push("<img src=\"$url?preview=1\" alt=\"\">") }
+        out.push("<div class=\"filepond--file-info\"><a class=\"filepond--file-info-main\" href=\"$url\" download>$label</a></div>")
+        if !f.locked {
+            // A new file takes the place of a single one, which nobody asked to remove.
+            let removed = !wanted.any({ w => w.key == item.key }) && (f.most > 1 || lost.is_empty())
+            out.push("<label><input type=\"checkbox\" class=\"fi-checkbox-input\" name=\"remove.$name.${item.key}\" value=\"1\"${if removed { " checked" } else { "" }}> Remove<span class=\"fi-sr-only\"> $label</span></label>")
+        }
+        out.push("</li>")
+    }
+    out.push("</ul></div></div>")
+    if !lost.is_empty() {
+        out.push("<p data-lost class=\"fi-fo-file-upload-error-message\" role=\"alert\">Choose ${esc(std.text.join(lost, ", "))} again. The browser does not keep files when a form comes back.</p>")
+    }
+    out.push("<p class=\"fi-sc-text\">${if f.most > 1 { "Up to ${f.most} files, " } else { "" }}$types, up to $size${if f.most > 1 { " each" } else { "" }}.</p></div>")
     out
 }

@@ -17,12 +17,24 @@ priv fn failed_write(panel: Panel, s: Session, error: StoreError) -> http.Respon
 }
 
 priv fn write_row(mut app: Application, r: Resource, s: Session, row: Record,
-    input: Map<str,str>, event: str, only: str = "") -> http.Response needs { std.sys.Fs } {
+    params: Map<str,str>, event: str, only: str = "") -> http.Response needs { std.sys.Fs } {
     if !r.writable(s) { return denied(app.panel, s) }
     let fields = schema(app, r, s)
+    let submitted = event == "saved" || event == "created"
+    let input = if submitted { form_input(fields, params, "") } else { params.clone() }
+    // Stored values never include unsaved fields, so they cannot be checked here.
+    if !submitted { fields.retain { f => f.saved } }
+    for f in fields {
+        if !f.locked { continue }
+        let _ = input.remove(f.name)
+        if row.values.lookup(f.name) is .Some(value) { input.insert(f.name.clone(), value) }
+    }
+    if submitted && params.lookup("@rows") is .Some(command) {
+        return edit_page(app, r, s, row, change_rows(fields, input, command), [])
+    }
     let errors = validate(fields, input)
     if !errors.is_empty() {
-        if event == "saved" || event == "created" { return edit_page(app, r, s, row, input, errors) }
+        if submitted || !only.is_empty() { return edit_page(app, r, s, row, input, errors) }
         return problem(app.panel, s, 422, "This change no longer passes validation. Edit the record to review it.")
     }
     let updated = row.clone()

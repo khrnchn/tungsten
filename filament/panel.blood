@@ -68,7 +68,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
         for f in r.fields {
             if !identifier(f.name) || !names.insert(f.name.clone()) || f.name == "csrf" || f.name == "revision" { return false }
         }
-        if !names.contains(r.title) { return false }
+        if !names.contains(r.title) || !fields_valid(r.fields) { return false }
         for key in r.parents.keys_view() {
             let slug = r.parents.get(key) ?? ""
             if !names.contains(key) || panel.resource(slug).is_none() || slug == r.slug { return false }
@@ -143,6 +143,16 @@ priv fn display_rows(app: Application, r: Resource, session: Session) -> Vec<Rec
             if !related && f.choice_labels.is_empty() { continue }
             let value = row.values.get(f.name) ?? ""
             if related { row.values.insert(f.name.clone(), "—") }
+            if f.multi() && !value.is_empty() {
+                let labels: Vec<str> = []
+                for item in list_of(value) {
+                    let index = f.choices.find_index { choice => choice == item }
+                    labels.push(if index is .Some(i) { f.option_label(i) } else { item.clone() })
+                }
+                row.values.insert(f.name.clone(), std.json.encode(labels))
+                row.values.insert("@${f.name}", value)
+                continue
+            }
             for i in 0..f.choices.len() {
                 if f.choices[i] != value { continue }
                 row.values.insert(f.name.clone(), f.choice_labels.get_cloned(i) ?? f.choices[i].clone())

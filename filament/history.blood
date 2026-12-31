@@ -32,7 +32,7 @@ priv fn history_value(r: Resource, f: Field, values: Map<str,str>) -> str {
     let value = field_value(f, values, false)
     if value.is_empty() { return "<span class=\"muted\">Empty</span>" }
     // Never present the stored identifier of a choice this user cannot see.
-    if (f.kind == "select" || f.kind == "radio" || r.parents.contains(f.name)) && !f.choices.contains(value) {
+    if (f.single_choice() || r.parents.contains(f.name)) && !f.choices.contains(value) {
         return "<span class=\"muted\">Unavailable</span>"
     }
     entry_text(f, value)
@@ -70,6 +70,8 @@ priv fn history(mut app: Application, r: Resource, s: Session, row: Record, step
     if revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
 
     let fields = schema(app,r,s)
+    // Stored values never include unsaved fields, so they cannot be checked here.
+    fields.retain { f => f.saved }
     let offered = undo_fields(app,r,fields,row,change) catch { e => return failed_write(app.panel,s,e) }
     let selected: Vec<str> = []
     for item in offered {

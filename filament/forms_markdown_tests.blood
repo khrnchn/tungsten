@@ -1,0 +1,50 @@
+namespace filament
+
+test "markdown renders the supported blocks and inline marks" {
+    let source = "# Plan **A**\n\nFirst line\nsecond *soft* and _soft_ snake_case_name\n- one\n- two `x*y`\n\n1. first\n2. second\n\n```blood\nlet a = **b**\n\n<i>\n```\nEnd [site](https://example.org/a?b=1&c=2)."
+    let html = markdown(source)
+    assert html.contains("<h3>Plan <strong>A</strong></h3>")
+    assert html.contains("<p>First line\nsecond <em>soft</em> and <em>soft</em> snake_case_name</p>")
+    assert html.contains("<ul><li>one</li><li>two <code>x*y</code></li></ul>")
+    assert html.contains("<ol><li>first</li><li>second</li></ol>")
+    assert html.contains("<pre><code>let a = **b**\n\n&lt;i&gt;\n</code></pre>")
+    assert html.contains("<a rel=\"noreferrer\" href=\"https://example.org/a?b=1&amp;c=2\">site</a>.</p>")
+    assert markdown("###### Deep") == "<h6>Deep</h6>"
+    assert markdown("#hashtag 2 * 3 * 4 \\*kept\\*") == "<p>#hashtag 2 * 3 * 4 *kept*</p>"
+    assert markdown("**bold *both* end** 猫 _🦊_") == "<p><strong>bold <em>both</em> end</strong> 猫 <em>🦊</em></p>"
+    assert markdown("*a **b** c*") == "<p><em>a <strong>b</strong> c</em></p>"
+}
+
+test "markdown escapes raw HTML and refuses unsafe links" {
+    let hostile = [
+        "<script>alert(1)</script>",
+        "[x](javascript:alert(1))",
+        "[x](JaVaScRiPt://example.org/%0aalert(1))",
+        "[x](data:text/html,<script>alert(1)</script>)",
+        "[x](//example.org)",
+        "[x]( javascript:alert(1))",
+        "# <img src=x onerror=alert(1)>",
+        "- <script>",
+        "`<script>`",
+        "```\n<script>\n```",
+        "**<script>**",
+    ]
+    for source in hostile {
+        let html = markdown(source)
+        assert !html.contains("<script") && !html.contains("<img") && !html.contains("href=")
+    }
+    let quoted = markdown("[<b>](https://example.org/\"onmouseover=alert(1))")
+    assert !quoted.contains("\"onmouseover") && !quoted.contains("<b>")
+}
+
+test "markdown survives unfinished and repeated markers" {
+    for source in ["", "[", "[]", "[](", "[a](", "](", "*", "**", "***", "****", "_", "`", "```", "\\", "#", "- ", "1. ", "[(", "*a **"] {
+        let html = markdown(source)
+        assert !html.contains("href=")
+    }
+    for piece in ["[", "[a](", "*", "** ", "* ", "_a", "`a ", "[a]( "] {
+        let source = ""
+        for _ in 0..8000 { source.push(piece) }
+        assert !markdown(source).contains("href=")
+    }
+}

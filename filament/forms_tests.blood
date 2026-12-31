@@ -172,3 +172,242 @@ test "unavailable relationship IDs stay out of detail and edit views" {
     assert !render_fields(fields, input, []).contains("899803")
     assert !infolist(fields, input).contains("899803")
 }
+
+priv fn choice_fields() -> Vec<Field> {
+    [
+        field("skills", "Skills", "checkboxes").options(["ui", "api", "ops"]).option_labels(["Design", "Backend", "<Ops>"]).required(),
+        field("days", "Days", "select").multiple().options(["mon", "tue"]).items(2, 2),
+        field("size", "Size", "buttons").options(["s", "m"]).option_labels(["Small", "Medium"]),
+        field("tags", "Tags", "tags").limit(5).items(0, 3),
+    ]
+}
+
+test "multiple choices and tags decode, validate and display" {
+    let fields = choice_fields()
+    assert fields_valid(fields)
+    let input = form_input(fields, panel_values("skills.0=ui&skills.2=ops&skills.7=forged&size=m&tags=red%2C+blue+%2C%2Cred"), "")
+    assert (input.get("skills") ?? "") == "[\"ui\",\"ops\"]"
+    assert (input.get("days") ?? "x") == ""
+    assert (input.get("tags") ?? "") == "[\"red\",\"blue\"]"
+    assert validate(fields, input).is_empty()
+    assert (clean(fields, input).get("skills") ?? "") == "[\"ui\",\"ops\"]"
+    let form = render_fields(fields, input, [])
+    assert form.contains("name=\"skills.0\" value=\"ui\" checked")
+    assert form.contains("name=\"skills.1\" value=\"api\"><span>Backend")
+    assert form.contains("name=\"days.1\"") && !form.contains("name=\"days\"")
+    assert form.contains("name=\"size\" value=\"m\" checked><span>Medium")
+    assert form.contains("value=\"red, blue\"")
+    let details = infolist(fields, input)
+    assert details.contains(">Design</span>") && details.contains("&lt;Ops&gt;") && !details.contains("Backend")
+    assert details.contains(">red</span>") && !details.contains("[&quot;")
+
+    // A raw list under the plain name must not bypass the option inputs.
+    let forged = form_input(fields, panel_values("skills=%5B%22ui%22%5D&skills.0=root&days.0=mon&size=xl&tags=toolong"), "")
+    let errors = validate(fields, forged)
+    assert (errors.get("skills") ?? "") == "Choose from the available options."
+    assert (errors.get("days") ?? "") == "Add at least 2."
+    assert errors.contains("size") && errors.contains("tags")
+    assert validate(fields, form_input(fields, panel_values("skills=%5B%22ui%22%5D"), "")).contains("skills")
+    assert validate(fields, form_input(fields, panel_values("skills.0=ui&tags=a,b,c,d"), "")).contains("tags")
+    assert !infolist(fields, forged).contains("root")
+}
+
+priv fn row_fields() -> Vec<Field> {
+    [
+        field("lines", "Lines", "repeater").items(1, 3).placeholder("Add line").schema([
+            field("item", "Item", "text").required(),
+            field("kind", "Kind", "select").options(["goods", "other"]).default_value("goods").required(),
+            field("reason", "Reason", "text").visible_when("kind", "other").required(),
+            field("gift", "Gift", "toggle"),
+        ]),
+        field("facts", "Facts", "keyvalue"),
+        field("shown", "Shown", "text").visible_when("lines", ""),
+    ]
+}
+
+test "rows decode, validate each child and store only active children" {
+    let fields = row_fields()
+    let schema: Vec<Field> = [fields[0].clone(), fields[1].clone()]
+    assert !fields_valid(fields) && fields_valid(schema)
+    let params = panel_values("lines.0=1&lines.0.item=+Pen+&lines.0.kind=goods&lines.0.reason=Hidden&lines.0.gift=1&lines.0.extra=bad&lines.1=1&lines.1.item=&lines.1.kind=other&lines.3=1&lines.3.item=Skipped&facts.0=1&facts.0.key=Size&facts.0.value=%3CL%3E&facts.1=1&facts.1.key=Size")
+    let input = form_input(schema, params, "")
+    let errors = validate(schema, input)
+    assert errors.len() == 3
+    assert (errors.get("lines.1.item") ?? "") == "Item is required."
+    assert errors.contains("lines.1.reason")
+    assert (errors.get("facts") ?? "") == "Use each Name only once."
+    let form = render_fields(schema, input, errors)
+    assert form.contains("id=\"fi-lines.1.item-error\"") && form.contains("aria-describedby=\"fi-lines.1.item-error\"")
+    assert form.contains(".fi-g-0:not(:has(.fi-c-0-1 .fi-opt-1:checked)) .fi-c-0-2{display:none}")
+    params.insert("lines.1.item", "Ink")
+    params.insert("lines.1.reason", "Refill")
+    params.insert("facts.1.key", "Colour")
+    let valid = form_input(schema, params, "")
+    assert validate(schema, valid).is_empty()
+    let data = clean(schema, valid)
+    assert (data.get("lines") ?? "") == "[{\"item\":\"Pen\",\"kind\":\"goods\",\"gift\":\"1\"},{\"item\":\"Ink\",\"kind\":\"other\",\"reason\":\"Refill\",\"gift\":\"0\"}]"
+    assert (data.get("facts") ?? "") == "[{\"key\":\"Size\",\"value\":\"<L>\"},{\"key\":\"Colour\",\"value\":\"\"}]"
+    // Stored rows pass the same checks again when an action saves the record.
+    assert validate(schema, data).is_empty()
+    let details = infolist(schema, data)
+    assert details.contains("<th scope=\"col\">Item</th>") && details.contains("&lt;L&gt;") && !details.contains("<L>")
+    params.insert("lines.2", "1")
+    params.insert("lines.2.item", "Third")
+    params.insert("lines.2.kind", "goods")
+    let extra = validate(schema, form_input(schema, params, ""))
+    assert (extra.get("lines") ?? "") == "Keep at most 3."
+}
+
+test "row buttons keep typed values and respect limits" {
+    let fields: Vec<Field> = [row_fields()[0].clone(), field("note", "Note", "text").default_value("Default")]
+    let input = form_input(fields, panel_values("lines.0=1&lines.0.item=A&lines.0.kind=other&lines.1=1&lines.1.item=B&lines.1.kind=goods&note="), "")
+    let added = change_rows(fields, input, "add lines 0")
+    let form = render_fields(fields, added, [])
+    assert form.contains("value=\"A\"") && form.contains("value=\"B\"") && form.contains("name=\"lines.2.item\"")
+    assert form.contains("value=\"remove lines 2\"") && !form.contains("value=\"add lines 0\"")
+    // A new row takes its defaults. A field the person cleared stays clear.
+    assert form.contains("name=\"lines.2.kind\"") && !form.contains("value=\"Default\"")
+    assert rows_of(change_rows(fields, added, "add lines 0").get("lines") ?? "").len() == 3
+    let removed = rows_of(change_rows(fields, input, "remove lines 0").get("lines") ?? "")
+    assert removed.len() == 1 && (removed[0].get("item") ?? "") == "B"
+    let moved = rows_of(change_rows(fields, input, "up lines 1").get("lines") ?? "")
+    assert (moved[0].get("item") ?? "") == "B" && (moved[1].get("item") ?? "") == "A"
+    for command in ["", "add", "add note 0", "remove lines 9", "remove lines -1", "up lines 0", "drop lines 0"] {
+        assert (change_rows(fields, input, command).get("lines") ?? "") == (input.get("lines") ?? "x")
+    }
+    let locked: Vec<Field> = [fields[0].clone().readonly()]
+    assert (change_rows(locked, input, "add lines 0").get("lines") ?? "") == (input.get("lines") ?? "x")
+    let fixed = render_fields(locked, input, [])
+    assert !fixed.contains("@rows") && !fixed.contains("name=\"lines") && fixed.contains("<td>A</td>")
+    // Enter submits the first button in the form, which must not be a row button.
+    assert (form.find("<button") ?? 1) == (form.find("<button class=\"fi-default\"") ?? 0)
+}
+
+test "text rules and comparisons between fields" {
+    let fields: Vec<Field> = [
+        field("code", "Code", "text").min_length(3).format("uppercase").starting_with(["MY", "SG"]),
+        field("slug", "Slug", "text").format("slug"),
+        field("email", "Email", "email"),
+        field("confirm", "Confirm email", "email").unsaved().same_as("email"),
+        field("backup", "Backup", "email").different_from("email"),
+        field("opens", "Opens", "date").readonly(),
+        field("start", "Start", "date").after("opens"),
+        field("end", "End", "date").after("start").required(),
+    ]
+    assert fields_valid(fields)
+    let input = panel_values("code=MY-1&slug=a-b_1&email=a%40b.org&confirm=a%40b.org&backup=c%40b.org&opens=2027-01-01&start=2027-01-02&end=2027-01-03")
+    assert validate(fields, input).is_empty()
+    assert !clean(fields, input).contains("confirm")
+    let bad = [("code", "MY"), ("code", "My-1"), ("code", "US-1"), ("slug", "a b"), ("confirm", ""), ("confirm", "x@b.org"),
+        ("backup", "a@b.org"), ("start", "2027-01-01"), ("end", "2027-01-02")]
+    for (key, value) in bad {
+        let changed = input.clone()
+        changed.insert(key.clone(), value.clone())
+        let errors = validate(fields, changed)
+        assert errors.len() == 1 && errors.contains(key)
+    }
+    // Only the broken date is reported, not the ones compared with it.
+    let broken = input.clone()
+    broken.insert("start", "soon")
+    let errors = validate(fields, broken)
+    assert errors.len() == 1 && errors.contains("start")
+    // An untouched saved record already matches its confirmation.
+    let stored = clean(fields, input)
+    assert render_fields(fields, stored, []).contains("name=\"confirm\" value=\"a@b.org\"")
+    let mistakes: Vec<Field> = [
+        field("a", "A", "text").same_as("missing"),
+        field("a", "A", "text").same_as("a"),
+        field("a", "A", "text").format("regex"),
+        field("a", "A", "repeater"),
+        field("a", "A", "repeater").schema([field("b", "B", "tags")]),
+        field("a", "A", "repeater").schema([field("b.c", "B", "text")]),
+        field("a", "A", "repeater").schema([field("b", "B", "text").readonly()]),
+        field("a", "A", "date").after("code"),
+    ]
+    assert !fields_valid([field("terms", "Terms", "checkbox").unsaved(), field("a", "A", "text").visible_when("terms", "1")])
+    for mistake in mistakes { assert !fields_valid([mistake.clone(), field("code", "Code", "text")]) }
+}
+
+test "sections, tabs and affixes keep errors reachable" {
+    let fields: Vec<Field> = [
+        field("name", "Name", "text"),
+        field("price", "Price", "number").tab("Costs & fees").prefix("RM").suffix("/<month>"),
+        field("vat", "VAT", "text").section("Tax").description("Only if <registered>").collapsed().required(),
+        field("kind", "Kind", "radio").options(["a", "b"]).tab("Other"),
+        field("why", "Why", "text").section("Reason").collapsible().visible_when("kind", "b"),
+    ]
+    let input = panel_values("name=N&price=5&kind=a&%40tab=3")
+    let form = render_fields(fields, input, [])
+    assert form.contains("Costs &amp; fees") && form.contains("Only if &lt;registered&gt;") && form.contains("/&lt;month&gt;")
+    assert form.contains("aria-describedby=\"fi-price-before fi-price-after\"")
+    assert form.contains("class=\"fi-tab-3\" name=\"@tab\" value=\"3\" checked")
+    assert form.contains("<details class=\"fi-section fi-wide\"><summary><h3>Tax")
+    assert form.contains("<details class=\"fi-section fi-wide fi-c-4\" open><summary><h3>Reason")
+    assert (form.find("name=\"name\"") ?? 9) < (form.find("fi-tabs") ?? 0)
+    // An error opens its folded section and brings its tab to the front.
+    let failed = render_fields(fields, input, validate(fields, input))
+    assert failed.contains("class=\"fi-tab-1\" name=\"@tab\" value=\"1\" checked") && failed.contains("(check)")
+    assert failed.contains("<details class=\"fi-section fi-wide\" open><summary><h3>Tax")
+    let details = infolist(fields, input)
+    assert details.contains("RM</span> 5") && details.contains("fi-tab-1") && !details.contains("<h3>Reason")
+}
+
+test "row buttons, confirmations and locked values through the panel" {
+    provide { std.sys.MemFs } {
+        let orders = Resource {
+            slug: "orders", title: "name", singular: "Order", plural: "Orders",
+            fields: [
+                field("name", "Name", "text").required(),
+                field("again", "Repeat name", "text").required().unsaved().same_as("name"),
+                field("state", "State", "select").options(["Open", "Done"]).required(),
+                field("opened", "Opened", "date").readonly(),
+                field("due", "Due", "date").after("opened"),
+                field("lines", "Lines", "repeater").schema([field("item", "Item", "text").required()]),
+                field("body", "Body", "markdown"),
+            ],
+            columns: [column("name", "Name")],
+            actions: [Action { name: "finish", label: "Finish", key: "state", value: "Done" }],
+        }
+        let app = Application { panel: Panel { brand: "Orders", resources: [orders] }, store: load_store("orders.json")? }
+        assert app.panel.valid()
+        let editor = panel_actor("Editor")
+        let admin = panel_actor("Administrator")
+        let create = "/admin/orders/create"
+        let typed = panel_values("name=First&again=Wrong&state=Open&lines.0=1&lines.0.item=Pen&%40rows=add+lines+0")
+        let more = dispatch(mut app, editor, create, true, typed)
+        let page = panel_body(more)
+        assert more.status == 200 && rows(app.store, "orders").is_empty()
+        assert page.contains("value=\"First\"") && page.contains("value=\"Pen\"") && page.contains("name=\"lines.1.item\"")
+        assert !page.contains("Check the highlighted fields")
+        assert dispatch(mut app, panel_actor("Viewer"), create, true, typed).status == 403
+        let _ = typed.remove("@rows")
+        let wrong = dispatch(mut app, editor, create, true, typed)
+        assert wrong.status == 422 && panel_body(wrong).contains("This must match Name.")
+        typed.insert("again", "First")
+        typed.insert("body", "**Bold** <b>raw</b>")
+        assert dispatch(mut app, editor, create, true, typed).status == 303
+        assert !rows(app.store, "orders")[0].values.contains("again")
+        let detail = panel_body(dispatch(mut app, editor, "/admin/orders/1", false, []))
+        assert detail.contains("<strong>Bold</strong> &lt;b&gt;raw&lt;/b&gt;") && detail.contains("<td>Pen</td>")
+
+        let finish = dispatch(mut app, editor, "/admin/orders/1/action/finish", true, panel_values("revision=1"))
+        assert finish.status == 303
+        let restore = dispatch(mut app, admin, "/admin/orders/1/history/2", true, panel_values("revision=2&field_state=1"))
+        assert restore.status == 303
+        let restored = rows(app.store, "orders")[0].clone()
+        assert restored.values.get("state")? == "Open" && restored.values.get("lines")? == "[{\"item\":\"Pen\"}]"
+
+        // Comparisons use the stored locked value, whatever the browser sends.
+        restored.values.insert("opened", "2027-05-05")
+        let _ = save_record(mut app.store, "orders", 1, 3, restored.values)?
+        typed.insert("revision", "4")
+        typed.insert("opened", "2020-01-01")
+        typed.insert("due", "2027-05-01")
+        let early = dispatch(mut app, editor, "/admin/orders/1/edit", true, typed)
+        assert early.status == 422 && panel_body(early).contains("This must be after Opened.")
+        assert panel_body(early).contains("value=\"2027-05-05\"")
+        typed.insert("revision", "3")
+        typed.insert("@rows", "add lines 0")
+        assert dispatch(mut app, editor, "/admin/orders/1/edit", true, typed).status == 409
+    }
+}

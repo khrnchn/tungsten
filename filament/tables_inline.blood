@@ -6,9 +6,9 @@ priv fn inline_field(c: Column, fields: Vec<Field>, values: Map<str,str>) -> Opt
     if !c.can_edit { return .None }
     for f in fields {
         if f.name != c.name { continue }
-        if f.locked || !f.saved { return .None }
+        if f.locked || !f.saved || f.multi() { return .None }
         match f.kind {
-            "text" | "email" | "url" | "tel" | "number" | "date" | "time" | "datetime-local" | "color" | "select" | "radio" | "toggle" | "checkbox" => (),
+            "text" | "email" | "url" | "tel" | "number" | "date" | "time" | "datetime-local" | "color" | "select" | "radio" | "buttons" | "toggle" | "checkbox" => (),
             _ => return .None,
         }
         if !field_active(f, form_state(fields, values, false)) { return .None }
@@ -30,7 +30,7 @@ priv fn inline_control(c: Column, f: Field, id: str, row: Record) -> str {
     let attrs = "form=\"$id\" name=\"value\" aria-label=\"$label\""
     if f.mandatory { attrs.push(" required") }
     let html = "<span class=\"ft-inline\">"
-    if f.kind == "select" || f.kind == "radio" {
+    if f.single_choice() {
         html.push("<select $attrs>")
         let known = f.choices.contains(value)
         if !known || !f.mandatory {
@@ -56,7 +56,7 @@ priv fn save_cell(mut app: Application, r: Resource, s: Session, row: Record, na
     let .Some(value) = params.lookup("value") else { return http.Response.status(400) }
     let input = row.values.clone()
     input.insert(name.clone(), value)
-    let response = write_row(mut app, r, s, row, input, "saved", name)
+    let response = write_row(mut app, r, s, row, input, "cell", name)
     if response.status != 303 { return response }
     // Rebuild the list address from accepted options. The submitted text is never used as a URL.
     let page = select_table(r.columns, display_rows(app, r, s), params_of(std.bytes.of_str(params.get("view") ?? "")) ?? [])

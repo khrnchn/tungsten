@@ -20,10 +20,38 @@ pub struct Field {
     pub locked: bool = false
     pub initial: str = ""
     pub saved: bool = true
+    pub many: bool = false
+    pub children: Vec<Field> = []
+    pub fewest: u64 = 0
+    pub most: u64 = 0
+    pub min_chars: u64 = 0
+    pub charset: str = ""
+    pub openings: Vec<str> = []
+    pub before_text: str = ""
+    pub after_text: str = ""
+    // Rule name (same, different, after or before) to the other field's name.
+    pub compare: Map<str, str> = []
+    pub about: str = ""
+    pub folding: str = ""
+    pub page: str = ""
 }
 
+/// Kinds: text, textarea, markdown, email, url, tel, number, range, password,
+/// date, time, datetime-local, color, checkbox, toggle, select, radio, buttons,
+/// checkboxes, tags, keyvalue, repeater and hidden. Any other kind is plain text.
 pub fn field(name: str, label: str, kind: str) -> Field {
-    Field { name: name.clone(), label: label.clone(), kind: kind.clone(), wide: kind == "textarea" }
+    let grouped = kind == "keyvalue" || kind == "repeater"
+    let children: Vec<Field> = []
+    if kind == "keyvalue" {
+        children.push(field("key", "Name", "text").required())
+        children.push(field("value", "Value", "text"))
+    }
+    Field {
+        name: name.clone(), label: label.clone(), kind: kind.clone(), children,
+        wide: grouped || kind == "textarea" || kind == "markdown",
+        // A submission holds at most 256 values, so rows need a ceiling.
+        most: if grouped { 20 } else { 0 },
+    }
 }
 
 pub fn Field.required(move f: Field) -> Field {
@@ -78,21 +106,211 @@ pub fn Field.default_value(move f: Field, text: str) -> Field {
     Field { initial: text.clone(), ..f }
 }
 
-/// A field which participates in validation but does not dehydrate.
+/// A field which takes part in form validation but is never stored, such as a
+/// confirmation. Record actions and revision restores skip it.
 pub fn Field.unsaved(move f: Field) -> Field {
     Field { saved: false, ..f }
+}
+
+/// Let a select or toggle buttons hold several options.
+pub fn Field.multiple(move f: Field) -> Field {
+    Field { many: true, ..f }
+}
+
+/// The fields repeated in every row of a repeater or key-value list.
+pub fn Field.schema(move f: Field, children: Vec<Field>) -> Field {
+    Field { children: children.clone(), ..f }
+}
+
+/// Bounds on the number of options, tags or rows. An optional field may still be empty.
+pub fn Field.items(move f: Field, min: u64, max: u64) -> Field {
+    Field { fewest: min, most: max, ..f }
+}
+
+pub fn Field.min_length(move f: Field, n: u64) -> Field {
+    Field { min_chars: n, ..f }
+}
+
+/// Restrict text to alpha, alphanumeric, slug, digits, lowercase or uppercase.
+pub fn Field.format(move f: Field, name: str) -> Field {
+    Field { charset: name.clone(), ..f }
+}
+
+pub fn Field.starting_with(move f: Field, values: Vec<str>) -> Field {
+    Field { openings: values.clone(), ..f }
+}
+
+pub fn Field.prefix(move f: Field, text: str) -> Field {
+    Field { before_text: text.clone(), ..f }
+}
+
+pub fn Field.suffix(move f: Field, text: str) -> Field {
+    Field { after_text: text.clone(), ..f }
+}
+
+pub fn Field.same_as(move f: Field, key: str) -> Field {
+    f.compare.insert("same", key.clone())
+    f
+}
+
+pub fn Field.different_from(move f: Field, key: str) -> Field {
+    f.compare.insert("different", key.clone())
+    f
+}
+
+/// Later than another field of the same date or time kind.
+pub fn Field.after(move f: Field, key: str) -> Field {
+    f.compare.insert("after", key.clone())
+    f
+}
+
+/// Earlier than another field of the same date or time kind.
+pub fn Field.before(move f: Field, key: str) -> Field {
+    f.compare.insert("before", key.clone())
+    f
+}
+
+/// Text below the title of the section which starts at this field.
+pub fn Field.description(move f: Field, text: str) -> Field {
+    Field { about: text.clone(), ..f }
+}
+
+/// Let people fold the section which starts at this field.
+pub fn Field.collapsible(move f: Field) -> Field {
+    Field { folding: "open", ..f }
+}
+
+/// A foldable section which starts closed.
+pub fn Field.collapsed(move f: Field) -> Field {
+    Field { folding: "closed", ..f }
+}
+
+/// Start a tab at this field. It runs until the next field which starts one.
+pub fn Field.tab(move f: Field, title: str) -> Field {
+    Field { page: title.clone(), ..f }
 }
 
 priv fn Field.boolean(f: Field) -> bool {
     f.kind == "toggle" || f.kind == "checkbox"
 }
 
-priv fn Field.option_label(f: Field, index: u64) -> str {
+pub fn Field.multi(f: Field) -> bool {
+    f.kind == "checkboxes" || (f.many && (f.kind == "select" || f.kind == "buttons"))
+}
+
+pub fn Field.single_choice(f: Field) -> bool {
+    !f.multi() && (f.kind == "select" || f.kind == "radio" || f.kind == "buttons")
+}
+
+// Options and tags are stored as ["a","b"]. Rows are stored as
+// [{"child":"value"}]. Nothing selected is stored as an empty string.
+priv fn list_of(value: str) -> Vec<str> {
+    let parsed: Vec<str> = std.json.decode(value) ?? []
+    parsed
+}
+
+priv fn rows_of(value: str) -> Vec<Map<str, str>> {
+    let parsed: Vec<Map<str, str>> = std.json.decode(value) ?? []
+    parsed
+}
+
+/// Reject schemas whose rules could never run or whose rows cannot be stored.
+pub fn fields_valid(fields: Vec<Field>) -> bool {
+    for f in fields {
+        if !(f.charset is "" | "alpha" | "alphanumeric" | "slug" | "digits" | "lowercase" | "uppercase") { return false }
+        if f.most > 0 && f.fewest > f.most { return false }
+        for other in fields {
+            if other.name != f.controller { continue }
+            if other.multi() || other.kind == "tags" || !other.children.is_empty() { return false }
+            // Details, actions and restores could never tell that this field applies.
+            if f.saved && !other.saved { return false }
+        }
+        for rule in f.compare.keys_view() {
+            let key = f.compare.get(rule) ?? ""
+            let found = false
+            for other in fields {
+                if other.name != key || key == f.name { continue }
+                found = rule == "same" || rule == "different" ||
+                    (other.kind == f.kind && (f.kind is "date" | "time" | "datetime-local"))
+            }
+            if !found { return false }
+        }
+        if (f.kind == "repeater" || f.kind == "keyvalue") == f.children.is_empty() { return false }
+        let names: Set<str> = Set.new()
+        for child in f.children {
+            if !identifier(child.name) || !names.insert(child.name.clone()) { return false }
+            if child.multi() || child.locked || !child.saved || !child.children.is_empty() { return false }
+            if !child.heading.is_empty() || !child.page.is_empty() { return false }
+            if child.kind is "tags" | "hidden" | "password" | "repeater" | "keyvalue" { return false }
+        }
+        if !fields_valid(f.children) { return false }
+    }
+    true
+}
+
+/// Turn a browser submission into one value per field. Checked options arrive
+/// as name.0, and each row as a name.0 marker followed by name.0.child values.
+priv fn form_input(fields: Vec<Field>, params: Map<str, str>, prefix: str) -> Map<str, str> {
+    let out: Map<str, str> = []
+    for f in fields {
+        let name = "$prefix${f.name}"
+        let value = params.get(name) ?? ""
+        if f.multi() || f.kind == "tags" {
+            let items: Vec<str> = []
+            if f.kind == "tags" { items = value.split(",") }
+            for i in 0..f.choices.len() {
+                if f.multi() && params.lookup("${name}.$i") is .Some(item) { items.push(item) }
+            }
+            let unique: Vec<str> = []
+            for item in items {
+                let text = item.trim()
+                if !text.is_empty() && !unique.contains(text) { unique.push(text) }
+            }
+            value = if unique.is_empty() { "" } else { std.json.encode(unique) }
+        }
+        if !f.children.is_empty() {
+            let data: Vec<Map<str, str>> = []
+            while params.contains("${name}.${data.len()}") {
+                data.push(form_input(f.children, params, "${name}.${data.len()}."))
+            }
+            value = if data.is_empty() { "" } else { std.json.encode(data) }
+        }
+        out.insert(f.name.clone(), move value)
+    }
+    if params.lookup("@tab") is .Some(tab) { out.insert("@tab", tab) }
+    out
+}
+
+/// Apply an add, remove or up button to decoded input without saving anything.
+priv fn change_rows(fields: Vec<Field>, input: Map<str, str>, command: str) -> Map<str, str> {
+    let out = input.clone()
+    let parts = command.split(" ")
+    if parts.len() != 3 { return out }
+    let at = std.num.parse_u64(parts[2]) ?? std.u64.MAX
+    for f in fields {
+        if f.name != parts[1] || f.locked || f.children.is_empty() { continue }
+        let data = rows_of(input.get(f.name) ?? "")
+        if parts[0] == "add" && (f.most == 0 || data.len() < f.most) { data.push([]) }
+        if at < data.len() {
+            if parts[0] == "remove" { let _ = data.try_remove(at) }
+            if parts[0] == "up" && at > 0 { data.swap(at - 1, at) }
+        }
+        out.insert(f.name.clone(), if data.is_empty() { "" } else { std.json.encode(data) })
+        out.insert("@rows", f.name.clone())
+    }
+    out
+}
+
+pub fn Field.option_label(f: Field, index: u64) -> str {
     f.choice_labels.get_cloned(index) ?? f.choices[index].clone()
 }
 
 priv fn field_value(f: Field, input: Map<str, str>, initial: bool) -> str {
     let raw = input.get(f.name) ?? (if initial { f.initial.clone() } else { "" })
+    // Opening a saved record must not ask for its confirmations again.
+    if initial && !f.saved && !input.contains(f.name) && f.compare.lookup("same") is .Some(key) {
+        raw = input.get(key) ?? raw
+    }
     if f.kind == "password" { return raw }
     let value = raw.trim()
     if f.boolean() {
@@ -123,18 +341,53 @@ pub fn clean(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
     let state = form_state(fields, input, false)
     for f in fields {
         if !f.saved { let _ = state.remove(f.name) }
+        if f.children.is_empty() { continue }
+        let data = rows_of(state.get(f.name) ?? "")
+        if data.is_empty() { continue }
+        for row in mut data { row = clean(f.children, row) }
+        state.insert(f.name.clone(), std.json.encode(data))
     }
     state
 }
 
-/// Return at most one error per active field, keyed by storage name.
+/// Return at most one error per active field, keyed by storage name. Errors
+/// inside rows are keyed as name.0.child.
 pub fn validate(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
     let state = form_state(fields, input, false)
     let errors: Map<str, str> = Map.new()
     for f in fields {
         let .Some(value) = state.lookup(f.name) else { continue }
         let error = field_error(f, value)
+        for rule in f.compare.keys_view() {
+            if !error.is_empty() { break }
+            let key = f.compare.get(rule) ?? ""
+            for other in fields {
+                if other.name != key { continue }
+                let expected = if other.locked { field_value(other, input, false) } else { state.lookup(key) ?? { continue } }
+                // A broken value on the other side already has its own message.
+                if !field_error(other, expected).is_empty() { continue }
+                let broken = match rule {
+                    "same" => value != expected,
+                    "different" => !value.is_empty() && value == expected,
+                    "after" => !value.is_empty() && !expected.is_empty() && value <= expected,
+                    _ => !value.is_empty() && !expected.is_empty() && value >= expected,
+                }
+                if !broken { continue }
+                error = match rule {
+                    "same" => "This must match ${other.label}.",
+                    "different" => "This must be different from ${other.label}.",
+                    "after" => "This must be after ${other.label}.",
+                    _ => "This must be before ${other.label}.",
+                }
+            }
+        }
         if !error.is_empty() { errors.insert(f.name.clone(), move error) }
+        if f.children.is_empty() { continue }
+        let data = rows_of(value)
+        for i in 0..data.len() {
+            let nested = validate(f.children, data[i])
+            for key in nested.keys_view() { errors.insert("${f.name}.$i.$key", nested.get(key) ?? "") }
+        }
     }
     errors
 }
@@ -169,10 +422,54 @@ priv fn field_error(f: Field, value: str) -> str {
     if value.is_empty() || (f.boolean() && value == "0") {
         return if f.mandatory { "${f.label} is required." } else { "" }
     }
-    if f.max_length > 0 && std.text.char_count(value) > f.max_length {
-        return "Use at most ${f.max_length} characters."
+    if f.multi() || f.kind == "tags" || !f.children.is_empty() {
+        let items = list_of(value)
+        let data = rows_of(value)
+        let count = if f.children.is_empty() { items.len() } else { data.len() }
+        if count == 0 { return "This value could not be read. Enter it again." }
+        if count < f.fewest { return "Add at least ${f.fewest}." }
+        if f.most > 0 && count > f.most { return "Keep at most ${f.most}." }
+        for item in items {
+            if f.max_length > 0 && std.text.char_count(item) > f.max_length {
+                return "Use at most ${f.max_length} characters for each."
+            }
+            if (f.multi() || !f.choices.is_empty()) && !f.choices.contains(item) {
+                return "Choose from the available options."
+            }
+        }
+        if f.kind == "keyvalue" {
+            let names: Set<str> = Set.new()
+            for row in data {
+                let key = (row.get(f.children[0].name) ?? "").trim()
+                if !names.insert(key) { return "Use each ${f.children[0].label} only once." }
+            }
+        }
+        return ""
     }
-    if (f.kind == "select" || f.kind == "radio" || !f.choices.is_empty()) && !f.choices.contains(value) {
+    let length = std.text.char_count(value)
+    if f.max_length > 0 && length > f.max_length { return "Use at most ${f.max_length} characters." }
+    if length < f.min_chars { return "Use at least ${f.min_chars} characters." }
+    if !f.openings.is_empty() {
+        let matched = false
+        for opening in f.openings { if value.starts_with(opening) { matched = true } }
+        if !matched { return "Start with ${std.text.join(f.openings, " or ")}." }
+    }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        let letter = std.text.is_ascii_alnum(c) && !std.text.is_ascii_digit(c)
+        let digit = std.text.is_ascii_digit(c)
+        let upper = c >= 'A' && c <= 'Z'
+        match f.charset {
+            "alpha" => if !letter { return "Use only the letters A to Z." },
+            "alphanumeric" => if !letter && !digit { return "Use only the letters A to Z and numbers." },
+            "slug" => if !letter && !digit && c != '-' && c != '_' { return "Use only letters, numbers, dashes and underscores." },
+            "digits" => if !digit { return "Use only numbers." },
+            "lowercase" => if upper { return "Use lowercase letters." },
+            "uppercase" => if letter && !upper { return "Use uppercase letters." },
+            _ => break,
+        }
+    }
+    if (f.single_choice() || !f.choices.is_empty()) && !f.choices.contains(value) {
         return "Choose one of the available options."
     }
     if f.boolean() && value != "1" { return "Choose yes or no." }
@@ -212,13 +509,14 @@ priv fn field_error(f: Field, value: str) -> str {
 }
 
 priv fn field_attrs(f: Field, id: str, error: str) -> str {
-    let attrs = "name=\"${esc(f.name)}\""
-    if f.locked { attrs.push(" disabled") }
-    if f.mandatory && !f.locked {
+    let attrs = if f.locked { " disabled" } else { "" }
+    if f.mandatory && !f.locked && !f.multi() {
         attrs.push(" aria-required=\"true\"")
         if f.controller.is_empty() { attrs.push(" required") }
     }
     let descriptions: Vec<str> = []
+    if !f.before_text.is_empty() { descriptions.push("$id-before") }
+    if !f.after_text.is_empty() { descriptions.push("$id-after") }
     if !f.help.is_empty() { descriptions.push("$id-help") }
     if !error.is_empty() {
         attrs.push(" aria-invalid=\"true\"")
@@ -231,57 +529,74 @@ priv fn field_attrs(f: Field, id: str, error: str) -> str {
     attrs
 }
 
-priv fn render_choice(f: Field, id: str, attrs: str, value: str) -> str {
-    let radio = f.kind == "radio"
-    let result = ""
-    if radio {
-        result.push("<div class=\"fi-radios\">")
-    } else {
-        let prompt = if f.prompt.is_empty() { "Select an option" } else { esc(f.prompt) }
-        result.push("<select id=\"$id\" $attrs><option class=\"fi-empty\" value=\"\">$prompt</option>")
-    }
+priv fn render_choice(f: Field, id: str, name: str, attrs: str, value: str) -> str {
+    let multi = f.multi()
+    let prompt = if f.prompt.is_empty() { "Select an option" } else { esc(f.prompt) }
+    let chosen: Vec<str> = if multi { list_of(value) } else { [value.clone()] }
+    let options = ""
+    let picked = ""
     for i in 0..f.choices.len() {
-        let selected = value == f.choices[i]
+        let selected = chosen.contains(f.choices[i])
         let stored = esc(f.choices[i])
         let label = esc(f.option_label(i))
-        if radio {
-            let checked = if selected { " checked" } else { "" }
-            result.push("<label><input class=\"fi-opt-$i\" type=\"radio\" $attrs value=\"$stored\"$checked>$label</label>")
-        } else {
+        if f.kind == "select" && !multi {
             let marked = if selected { " selected" } else { "" }
-            result.push("<option class=\"fi-opt-$i\" value=\"$stored\"$marked>$label</option>")
+            options.push("<option class=\"fi-opt-$i\" value=\"$stored\"$marked>$label</option>")
+            continue
         }
+        // The server refuses repeated names, so every checkbox has its own.
+        let kind = if multi { "checkbox" } else { "radio" }
+        let key = if multi { "${name}.$i" } else { name.clone() }
+        let checked = if selected { " checked" } else { "" }
+        options.push("<label><input class=\"fi-opt-$i\" type=\"$kind\" name=\"$key\"$attrs value=\"$stored\"$checked><span>$label</span></label>")
+        picked.push("<span class=\"fi-tag fi-pick-$i\">$label</span>")
     }
-    result.push(if radio { "</div>" } else { "</select>" })
-    result
+    if f.kind == "select" && multi {
+        return "<details class=\"fi-multi\"><summary><span class=\"fi-none\">$prompt</span>$picked</summary><div class=\"fi-options\">$options</div></details>"
+    }
+    if f.kind == "select" {
+        return "<select id=\"$id\" name=\"$name\"$attrs><option class=\"fi-empty\" value=\"\">$prompt</option>$options</select>"
+    }
+    let class = match f.kind { "buttons" => "fi-buttons", "radio" => "fi-radios", _ => "fi-options" }
+    "<div class=\"$class\">$options</div>"
 }
 
-priv fn render_control(f: Field, id: str, value: str, error: str) -> str {
+priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> str {
     let attrs = field_attrs(f, id, error)
-    if f.kind == "select" || f.kind == "radio" { return render_choice(f, id, attrs, value) }
+    if f.multi() || f.single_choice() { return render_choice(f, id, name, attrs, value) }
     if f.boolean() {
         let checked = if value == "1" { " checked" } else { "" }
         let role = if f.kind == "toggle" { " role=\"switch\"" } else { "" }
-        return "<input type=\"checkbox\" id=\"$id\" $attrs value=\"1\"$role$checked>"
+        return "<input type=\"checkbox\" id=\"$id\" name=\"$name\"$attrs value=\"1\"$role$checked>"
     }
-    if !f.prompt.is_empty() { attrs.push(" placeholder=\"${esc(f.prompt)}\"") }
-    if f.max_length > 0 { attrs.push(" maxlength=\"${f.max_length}\"") }
+    let content = value.clone()
+    if f.kind == "tags" {
+        let tags = list_of(value)
+        if !tags.is_empty() { content = std.text.join(tags, ", ") }
+        attrs.push(" placeholder=\"${if f.prompt.is_empty() { "Separate tags with commas" } else { esc(f.prompt) }}\"")
+    } else {
+        if !f.prompt.is_empty() { attrs.push(" placeholder=\"${esc(f.prompt)}\"") }
+        if f.max_length > 0 { attrs.push(" maxlength=\"${f.max_length}\"") }
+        if f.min_chars > 0 { attrs.push(" minlength=\"${f.min_chars}\"") }
+    }
     if f.lower is .Some(min) { attrs.push(" min=\"$min\"") }
     if f.upper is .Some(max) { attrs.push(" max=\"$max\"") }
-    if f.kind == "textarea" {
-        return "<textarea id=\"$id\" $attrs rows=\"5\">${esc(value)}</textarea>"
+    if f.kind == "textarea" || f.kind == "markdown" {
+        let size = if f.kind == "markdown" { "12" } else { "5" }
+        return "<textarea id=\"$id\" name=\"$name\"$attrs rows=\"$size\">${esc(content)}</textarea>"
     }
     let kind = match f.kind {
         "date" | "time" | "datetime-local" | "tel" | "url" | "email" | "number" | "password" | "color" | "range" => f.kind.clone(),
         _ => "text",
     }
-    let content = if kind == "password" { "autocomplete=\"new-password\"" } else { "value=\"${esc(value)}\"" }
-    "<input type=\"$kind\" id=\"$id\" $attrs $content>"
+    let filled = if kind == "password" { "autocomplete=\"new-password\"" } else { "value=\"${esc(content)}\"" }
+    "<input type=\"$kind\" id=\"$id\" name=\"$name\"$attrs $filled>"
 }
 
 // Derive selectors solely from field and option indices. Arbitrary schema
-// strings and submitted values must never enter an inline stylesheet.
-priv fn visibility_rule(fields: Vec<Field>, index: u64) -> str {
+// strings and submitted values must never enter an inline stylesheet. The
+// scope keeps fields inside rows apart from the fields around them.
+priv fn visibility_rule(fields: Vec<Field>, index: u64, scope: str) -> str {
     let rule = ""
     let current = index
     while !fields[current].controller.is_empty() {
@@ -296,14 +611,14 @@ priv fn visibility_rule(fields: Vec<Field>, index: u64) -> str {
         if controller.boolean() {
             if f.expected != "1" && f.expected != "0" { return "" }
             selector = if f.expected == "0" { "input:not(:checked)" } else { "input:checked" }
-        } else if controller.kind == "select" || controller.kind == "radio" {
+        } else if controller.single_choice() {
             if f.expected == "" && controller.kind == "select" { selector = ".fi-empty:checked" }
             for k in 0..controller.choices.len() {
                 if controller.choices[k] == f.expected { selector = ".fi-opt-$k:checked" }
             }
             if selector.is_empty() { return "" }
         } else { return "" }
-        rule.push(".fi-fields:not(:has(>.fi-c-$parent $selector))>.fi-c-$index{display:none}")
+        rule.push(".fi-g$scope:not(:has(.fi-c$scope-$parent $selector)) .fi-c$scope-$index{display:none}")
         current = parent
     }
     rule
@@ -315,48 +630,161 @@ priv fn field_active(f: Field, state: Map<str, str>) -> bool {
     actual == f.expected
 }
 
+// One rendered cell per field, or an empty string for a field left out.
+priv fn render_cells(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, str>, prefix: str, scope: str,
+    mut styles: Set<str>, mut reported: Set<str>) -> Vec<str> {
+    let initial = errors.len() == 0
+    let state = form_state(fields, input, initial)
+    let cells: Vec<str> = []
+    for i in 0..fields.len() {
+        let f = fields[i]
+        let rule = visibility_rule(fields, i, scope)
+        if rule.is_empty() && !field_active(f, state) {
+            cells.push("")
+            continue
+        }
+        if !rule.is_empty() { let _ = styles.insert(move rule) }
+        let value = field_value(f, input, initial)
+        let name = esc("$prefix${f.name}")
+        if f.kind == "hidden" {
+            cells.push(if f.locked { "" } else { "<input type=\"hidden\" name=\"$name\" value=\"${esc(value)}\">" })
+            continue
+        }
+        let classes = "fi-field fi-c$scope-$i"
+        if f.wide { classes.push(" fi-wide") }
+        if f.boolean() { classes.push(" fi-bool") }
+        let id = "fi-$name"
+        let label = esc(f.label)
+        if f.mandatory && !f.locked { label.push("<span aria-hidden=\"true\"> *</span>") }
+        let error = errors.get("$prefix${f.name}") ?? ""
+        let grouped = f.kind == "radio" || f.kind == "buttons" || f.multi() || !f.children.is_empty()
+        let cell = if grouped { "<fieldset id=\"$id\" class=\"$classes\"><legend>$label</legend>" }
+            else { "<div class=\"$classes\"><label for=\"$id\">$label</label>" }
+        if f.multi() && f.kind == "select" {
+            for k in 0..f.choices.len() {
+                let _ = styles.insert(".fi-multi:has(.fi-opt-$k:checked) .fi-pick-$k{display:inline-block}")
+            }
+        }
+        if !f.children.is_empty() && f.locked {
+            cell.push(entry_text(f, value))
+        } else if !f.children.is_empty() {
+            let data = rows_of(value)
+            for k in 0..data.len() {
+                let inner = render_cells(f.children, data[k], errors, "$prefix${f.name}.$k.", "$scope-$i", mut styles, mut reported)
+                let number = k + 1
+                cell.push("<div class=\"fi-row\" id=\"$id.$k\" role=\"group\" aria-label=\"${esc(f.label)} $number\"><input type=\"hidden\" name=\"$name.$k\" value=\"1\">")
+                cell.push("<div class=\"fi-grid fi-g$scope-$i\">${std.text.join(inner, "")}</div><div class=\"fi-row-tools\">")
+                if k > 0 {
+                    cell.push("<button class=\"btn\" name=\"@rows\" value=\"up $name $k\" formaction=\"#$id.${k - 1}\" aria-label=\"Move row $number up\">Move up</button>")
+                }
+                cell.push("<button class=\"btn red\" name=\"@rows\" value=\"remove $name $k\" formaction=\"#$id\" aria-label=\"Remove row $number\">Remove</button></div></div>")
+            }
+            if f.most == 0 || data.len() < f.most {
+                let add = if f.prompt.is_empty() { "Add row" } else { esc(f.prompt) }
+                cell.push("<button class=\"btn\" name=\"@rows\" value=\"add $name 0\" formaction=\"#$id.${data.len()}\">$add</button>")
+            }
+        } else if f.before_text.is_empty() && f.after_text.is_empty() {
+            cell.push(render_control(f, id, name, value, error))
+        } else {
+            cell.push("<div class=\"fi-affix\">")
+            if !f.before_text.is_empty() { cell.push("<span id=\"$id-before\">${esc(f.before_text)}</span>") }
+            cell.push(render_control(f, id, name, value, error))
+            if !f.after_text.is_empty() { cell.push("<span id=\"$id-after\">${esc(f.after_text)}</span>") }
+            cell.push("</div>")
+        }
+        if !f.help.is_empty() { cell.push("<small id=\"$id-help\">${esc(f.help)}</small>") }
+        if !error.is_empty() {
+            cell.push("<small id=\"$id-error\" class=\"fi-error\" role=\"alert\">${esc(error)}</small>")
+            let _ = reported.insert("$prefix${f.name}")
+        }
+        cell.push(if grouped { "</fieldset>" } else { "</div>" })
+        cells.push(move cell)
+    }
+    cells
+}
+
+// Place cells into their sections and tabs. Forms and details share this.
+priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, errors: Map<str, str>) -> str {
+    let result = ""
+    let tabs: Vec<u64> = []
+    let panels: Vec<str> = []
+    let failed: Vec<bool> = []
+    let start: u64 = 0
+    while start < fields.len() {
+        let first = fields[start]
+        let end = start + 1
+        while end < fields.len() && fields[end].heading.is_empty() && fields[end].page.is_empty() { end += 1 }
+        let content = ""
+        let wrong = false
+        let unfold = first.folding == "open"
+        // A section whose fields share one condition appears and hides with them.
+        let together = !first.controller.is_empty()
+        for i in start..end {
+            let f = fields[i]
+            content.push(cells[i])
+            if f.controller != first.controller || f.expected != first.expected { together = false }
+            if input.lookup("@rows") == .Some(f.name.clone()) { unfold = true }
+            for key in errors.keys_view() {
+                if key == f.name || key.starts_with("${f.name}.") { wrong = true }
+            }
+        }
+        if !first.heading.is_empty() && !content.is_empty() {
+            let class = if together { "fi-section fi-wide fi-c-$start" } else { "fi-section fi-wide" }
+            let title = "<h3>${esc(first.heading)}</h3>"
+            let about = if first.about.is_empty() { "" } else { "<p>${esc(first.about)}</p>" }
+            let open = if unfold || wrong { " open" } else { "" }
+            content = if first.folding.is_empty() { "<section class=\"$class\">$title$about<div class=\"fi-grid\">$content</div></section>" }
+                else { "<details class=\"$class\"$open><summary>$title</summary>$about<div class=\"fi-grid\">$content</div></details>" }
+        }
+        if !first.page.is_empty() {
+            tabs.push(start)
+            panels.push("")
+            failed.push(false)
+        }
+        if tabs.is_empty() { result.push(content) } else {
+            let last = tabs.len() - 1
+            panels[last].push(content)
+            if wrong { failed[last] = true }
+        }
+        start = end
+    }
+    if tabs.is_empty() { return result }
+    let active: u64 = 0
+    for i in 0..tabs.len() {
+        if input.lookup("@tab") == .Some("${tabs[i]}") { active = i }
+    }
+    if !failed[active] && failed.contains(true) {
+        while !failed[active] { active = (active + 1) % tabs.len() }
+    }
+    result.push("<div class=\"fi-tabbed fi-wide\"><div class=\"fi-tabs\" role=\"radiogroup\" aria-label=\"Tabs\">")
+    let styles = ""
+    for i in 0..tabs.len() {
+        let at = tabs[i]
+        let checked = if i == active { " checked" } else { "" }
+        let mark = if failed[i] { "<span class=\"fi-error\"> (check)</span>" } else { "" }
+        result.push("<label><input type=\"radio\" class=\"fi-tab-$at\" name=\"@tab\" value=\"$at\"$checked><span>${esc(fields[at].page)}$mark</span></label>")
+        styles.push(".fi-tabbed:has(.fi-tab-$at:checked)>.fi-panel-$at{display:grid}")
+    }
+    result.push("</div>")
+    for i in 0..tabs.len() { result.push("<div class=\"fi-grid fi-panel fi-panel-${tabs[i]}\">${panels[i]}</div>") }
+    result.push("</div><style>$styles</style>")
+    result
+}
+
 /// Render one responsive form grid. The host owns the outer form,
 /// anti-forgery token and submit actions.
 pub fn render_fields(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, str>) -> str {
-    let initial = errors.len() == 0
-    let state = form_state(fields, input, initial)
-    let styles = ""
-    let result = "<div class=\"fi-fields\">"
+    let styles: Set<str> = Set.new()
     let reported: Set<str> = Set.new()
-    for i in 0..fields.len() {
-        let f = fields[i]
-        let rule = visibility_rule(fields, i)
-        if rule.is_empty() && !field_active(f, state) { continue }
-        styles.push(rule)
-        let value = field_value(f, input, initial)
-        if f.kind == "hidden" {
-            if !f.locked { result.push("<input type=\"hidden\" name=\"${esc(f.name)}\" value=\"${esc(value)}\">") }
-            continue
-        }
-        let classes = "fi-field fi-c-$i"
-        if f.wide { classes.push(" fi-wide") }
-        if f.boolean() { classes.push(" fi-bool") }
-        if !f.heading.is_empty() {
-            result.push("<h3 class=\"fi-heading fi-c-$i\">${esc(f.heading)}</h3>")
-        }
-        let id = "fi-${esc(f.name)}"
-        let label = esc(f.label)
-        if f.mandatory && !f.locked { label.push("<span aria-hidden=\"true\"> *</span>") }
-        let error = errors.get(f.name) ?? ""
-        let radio = f.kind == "radio"
-        if radio {
-            result.push("<fieldset class=\"$classes\"><legend>$label</legend>")
-        } else {
-            result.push("<div class=\"$classes\"><label for=\"$id\">$label</label>")
-        }
-        result.push(render_control(f, id, value, error))
-        if !f.help.is_empty() { result.push("<small id=\"$id-help\">${esc(f.help)}</small>") }
-        if !error.is_empty() {
-            result.push("<small id=\"$id-error\" class=\"fi-error\" role=\"alert\">${esc(error)}</small>")
-            let _ = reported.insert(f.name.clone())
-        }
-        result.push(if radio { "</fieldset>" } else { "</div>" })
+    let cells = render_cells(fields, input, errors, "", "", mut styles, mut reported)
+    let result = "<div class=\"fi-fields fi-grid fi-g\">"
+    for f in fields {
+        if f.children.is_empty() { continue }
+        // Enter activates the first submit button in a form. It must save, not edit rows.
+        result.push("<button class=\"fi-default\" tabindex=\"-1\" aria-hidden=\"true\">Save</button>")
+        break
     }
+    result.push(arrange(fields, cells, input, errors))
     for key in errors.keys_view() {
         if !reported.contains(key) {
             let message = errors.get(key) ?? ""
@@ -364,13 +792,41 @@ pub fn render_fields(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
         }
     }
     result.push("</div>")
-    if !styles.is_empty() { result.push("<style>$styles</style>") }
+    if styles.len() > 0 { result.push("<style>${std.text.join(styles.items_view().to_vec(), "")}</style>") }
     result
 }
 
 priv fn entry_text(f: Field, value: str) -> str {
     if value.is_empty() { return "<span class=\"fi-empty\">—</span>" }
     if f.boolean() { return if value == "1" { "Yes" } else { "No" } }
+    if f.kind == "markdown" { return "<div class=\"fi-prose\">${markdown(value)}</div>" }
+    if !f.children.is_empty() {
+        let table = "<div class=\"fi-rows\"><table><thead><tr>"
+        for child in f.children { table.push("<th scope=\"col\">${esc(child.label)}</th>") }
+        table.push("</tr></thead><tbody>")
+        for row in rows_of(value) {
+            let state = form_state(f.children, row, false)
+            table.push("<tr>")
+            for child in f.children { table.push("<td>${entry_text(child, state.get(child.name) ?? "")}</td>") }
+            table.push("</tr>")
+        }
+        table.push("</tbody></table></div>")
+        return table
+    }
+    if f.multi() || f.kind == "tags" {
+        let tags = ""
+        for item in list_of(value) {
+            let label = item.clone()
+            let known = f.kind == "tags"
+            for i in 0..f.choices.len() {
+                if f.choices[i] != item { continue }
+                label = f.option_label(i)
+                known = true
+            }
+            if known { tags.push("<span class=\"fi-tag\">${esc(label)}</span> ") }
+        }
+        return if tags.is_empty() { "<span class=\"fi-empty\">—</span>" } else { tags }
+    }
     if f.kind == "url" && web_address(value) {
         return "<a rel=\"noreferrer\" href=\"${esc(value)}\">${esc(value)}</a>"
     }
@@ -379,35 +835,58 @@ priv fn entry_text(f: Field, value: str) -> str {
     }
     // A previously selected relation may no longer be visible. Never fall
     // back to presenting its stored identifier as an authorized choice.
-    if f.kind == "select" || f.kind == "radio" { return "<span class=\"fi-empty\">—</span>" }
-    esc(value)
+    if f.single_choice() { return "<span class=\"fi-empty\">—</span>" }
+    let text = esc(value)
+    if !f.before_text.is_empty() { text = "<span class=\"fi-unit\">${esc(f.before_text)}</span> $text" }
+    if !f.after_text.is_empty() { text.push(" <span class=\"fi-unit\">${esc(f.after_text)}</span>") }
+    text
 }
 
 /// Read-only details never show hidden inputs, passwords or defaults.
 pub fn infolist(fields: Vec<Field>, values: Map<str, str>) -> str {
     let state = form_state(fields, values, false)
-    let result = "<div class=\"fi-info\">"
+    let cells: Vec<str> = []
     for f in fields {
-        if !field_active(f, state) || f.kind == "password" || f.kind == "hidden" || !f.saved { continue }
-        if !f.heading.is_empty() { result.push("<h3 class=\"fi-heading\">${esc(f.heading)}</h3>") }
+        if !field_active(f, state) || f.kind == "password" || f.kind == "hidden" || !f.saved {
+            cells.push("")
+            continue
+        }
         let style = if f.wide { " class=\"fi-wide\"" } else { "" }
         let value = if values.contains(f.name) { field_value(f, values, false) } else { "" }
-        result.push("<dl$style><dt>${esc(f.label)}</dt><dd>${entry_text(f, value)}</dd></dl>")
+        cells.push("<dl$style><dt>${esc(f.label)}</dt><dd>${entry_text(f, value)}</dd></dl>")
     }
-    result.push("</div>")
-    result
+    "<div class=\"fi-info fi-grid\">${arrange(fields, cells, [], [])}</div>"
 }
 
 pub fn form_css() -> str {
     r#"
-.fi-fields,.fi-info {
+.fi-grid {
     display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.3rem 1.5rem;
     color:var(--ink); overflow-wrap:anywhere;
 }
+.fi-fields { position:relative }
+.fi-default { position:absolute; width:1px; height:1px; padding:0; border:0; overflow:hidden; clip-path:inset(50%) }
 .fi-field,.fi-info dl { min-width:0; margin:0; border:0; padding:0 }
-.fi-heading,.fi-wide { grid-column:1/-1 }
-.fi-heading { margin:0; font-size:1rem; font-weight:650; letter-spacing:-.015em }
-.fi-heading:not(:first-child) { padding-top:1.5rem; border-top:1px solid var(--line) }
+.fi-wide { grid-column:1/-1; min-width:0 }
+.fi-section h3 { font-size:1rem; font-weight:650; letter-spacing:-.015em }
+.fi-section:not(:first-child) { padding-top:1.5rem; border-top:1px solid var(--line) }
+.fi-section>p { margin-top:.2rem; color:var(--muted); font-size:.875rem }
+.fi-section>.fi-grid { margin-top:1.1rem }
+.fi-section>summary { cursor:pointer; list-style:none; display:flex; align-items:center; justify-content:space-between }
+.fi-section>summary::-webkit-details-marker { display:none }
+.fi-section>summary::after,.fi-multi>summary::after {
+    content:""; flex:none; width:.45rem; height:.45rem; margin:0 .3rem; border:solid var(--muted);
+    border-width:0 2px 2px 0; transform:rotate(45deg);
+}
+details[open]:is(.fi-section,.fi-multi)>summary::after { transform:rotate(225deg) }
+.fi-tabs { display:flex; gap:.35rem; overflow-x:auto; border-bottom:1px solid var(--line); margin-bottom:1.3rem }
+.fi-tabs label { position:relative; flex:none; cursor:pointer }
+.fi-tabs input,.fi-buttons input { position:absolute; opacity:0; inset:0; width:100%!important; height:100%!important; margin:0; cursor:pointer }
+.fi-tabs label>span { display:block; padding:.6rem .85rem; font-weight:550; color:var(--muted); border-bottom:2px solid transparent }
+.fi-tabs input:checked+span { color:var(--accent); border-color:var(--accent) }
+.fi-tabs input:focus-visible+span { outline:2px solid var(--accent); outline-offset:-3px; border-radius:.4rem }
+.fi-tabs label .fi-error { display:inline }
+.fi-panel { display:none }
 .fi-field>label,.fi-field>legend,.fi-info dt {
     display:block; font-size:.875rem; font-weight:550; line-height:1.45; margin:0 0 .43rem; padding:0;
 }
@@ -430,6 +909,30 @@ pub fn form_css() -> str {
 .fi-field small,.fi-fields .fi-error,.fi-info dt { display:block; color:var(--muted); font-size:.8125rem; line-height:1.5 }
 .fi-field small { margin-top:.4rem }
 .fi-fields small.fi-error,.fi-fields div.fi-error { color:var(--danger) }
+.fi-affix { display:flex; border:1px solid var(--line); border-radius:.55rem; background:var(--card) }
+.fi-affix>span { flex:none; max-width:45%; align-self:center; padding:0 .78rem; color:var(--muted); font-size:.93rem }
+.fi-field .fi-affix>:is(input,select) { flex:1; width:0; border-color:transparent; box-shadow:none }
+.fi-affix:has([aria-invalid=true]) { border-color:var(--danger) }
+.fi-options { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,11rem),1fr)); gap:.6rem 1rem }
+.fi-options label { display:flex; align-items:center; gap:.55rem; cursor:pointer; font-size:.94rem }
+.fi-buttons { display:flex; flex-wrap:wrap; gap:.45rem }
+.fi-buttons label { position:relative }
+.fi-buttons label>span { display:block; padding:.5rem .85rem; border:1px solid var(--line); border-radius:.55rem; font-size:.9rem; font-weight:550; background:var(--card) }
+.fi-buttons input:checked+span { border-color:var(--accent); color:var(--accent); background:var(--soft) }
+.fi-buttons input:focus-visible+span { outline:2px solid var(--accent); outline-offset:2px }
+.fi-buttons input:disabled+span { opacity:.65 }
+.fi-multi { border:1px solid var(--line); border-radius:.55rem; background:var(--card) }
+.fi-multi:has([aria-invalid=true]) { border-color:var(--danger) }
+.fi-multi>summary { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem; min-height:2.625rem; padding:.45rem .78rem; cursor:pointer; list-style:none }
+.fi-multi>summary::-webkit-details-marker { display:none }
+.fi-multi>summary::after { margin-left:auto }
+.fi-multi .fi-tag { display:none }
+.fi-multi .fi-none { color:var(--muted) }
+.fi-multi:has(:checked) .fi-none { display:none }
+.fi-multi>.fi-options { max-height:15rem; overflow:auto; padding:.8rem; border-top:1px solid var(--line) }
+.fi-row { border:1px solid var(--line); border-radius:.7rem; padding:1rem; margin-bottom:.8rem; scroll-margin-top:85px }
+.fi-field { scroll-margin-top:85px }
+.fi-row-tools { display:flex; justify-content:flex-end; gap:.5rem; margin-top:.9rem }
 .fi-radios { display:flex; gap:.8rem 1.25rem; flex-wrap:wrap }
 .fi-radios label { display:flex; align-items:center; gap:.5rem; cursor:pointer; font-size:.94rem }
 .fi-bool { display:grid; grid-template-columns:auto 1fr; align-items:center; gap:0 .65rem; align-self:center }
@@ -450,14 +953,26 @@ pub fn form_css() -> str {
 .fi-field input[role=switch]:checked::before { transform:translateX(1rem) }
 .fi-info dd { margin:0; line-height:1.55; white-space:pre-wrap; font-size:.94rem }
 .fi-info a { color:var(--accent); text-decoration:underline; text-underline-offset:3px }
-.fi-info .fi-tag {
+.fi-tag {
     display:inline-block; padding:.1rem .55rem; border-radius:.45rem; font-size:.82rem; font-weight:550;
     background:color-mix(in srgb,var(--accent) 11%,var(--card));
     color:color-mix(in srgb,var(--accent) 56%,var(--ink));
 }
-.fi-info .fi-empty { color:var(--muted) }
+.fi-info .fi-empty,.fi-unit { color:var(--muted) }
+.fi-rows { overflow-x:auto; white-space:normal }
+.fi-rows table { border-collapse:collapse; width:100%; font-size:.9rem }
+.fi-rows :is(th,td) { text-align:left; vertical-align:top; padding:.5rem .8rem .5rem 0; border-bottom:1px solid var(--line); min-width:6rem }
+.fi-rows th { color:var(--muted); font-size:.8125rem; font-weight:550 }
+.fi-prose { white-space:normal }
+.fi-prose>*+* { margin-top:.7rem }
+.fi-prose :is(h3,h4,h5,h6) { font-size:1rem; line-height:1.4; margin-bottom:0 }
+.fi-prose h3 { font-size:1.15rem }
+.fi-prose :is(ul,ol) { margin-bottom:0; padding-left:1.4rem }
+.fi-prose code { font:.86em ui-monospace,Menlo,monospace; background:var(--hover); padding:.1rem .3rem; border-radius:.3rem }
+.fi-prose pre { margin-bottom:0; padding:.8rem 1rem; overflow-x:auto; border-radius:.55rem; background:var(--hover) }
+.fi-prose pre code { padding:0; background:none }
 @media(max-width:650px){
-    .fi-fields,.fi-info { grid-template-columns:minmax(0,1fr); gap:1rem }
+    .fi-grid { grid-template-columns:minmax(0,1fr); gap:1rem }
     .fi-field :is(input:not([type=checkbox],[type=radio]),select,textarea) { font-size:1rem }
 }
 @media(prefers-reduced-motion:reduce){ .fi-field input[role=switch]::before { transition:none } }

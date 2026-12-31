@@ -1,0 +1,116 @@
+namespace filament
+
+// Every marker is ASCII, so slicing at one never splits a character. Searches
+// for a partner are remembered, or hostile input would take quadratic time.
+priv fn markdown_inline(s: str) -> str {
+    let out = ""
+    let plain = ""
+    let unmatched: Set<str> = Set.new()
+    let close: u64 = 0
+    let end_link: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let c = s.byte(at)
+        let rest: view str = s[at..]
+        if c == '\\' && at + 1 < s.len() && s.byte(at + 1) > ' ' && s.byte(at + 1) < 127 && !std.text.is_ascii_alnum(s.byte(at + 1)) {
+            plain.push(s[at + 1..at + 2])
+            at += 2
+            continue
+        }
+        if c == '[' {
+            if close <= at { close = s.find_from("]", at) ?? s.len() }
+            if close + 1 < s.len() && s.byte(close + 1) == '(' && !s[at + 1..close].contains("[") {
+                if end_link < close { end_link = s.find_from(")", close) ?? s.len() }
+                let url = if end_link < s.len() { s[close + 2..end_link].clone() } else { "" }
+                if web_address(url) {
+                    out.push(esc(plain))
+                    plain = ""
+                    out.push("<a rel=\"noreferrer\" href=\"${esc(url)}\">${markdown_inline(s[at + 1..close])}</a>")
+                    at = end_link + 1
+                    continue
+                }
+            }
+        }
+        // An underscore inside a word is part of the word.
+        let inside = c == '_' && at > 0 && std.text.is_ascii_alnum(s.byte(at - 1))
+        let mark = if rest.starts_with("**") { "**" } else if c == '*' { "*" } else if c == '_' && !inside { "_" } else if c == '`' { "`" } else { "" }
+        if !mark.is_empty() && !unmatched.contains(mark) {
+            let from = at + mark.len()
+            let end = s.find_from(mark, from) ?? s.len()
+            // A lone star must not close on half of a double one.
+            while mark == "*" && end + 1 < s.len() && s.byte(end + 1) == '*' { end = s.find_from("*", end + 2) ?? s.len() }
+            if end == s.len() { let _ = unmatched.insert(mark.clone()) }
+            if end < s.len() && end > from && (mark == "`" || (s.byte(from) != ' ' && s.byte(end - 1) != ' ')) {
+                let inner = s[from..end].clone()
+                out.push(esc(plain))
+                plain = ""
+                out.push(match mark {
+                    "`" => "<code>${esc(inner)}</code>",
+                    "**" => "<strong>${markdown_inline(inner)}</strong>",
+                    _ => "<em>${markdown_inline(inner)}</em>",
+                })
+                at = end + mark.len()
+                continue
+            }
+        }
+        let next = at + 1
+        while next < s.len() && !(s.byte(next) is '\\' | '[' | '*' | '_' | '`') { next += 1 }
+        plain.push(s[at..next])
+        at = next
+    }
+    out.push(esc(plain))
+    out
+}
+
+/// Render headings, bold, italic, code, flat lists and HTTP links. All other
+/// markup, including raw HTML, comes out as escaped text.
+pub fn markdown(source: str) -> str {
+    let out = ""
+    let paragraph: Vec<str> = []
+    let list = ""
+    let fenced = false
+    let lines = source.replace("\r\n", "\n").split("\n")
+    // The extra blank line closes whatever is still open.
+    lines.push("")
+    for raw in lines {
+        let line = raw.trim()
+        if fenced {
+            if line == "```" {
+                out.push("</code></pre>")
+                fenced = false
+            } else { out.push("${esc(raw)}\n") }
+            continue
+        }
+        let level: u64 = 0
+        while level < line.len() && line.byte(level) == '#' { level += 1 }
+        let heading = level > 0 && level <= 6 && level < line.len() && line.byte(level) == ' '
+        let digits: u64 = 0
+        while digits < line.len() && std.text.is_ascii_digit(line.byte(digits)) { digits += 1 }
+        let numbered = digits > 0 && digits < 10 && line[digits..].starts_with(". ")
+        let bullet = line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ")
+        let wanted = if bullet { "ul" } else if numbered { "ol" } else { "" }
+        let fence = line.starts_with("```")
+        if !paragraph.is_empty() && (line.is_empty() || heading || fence || wanted != "") {
+            out.push("<p>${markdown_inline(std.text.join(paragraph, "\n"))}</p>")
+            paragraph.clear()
+        }
+        if list != wanted {
+            if list != "" { out.push("</$list>") }
+            if wanted != "" { out.push("<$wanted>") }
+            list = wanted.clone()
+        }
+        if fence {
+            out.push("<pre><code>")
+            fenced = true
+        } else if heading {
+            // The page and its cards already use the first two levels.
+            let size = std.num.min(level + 2, 6)
+            out.push("<h$size>${markdown_inline(line[level..].trim())}</h$size>")
+        } else if wanted != "" {
+            let skip = if bullet { 2 } else { digits + 2 }
+            out.push("<li>${markdown_inline(line[skip..].trim())}</li>")
+        } else if !line.is_empty() { paragraph.push(line.clone()) }
+    }
+    if fenced { out.push("</code></pre>") }
+    out
+}

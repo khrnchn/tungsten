@@ -115,7 +115,7 @@ Operations per second on SQLite, on an Apple M5 in Docker. Higher is better, and
 | Filtered, sorted page | 907 | **939** | 569 | 783 |
 | Count with a filter | 2,087 | **2,139** | 874 | 1,878 |
 
-The panel uses the plain Marrow column, which needs no C code. [How this was measured](bench/README.md), and how to repeat it.
+The panel uses the driver of the plain Marrow column, which needs no C code. It also reads records as string maps and keeps a history of every change, so it is slower than this table. [How this was measured](bench/README.md), and how to repeat it.
 
 ## What works
 

@@ -5,7 +5,7 @@ priv fn disclosed(f: Field) -> bool {
     f.saved && f.kind != "password" && f.kind != "hidden"
 }
 
-priv fn history_value(r: Resource, f: Field, values: Map<str,str>) -> str {
+priv fn history_value(r: Resource, f: Field, values: Map<str, str>) -> str {
     let value = field_value(f, values, false)
     if value.is_empty() { return "<p class=\"fi-in-placeholder\">Empty</p>" }
     // Never present the stored identifier of a choice this user cannot see.
@@ -46,56 +46,56 @@ priv fn change_table(before: str, after: str, changes: Vec<Change>) -> str {
     out
 }
 
-priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Record, step: str, post: bool, params: Map<str,str>)
+priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Record, step: str, post: bool, params: Map<str, str>)
     -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
-    if !r.can(s,.History,row) { return denied(app.panel,s) }
+    if !r.can(s, .History, row) { return denied(app.panel, s) }
     if step.is_empty() {
         if post { return http.Response.status(405) }
-        return history_page(app,r,s,row,params)?
+        return history_page(app, r, s, row, params)?
     }
     let change = std.num.parse_u64(step) ?? 0
-    if step != "$change" || change < 2 || change > row.revision { return problem(app.panel,s,404,"There is no such change to undo.") }
-    if !r.can(s,.Edit,row) { return denied(app.panel,s) }
-    if !post { return undo_page(app,r,s,row,change,.None,[])? }
-    if sent_revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
+    if step != "$change" || change < 2 || change > row.revision { return problem(app.panel, s, 404, "There is no such change to undo.") }
+    if !r.can(s, .Edit, row) { return denied(app.panel, s) }
+    if !post { return undo_page(app, r, s, row, change, .None, [])? }
+    if sent_revision(params) != row.revision { return failed_write(app.panel, s, .Conflict) }
 
-    let fields = schema(app,r,s)?
+    let fields = schema(app, r, s)?
     // Stored values never include unsaved fields, so they cannot be checked here.
     fields.retain { f => f.saved }
-    let versions = app.schema.history(r.slug,row.id)?
-    let offered = undo_fields(fields,row,versions,change) catch { e => return failed_write(app.panel,s,e) }
+    let versions = app.schema.history(r.slug, row.id)?
+    let offered = undo_fields(fields, row, versions, change) catch { e => return failed_write(app.panel, s, e) }
     let selected: Vec<str> = []
     for item in offered {
         if (params.get("field_${item.name}") ?? "") == "1" { selected.push(item.name.clone()) }
     }
-    if selected.is_empty() { return undo_page(app,r,s,row,change,.Some(selected),["Select at least one field to undo."])? }
-    let proposed = marrow.recovery_values(row,versions,change,selected) catch { e => return failed_write(app.panel,s,e) }
+    if selected.is_empty() { return undo_page(app, r, s, row, change, .Some(selected), ["Select at least one field to undo."])? }
+    let proposed = marrow.recovery_values(row, versions, change, selected) catch { e => return failed_write(app.panel, s, e) }
     let errors: Vec<str> = []
-    let state = form_state(fields,proposed,false)
+    let state = form_state(fields, proposed, false)
     for f in fields {
         // Saving skips fields that do not apply, so an undo must not claim to restore one.
         if selected.contains(f.name) && !state.contains(f.name) {
             errors.push("${f.label} does not apply with the other values of this record.")
         }
     }
-    let invalid = validate(fields,proposed,row.values)
+    let invalid = validate(fields, proposed, row.values)
     for key in invalid.keys_view() { errors.push(invalid.get(key) ?? "") }
-    if !errors.is_empty() { return undo_page(app,r,s,row,change,.Some(selected),errors)? }
-    write_row(mut app,r,s,row,proposed,"undone",.Edit)?
+    if !errors.is_empty() { return undo_page(app, r, s, row, change, .Some(selected), errors)? }
+    write_row(mut app, r, s, row, proposed, "undone", .Edit)?
 }
 
-priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>)
+priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str, str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    let fields = schema(app,r,s)?
-    let versions = app.schema.history(r.slug,row.id)?
-    if versions.is_empty() { return problem(app.panel,s,404,"This record has no history.") }
+    let fields = schema(app, r, s)?
+    let versions = app.schema.history(r.slug, row.id)?
+    if versions.is_empty() { return problem(app.panel, s, 404, "This record has no history.") }
     let path = "${r.base()}/${row.id}"
     let body = ""
     let last = std.num.clamp(std.num.parse_u64(params.get("upto") ?? "") ?? versions.len(), 1, versions.len())
     let first = if last > 20 { last - 19 } else { 1 }
     for step in 0..=(last - first) {
         let n = last - step
-        let before: Map<str,str> = if n > 1 { versions[n - 2].values.clone() } else { [] }
+        let before: Map<str, str> = if n > 1 { versions[n - 2].values.clone() } else { [] }
         let after = versions[n - 1].values
         let withheld = versions[n - 1].withheld
         let changes: Vec<Change> = []
@@ -106,9 +106,9 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Reco
                 changes.push(Change { label: f.label.clone(), before: "<p class=\"fi-sc-text\">Changed. The values were not kept.</p>", after: "" })
                 continue
             }
-            if field_value(f,before,false) == field_value(f,after,false) { continue }
+            if field_value(f, before, false) == field_value(f, after, false) { continue }
             if !f.locked { undoable = true }
-            changes.push(Change { label: f.label.clone(), before: history_value(r,f,before), after: history_value(r,f,after) })
+            changes.push(Change { label: f.label.clone(), before: history_value(r, f, before), after: history_value(r, f, after) })
         }
         let origin = versions[n - 1]
         let title = match origin.event {
@@ -119,7 +119,7 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Reco
         }
         let content = if !changes.is_empty() { change_table("Before", "After", changes) }
             else if origin.event == "updated" { "<p class=\"fi-sc-text\">No visible fields changed.</p>" } else { "" }
-        let undo = if n > 1 && undoable && r.can(s,.Edit,row) { "<a class=\"${btn("gray")}\" href=\"$path/history/$n\" aria-label=\"Undo this change from revision $n\">Undo this change</a>" } else { "" }
+        let undo = if n > 1 && undoable && r.can(s, .Edit, row) { "<a class=\"${btn("gray")}\" href=\"$path/history/$n\" aria-label=\"Undo this change from revision $n\">Undo this change</a>" } else { "" }
         body.push(page_section(title, "Revision $n, by ${history_origin(origin)}", undo, content))
     }
     let pages = ""
@@ -138,14 +138,14 @@ priv fn undo_fields(fields: Vec<Field>, row: marrow.Record, versions: Vec<marrow
         if disclosed(f) && !f.locked { keys.push(f.name.clone()) }
     }
     if keys.is_empty() { return [] }
-    let result = marrow.recovery_preview(versions,change,keys)?
+    let result = marrow.recovery_preview(versions, change, keys)?
     if result.is_empty() { return result }
-    let proposed = marrow.recovery_values(row,versions,change,keys)?
-    let state = form_state(fields,proposed,false)
+    let proposed = marrow.recovery_values(row, versions, change, keys)?
+    let state = form_state(fields, proposed, false)
     result.retain { item =>
         let changes = false
         for f in fields {
-            if f.name == item.name { changes = field_value(f,proposed,false) != field_value(f,row.values,false) }
+            if f.name == item.name { changes = field_value(f, proposed, false) != field_value(f, row.values, false) }
         }
         changes && state.contains(item.name)
     }
@@ -156,9 +156,9 @@ priv fn undo_fields(fields: Vec<Field>, row: marrow.Record, versions: Vec<marrow
 // replacing one always takes a deliberate choice.
 priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record, change: u64,
     selected: Option<Vec<str>>, errors: Vec<str>) -> http.Response needs { sql.Db } fails { marrow.Error } {
-    let fields = schema(app,r,s)?
-    let versions = app.schema.history(r.slug,row.id)?
-    let offered = undo_fields(fields,row,versions,change) catch { e => return failed_write(app.panel,s,e) }
+    let fields = schema(app, r, s)?
+    let versions = app.schema.history(r.slug, row.id)?
+    let offered = undo_fields(fields, row, versions, change) catch { e => return failed_write(app.panel, s, e) }
     let before = versions[change - 2].values
     let after = versions[change - 1].values
     let withheld = versions[change - 1].withheld
@@ -174,7 +174,7 @@ priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record,
         }
         let found = offered.find_index { item => item.name == f.name }
         let .Some(i) = found else {
-            if field_value(f,before,false) != field_value(f,after,false) { skipped.push(f.label.clone()) }
+            if field_value(f, before, false) != field_value(f, after, false) { skipped.push(f.label.clone()) }
             continue
         }
         let conflict = offered[i].conflict
@@ -201,20 +201,20 @@ priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record,
 }
 
 priv fn trash_link(app: Application, r: Resource, s: Session) -> str needs { sql.Db } fails { marrow.Error } {
-    let count = visible(app,r,s).trashed().count()?
-    if !(r.offers(s,.Restore) || r.offers(s,.Purge)) || (!r.soft_delete && count == 0) { return "" }
+    let count = visible(app, r, s).trashed().count()?
+    if !(r.offers(s, .Restore) || r.offers(s, .Purge)) || (!r.soft_delete && count == 0) { return "" }
     "<a class=\"${btn("gray")}\" href=\"${r.base()}/trash\">Trash ($count)</a>"
 }
 
-priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bool, params: Map<str,str>)
+priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bool, params: Map<str, str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    let ability: Ability = if step == "restore" || (step.is_empty() && r.offers(s,.Restore)) { .Restore } else { .Purge }
-    if !r.offers(s,ability) { return denied(app.panel,s) }
-    let trashed = visible(app,r,s).trashed()
+    let ability: Ability = if step == "restore" || (step.is_empty() && r.offers(s, .Restore)) { .Restore } else { .Purge }
+    if !r.offers(s, ability) { return denied(app.panel, s) }
+    let trashed = visible(app, r, s).trashed()
     let count = trashed.count()?
     // Records trashed before the option was turned off must stay reachable.
-    if !r.soft_delete && count == 0 { return problem(app.panel,s,404,"This resource has no trash.") }
-    if step.is_empty() && !post { return trash_page(app,r,s,trashed,count,params)? }
+    if !r.soft_delete && count == 0 { return problem(app.panel, s, 404, "This resource has no trash.") }
+    if step.is_empty() && !post { return trash_page(app, r, s, trashed, count, params)? }
     if !post || (step != "restore" && step != "delete" && step != "purge") { return http.Response.status(404) }
 
     let selected: Vec<marrow.Record> = []
@@ -222,39 +222,39 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
         if key == "csrf" { continue }
         if !key.starts_with("row_") { return http.Response.status(400) }
         let version = params.get(key) ?? ""
-        let .Some(row) = trashed.find(std.num.parse_u64(key[4..]) ?? 0)? else { return failed_write(app.panel,s,.Conflict) }
-        if key != "row_${row.id}" || version != "${row.revision}" { return failed_write(app.panel,s,.Conflict) }
-        if !r.can(s,ability,row) { return denied(app.panel,s) }
+        let .Some(row) = trashed.find(std.num.parse_u64(key[4..]) ?? 0)? else { return failed_write(app.panel, s, .Conflict) }
+        if key != "row_${row.id}" || version != "${row.revision}" { return failed_write(app.panel, s, .Conflict) }
+        if !r.can(s, ability, row) { return denied(app.panel, s) }
         selected.push(row)
     }
-    if selected.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
+    if selected.is_empty() { return problem(app.panel, s, 422, "Select at least one record.") }
     if step == "restore" {
         for row in selected {
             for key in r.parents.keys_view() {
                 let value = row.values.get(key) ?? ""
                 if value.is_empty() { continue }
                 if app.schema.query(r.parents.get(key) ?? "").find(std.num.parse_u64(value) ?? 0)?.is_none() {
-                    return problem(app.panel,s,409,"${record_title(r,row)} is linked to a record that is not available. Restore the linked record first.")
+                    return problem(app.panel, s, 409, "${record_title(r,row)} is linked to a record that is not available. Restore the linked record first.")
                 }
             }
         }
-        app.schema.restore(r.slug,selected,s.account.email,s.now) catch { e => return failed_write(app.panel,s,e) }
+        app.schema.restore(r.slug, selected, s.account.email, s.now) catch { e => return failed_write(app.panel, s, e) }
         return finish(mut app, "restored", "${selected.len()} from ${r.plural}", r.base())
     }
-    if referenced(app,r,selected,true)? {
-        return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first, including any in the trash.")
+    if referenced(app, r, selected, true)? {
+        return problem(app.panel, s, 409, "This selection has linked records. Reassign or remove them first, including any in the trash.")
     }
     if step == "purge" {
         let files: Vec<StoredFile> = []
-        for row in selected { files.append_move(record_files(app,r,row)?) }
-        app.schema.delete(r.slug,selected) catch { e => return failed_write(app.panel,s,e) }
+        for row in selected { files.append_move(record_files(app, r, row)?) }
+        app.schema.delete(r.slug, selected) catch { e => return failed_write(app.panel, s, e) }
         app.loose.append_move(move files)
         return finish(mut app, "purged", "${selected.len()} from ${r.plural}", "${r.base()}/trash")
     }
-    let inputs = hidden("csrf",s.csrf)
+    let inputs = hidden("csrf", s.csrf)
     let content = "<ul class=\"fi-in-text fi-bulleted\">"
     for row in selected {
-        inputs.push(hidden("row_${row.id}","${row.revision}"))
+        inputs.push(hidden("row_${row.id}", "${row.revision}"))
         content.push("<li class=\"fi-in-text-item fi-size-sm\">${esc(record_title(r,row))}</li>")
     }
     content.push("</ul>")
@@ -266,29 +266,29 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
     page(200, shell(app.panel, s, r.slug, "Delete permanently", "", form))
 }
 
-priv fn trash_page(app: Application, r: Resource, s: Session, trashed: marrow.Query, count: u64, params: Map<str,str>)
+priv fn trash_page(app: Application, r: Resource, s: Session, trashed: marrow.Query, count: u64, params: Map<str, str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let back = "<a class=\"${btn("gray")}\" href=\"${r.base()}\">Back to ${esc(r.plural)}</a>"
     if count == 0 {
         let empty = "<section class=\"fi-section\"><div class=\"fi-empty-state\"><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-trash", "lg")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">The trash is empty.</h2></div></div></div></section>"
         return page(200, shell(app.panel, s, r.slug, "Trash", back, empty))
     }
-    let fields = schema(app,r,s)?
+    let fields = schema(app, r, s)?
     let body = "<form id=\"trash\" hidden method=\"post\" action=\"${r.base()}/trash/restore\">${hidden("csrf",s.csrf)}</form><div $STACK>"
     // A form may carry at most 256 values. The details hold tabs of their own,
     // so the records stay outside the form and only their checkboxes join it.
     let pages = 1 + (count - 1) / 50
     let current = std.num.clamp(std.num.parse_u64(params.get("page") ?? "") ?? 1, 1, pages)
     for row in trashed.clone().limit(50, (current - 1) * 50).get()? {
-        let versions = app.schema.history(r.slug,row.id)?
+        let versions = app.schema.history(r.slug, row.id)?
         let origin = if versions.is_empty() { "" } else { "<p class=\"fi-section-header-description\">Deleted by ${history_origin(versions[versions.len() - 1])}</p>" }
-        let title = esc(record_title(r,row))
+        let title = esc(record_title(r, row))
         body.push("<details class=\"fi-section fi-section-has-header fi-collapsible\"><summary class=\"fi-section-header\"><input class=\"fi-checkbox-input\" type=\"checkbox\" form=\"trash\" name=\"row_${row.id}\" value=\"${row.revision}\" aria-label=\"Select $title\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 class=\"fi-section-header-heading\">$title</h2>$origin</div></div><span class=\"fi-icon-btn fi-size-md fi-section-collapse-btn\">${icon("m-chevron-up")}</span></summary>")
         body.push("<div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\">${infolist(fields,row.values,"-${row.id}")}</div></div></details>")
     }
     body.push("<div class=\"fi-ac fi-align-start\">")
-    if r.offers(s,.Restore) { body.push("<button form=\"trash\" class=\"${btn("primary")}\">Restore selected</button>") }
-    if r.offers(s,.Purge) { body.push("<button form=\"trash\" class=\"${btn("danger")}\" formaction=\"${r.base()}/trash/delete\" data-modal>Delete permanently</button>") }
+    if r.offers(s, .Restore) { body.push("<button form=\"trash\" class=\"${btn("primary")}\">Restore selected</button>") }
+    if r.offers(s, .Purge) { body.push("<button form=\"trash\" class=\"${btn("danger")}\" formaction=\"${r.base()}/trash/delete\" data-modal>Delete permanently</button>") }
     if current > 1 { body.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/trash?page=${current - 1}\">Previous</a>") }
     if current < pages { body.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/trash?page=${current + 1}\">Next</a>") }
     body.push("</div></div>")

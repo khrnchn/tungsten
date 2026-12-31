@@ -100,7 +100,20 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record,
     let submit = if creating { "Create" } else { "Save changes" }
     let html = "<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}"
     if !errors.is_empty() { html.push("<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">Check the highlighted fields.</p></div></div></div>") }
-    html.push(render_fields(schema(app, r, s)?, input, errors))
+    let fields = schema(app, r, s)?
+    for f in mut fields {
+        if f.kind != "password" || f.locked { continue }
+        let kept = stored_password(f, row.values)
+        let typed = input.get(f.name) ?? ""
+        let notes: Vec<str> = if f.help.is_empty() { [] } else { [f.help.clone()] }
+        if !typed.is_empty() && typed != kept { notes.push("Enter it again.") }
+        if !kept.is_empty() {
+            notes.push("Leave this blank to keep the current one.")
+            f.mandatory = false
+        }
+        f.help = std.text.join(notes, " ")
+    }
+    html.push(render_fields(fields, input, errors))
     html.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">$submit</button><a class=\"${btn("gray")}\" href=\"$cancel\">Cancel</a></div></div></form>")
     let trail: Vec<(str, str)> = []
     if !creating { trail.push((record_title(r,row), cancel.clone())) }

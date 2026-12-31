@@ -70,8 +70,10 @@ pub fn Panel.schema(panel: Panel) -> marrow.Schema {
     let models: Vec<marrow.Model> = []
     for r in panel.resources {
         let columns: Vec<marrow.Column> = []
+        let withheld = r.history_excludes.clone()
         for f in r.fields {
             if !f.saved { continue }
+            if f.kind == "password" && !withheld.contains(f.name) { withheld.push(f.name.clone()) }
             let kind: marrow.Kind = .Text
             if f.multi() || f.kind == "tags" { kind = .List }
             else if r.parents.lookup(f.name) is .Some(parent) { kind = .Link(parent) }
@@ -84,7 +86,7 @@ pub fn Panel.schema(panel: Panel) -> marrow.Schema {
             columns.push(marrow.Column { name: f.name.clone(), kind, distinct: f.distinct, labels })
         }
         models.push(marrow.Model {
-            table: r.slug.clone(), title: r.title.clone(), columns, history: true, withheld: r.history_excludes.clone(),
+            table: r.slug.clone(), title: r.title.clone(), columns, history: true, withheld,
         })
     }
     marrow.Schema { models }

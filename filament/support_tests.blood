@@ -19,7 +19,15 @@ priv fn rows(app: Application, slug: str) -> Vec<marrow.Record> needs { sql.Db }
 /// A failed read becomes an error page, as it does in the server.
 priv fn served(mut app: Application, s: Session, path: str, post: bool, params: Map<str,str>)
     -> http.Response needs { sql.Db } {
-    dispatch(mut app, s, path, post, params) catch { e => failed_write(app.panel, s, e) }
+    let hashes: Vec<PasswordHash> = []
+    loop {
+        let (password, against) = try { return dispatch(mut app, Session { hashes: hashes.clone(), ..s.clone() }, path, post, params)? } catch {
+            HashNeeded { password, against } => (password, against),
+            e => return failed_write(app.panel, s, e),
+        }
+        let text = password_hash(password, "$$argon2id$$v=19$$m=19456,t=2,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$") ?? ""
+        hashes.push(PasswordHash { password, against, text })
+    }
 }
 
 /// A fresh "items" table with exactly these records, whatever they hold.

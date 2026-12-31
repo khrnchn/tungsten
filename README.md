@@ -115,7 +115,7 @@ Not here yet: file uploads, a rich text editor, nested repeaters, password reset
 
 ## Before you use it
 
-Do not put this on the internet. It listens on your own machine only and has no HTTPS. Passwords are stored as Argon2id hashes and session tokens as SHA-256, but Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
+Do not put this on the internet. It listens on your own machine only and has no HTTPS. Passwords, also those in password fields of your resources, are stored as Argon2id hashes and session tokens as SHA-256, but Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
 
 ## Development
 

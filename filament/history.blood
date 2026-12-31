@@ -29,7 +29,7 @@ priv fn page_section(heading: str, about: str, action: str, content: str) -> str
 }
 
 priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Record, step: str, post: bool, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { marrow.Error } {
+    -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     if !r.can(s,.History,row) { return denied(app.panel,s) }
     if step.is_empty() {
         if post { return http.Response.status(405) }
@@ -60,7 +60,7 @@ priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Recor
             errors.push("${f.label} does not apply with the other values of this record.")
         }
     }
-    let invalid = validate(fields,proposed)
+    let invalid = validate(fields,proposed,row.values)
     for key in invalid.keys_view() { errors.push(invalid.get(key) ?? "") }
     if !errors.is_empty() { return undo_page(app,r,s,row,change,.Some(selected),errors)? }
     write_row(mut app,r,s,row,proposed,"undone",.Edit)?

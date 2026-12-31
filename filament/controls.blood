@@ -6,7 +6,7 @@ priv fn control_css() -> str {
     r#"
 summary{list-style:none}summary::-webkit-details-marker{display:none}
 [hidden]{display:none!important}
-#main:focus{outline:0}
+#main:focus,[role=menu]:focus{outline:0}
 @media(prefers-reduced-motion:reduce){*,::before,::after,::backdrop{animation:none!important;transition:none!important}}
 
 /* Forms, details and dialogs: what Filament does with its own script. */
@@ -74,6 +74,7 @@ form[aria-busy]{opacity:.7;pointer-events:none}
 }
 .fi-sidebar-group>details[open]>.fi-sidebar-group-items{margin-top:.25rem}.fi-sidebar-group summary.fi-sidebar-group-btn{cursor:pointer;border-radius:.5rem}
 .fi-sidebar-group>details:not([open]) .fi-sidebar-group-collapse-btn{rotate:-180deg}
+a:is(.fi-sidebar-item-btn,.fi-tabs-item):focus-visible,.fi-dropdown-list-item:focus-visible,.fi-global-search-result a:focus-visible{outline:2px solid light-dark(var(--primary-600),var(--primary-500));outline-offset:-2px}
 summary:focus-visible{outline:2px solid light-dark(var(--primary-600),var(--primary-500));outline-offset:2px}
 .fi-user-menu>summary{cursor:pointer;border-radius:50%}.fi-user-menu{position:relative}.fi-user-menu>.fi-dropdown-panel{right:0;top:calc(100% + .5rem)}
 .fi-section-header>.fi-checkbox-input{margin-top:.25rem}.fi-no-notification-actions form{display:flex}

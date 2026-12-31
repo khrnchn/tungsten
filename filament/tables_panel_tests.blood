@@ -78,7 +78,7 @@ test "inline controls appear only for editable active fields and writers" {
         assert html.contains("name=\"view\" value=\"page=1&amp;sort=name&amp;filter_hot=0\"")
         assert !html.contains("cell-1-code") && !html.contains("cell-1-reason")
         // Cell forms must not nest inside the selection form.
-        let bulk_form = html[html.find("data-selection")?..].clone()
+        let bulk_form = html[html.find("<form class=\"fi-ta-main\"")?..].clone()
         assert bulk_form.find("</form>")? < bulk_form.find("<form id=\"cell-")?
         // A related record outside the user's scope exposes neither its title nor its ID.
         let scoped = panel_body(served(mut app, panel_actor("Editor"), "/admin/items", false, panel_values("filter_hot=1")))

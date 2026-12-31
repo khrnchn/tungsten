@@ -52,16 +52,17 @@ priv fn extras_valid(panel: Panel) -> bool {
     let slugs: Set<str> = Set.new()
     for r in panel.resources {
         let _ = slugs.insert(r.slug.clone())
+        if icon_shape(r.icon).is_empty() { return false }
         if !r.badge_key.is_empty() && !r.fields.any({ f => f.name == r.badge_key }) { return false }
     }
     for p in panel.pages {
         if !identifier(p.slug) || reserved_slug(p.slug) || !slugs.insert(p.slug.clone()) { return false }
-        if p.title.trim().is_empty() || !known_roles(p.roles) { return false }
+        if p.title.trim().is_empty() || !known_roles(p.roles) || icon_shape(p.icon).is_empty() { return false }
         if p.content.is_empty() && p.widgets.is_empty() { return false }
     }
     for list in [panel.links.clone(), panel.user_links.clone()] {
         for l in list {
-            if l.label.trim().is_empty() || !known_roles(l.roles) { return false }
+            if l.label.trim().is_empty() || !known_roles(l.roles) || icon_shape(l.icon).is_empty() { return false }
             if !web_address(l.url) && !(l.url.starts_with("/admin/") && !l.url.contains("\\")) { return false }
         }
     }

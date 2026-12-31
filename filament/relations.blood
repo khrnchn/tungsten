@@ -53,8 +53,8 @@ priv fn embed_table(html: str, base: str, path: str, anchor: str, prefix: str, o
         result.push(filters[i][end..])
     }
     // The other controls sit outside the form and name it by ID. Their own IDs start with the same text.
-    result.replace("form=\"ft-form\" name=\"", "form=\"ft-form-$prefix\" name=\"$prefix")
-        .replace("\"ft-form-filter_", "\"ft-form-${prefix}filter_").replace("\"ft-form\"", "\"ft-form-$prefix\"")
+    result.replace("form=\"table-form\" name=\"", "form=\"table-form-$prefix\" name=\"$prefix")
+        .replace("\"table-form-filter_", "\"table-form-${prefix}filter_").replace("\"table-form\"", "\"table-form-$prefix\"")
 }
 
 /// One table for each relationship that points at this record.

@@ -63,8 +63,8 @@ test "form state excludes disabled hidden undeclared and unsaved attributes" {
     let html = render_fields(fields, input, rejected)
     assert html.contains("type=\"radio\"")
     assert html.contains("type=\"hidden\"")
-    assert html.contains("name=\"owner\" disabled")
-    assert html.contains("fi-opt-1:checked")
+    assert html.contains("name=\"owner\" class=\"fi-input\" disabled")
+    assert html.contains("[data-option='1']:checked")
     input.insert("url", "https://example.org/path")
     input.insert("notes", "Approved")
     assert validate(fields, input).len() == 0
@@ -153,7 +153,7 @@ test "forms and details escape markup and suppress secrets" {
     assert !details.contains("passphrase")
     assert !details.contains("undeclared-in-details")
     assert !details.contains("href=")
-    assert details.contains(">Yes</dd>")
+    assert details.contains("<span class=\"fi-sr-only\">Yes</span>")
     for text in [html, details] {
         assert !text.contains("<script>")
         assert text.contains("A &amp; B")
@@ -192,14 +192,14 @@ test "multiple choices and tags decode, validate and display" {
     assert validate(fields, input).is_empty()
     assert (clean(fields, input).get("skills") ?? "") == "[\"ui\",\"ops\"]"
     let form = render_fields(fields, input, [])
-    assert form.contains("name=\"skills.0\" value=\"ui\" checked")
-    assert form.contains("name=\"skills.1\" value=\"api\"><span>Backend")
+    assert form.contains("name=\"skills.0\" value=\"ui\" data-option=\"0\" checked>")
+    assert form.contains("name=\"skills.1\" value=\"api\" data-option=\"1\"><div") && form.contains("option-label\">Backend</span>")
     assert form.contains("name=\"days.1\"") && !form.contains("name=\"days\"")
-    assert form.contains("name=\"size\" value=\"m\" checked><span>Medium")
+    assert form.contains("name=\"size\" value=\"m\" data-option=\"1\" checked><label for=\"fi-size-1\"") && form.contains(">Medium</label>")
     assert form.contains("value=\"red, blue\"")
     let details = infolist(fields, input)
-    assert details.contains(">Design</span>") && details.contains("&lt;Ops&gt;") && !details.contains("Backend")
-    assert details.contains(">red</span>") && !details.contains("[&quot;")
+    assert details.contains("fi-badge-label\">Design</span>") && details.contains("&lt;Ops&gt;") && !details.contains("Backend")
+    assert details.contains("fi-badge-label\">red</span>") && !details.contains("[&quot;")
 
     // A raw list under the plain name must not bypass the option inputs.
     let forged = form_input(fields, panel_values("skills=%5B%22ui%22%5D&skills.0=root&days.0=mon&size=xl&tags=toolong"), "")
@@ -238,7 +238,7 @@ test "rows decode, validate each child and store only active children" {
     assert (errors.get("facts") ?? "") == "Use each Name only once."
     let form = render_fields(schema, input, errors)
     assert form.contains("id=\"fi-lines.1.item-error\"") && form.contains("aria-describedby=\"fi-lines.1.item-error\"")
-    assert form.contains(".fi-g-0:not(:has(.fi-c-0-1 .fi-opt-1:checked)) .fi-c-0-2{display:none}")
+    assert form.contains("[data-grid='-0']:not(:has([data-cell='-0-1'] [data-option='1']:checked)) [data-cell='-0-2']{display:none}")
     params.insert("lines.1.item", "Ink")
     params.insert("lines.1.reason", "Refill")
     params.insert("facts.1.key", "Colour")
@@ -278,9 +278,9 @@ test "row buttons keep typed values and respect limits" {
     let locked: Vec<Field> = [fields[0].clone().readonly()]
     assert (change_rows(locked, input, "add lines 0").get("lines") ?? "") == (input.get("lines") ?? "x")
     let fixed = render_fields(locked, input, [])
-    assert !fixed.contains("@rows") && !fixed.contains("name=\"lines") && fixed.contains("<td>A</td>")
+    assert !fixed.contains("@rows") && !fixed.contains("name=\"lines") && fixed.contains(">A</div>")
     // Enter submits the first button in the form, which must not be a row button.
-    assert (form.find("<button") ?? 1) == (form.find("<button class=\"fi-default\"") ?? 0)
+    assert (form.find("<button") ?? 1) == (form.find("<button class=\"fi-sr-only\" tabindex=\"-1\"") ?? 0)
 }
 
 test "text rules and comparisons between fields" {
@@ -313,7 +313,7 @@ test "text rules and comparisons between fields" {
     assert errors.len() == 1 && errors.contains("start")
     // An untouched saved record already matches its confirmation.
     let stored = clean(fields, input)
-    assert render_fields(fields, stored, []).contains("name=\"confirm\" value=\"a@b.org\"")
+    assert render_fields(fields, stored, []).contains("name=\"confirm\" class=\"fi-input\" value=\"a@b.org\"")
     let mistakes: Vec<Field> = [
         field("a", "A", "text").same_as("missing"),
         field("a", "A", "text").same_as("a"),
@@ -340,16 +340,16 @@ test "sections, tabs and affixes keep errors reachable" {
     let form = render_fields(fields, input, [])
     assert form.contains("Costs &amp; fees") && form.contains("Only if &lt;registered&gt;") && form.contains("/&lt;month&gt;")
     assert form.contains("aria-describedby=\"fi-price-before fi-price-after\"")
-    assert form.contains("class=\"fi-tab-3\" name=\"@tab\" value=\"3\" checked")
-    assert form.contains("<details class=\"fi-section fi-wide\"><summary><h3>Tax")
-    assert form.contains("<details class=\"fi-section fi-wide fi-c-4\" open><summary><h3>Reason")
+    assert form.contains("data-tab=\"3\" name=\"@tab\" value=\"3\" checked")
+    assert form.contains("fi-collapsible\"><summary") && form.contains("fi-section-header-heading\">Tax</h3>")
+    assert form.contains("data-cell=\"-4\"><div class=\"fi-sc-component\"><div class=\"fi-sc-section\"><details") && form.contains("fi-collapsible\" open>") && form.contains("fi-section-header-heading\">Reason</h3>")
     assert (form.find("name=\"name\"") ?? 9) < (form.find("fi-tabs") ?? 0)
     // An error opens its folded section and brings its tab to the front.
     let failed = render_fields(fields, input, validate(fields, input))
-    assert failed.contains("class=\"fi-tab-1\" name=\"@tab\" value=\"1\" checked") && failed.contains("(check)")
-    assert failed.contains("<details class=\"fi-section fi-wide\" open><summary><h3>Tax")
+    assert failed.contains("data-tab=\"1\" name=\"@tab\" value=\"1\" checked") && failed.contains("fi-badge-label\">Check</span>") && !form.contains("fi-badge-label\">Check</span>")
+    assert !failed.contains("fi-collapsible\"><summary")
     let details = infolist(fields, input)
-    assert details.contains("RM</span> 5") && details.contains("fi-tab-1") && !details.contains("<h3>Reason")
+    assert details.contains(">RM 5 /&lt;month&gt;</div>") && details.contains("data-tab=\"1\"") && !details.contains(">Reason</h3>")
 }
 
 test "row buttons, confirmations and locked values through the panel" {
@@ -388,7 +388,7 @@ test "row buttons, confirmations and locked values through the panel" {
         assert served(mut app, editor, create, true, typed).status == 303
         assert !rows(app, "orders")?[0].values.contains("again")
         let detail = panel_body(served(mut app, editor, "/admin/orders/1", false, []))
-        assert detail.contains("<strong>Bold</strong> &lt;b&gt;raw&lt;/b&gt;") && detail.contains("<td>Pen</td>")
+        assert detail.contains("<strong>Bold</strong> &lt;b&gt;raw&lt;/b&gt;") && detail.contains(">Pen</div>")
 
         let finish = served(mut app, editor, "/admin/orders/1/action/finish", true, panel_values("revision=1"))
         assert finish.status == 303
@@ -410,4 +410,31 @@ test "row buttons, confirmations and locked values through the panel" {
         typed.insert("@rows", "add lines 0")
         assert served(mut app, editor, "/admin/orders/1/edit", true, typed).status == 409
     }
+}
+
+test "controls and entries carry Filament's own classes" {
+    let fields: Vec<Field> = [
+        field("on", "On", "toggle"),
+        field("team", "Team", "select").multiple().options(["a", "b"]),
+        field("shade", "Shade", "color"),
+        field("done", "Done", "checkbox"),
+    ]
+    let values = panel_values("on=1&team=%5B%22b%22%5D&shade=%23ff0000&done=0")
+    let form = render_fields(fields, values, [])
+    assert form.contains("class=\"fi-fo-toggle fi-toggle\" role=\"switch\" checked>")
+    assert form.contains("<details class=\"fi-select-input\" data-multi role=\"group\" aria-labelledby=\"fi-team-label\">")
+    assert form.contains("id=\"fi-team-label\"") && form.contains("class=\"fi-checkbox-input fi-valid\"")
+    let details = infolist(fields, values)
+    assert details.contains("background-color: #ff0000") && details.contains("<span class=\"fi-sr-only\">No</span>")
+    // A stored value that is no colour must not reach the style attribute.
+    values.insert("shade", "red;background:url(//x)")
+    assert !infolist(fields, values).contains("style=\"background-color")
+}
+
+test "details with a key keep their tabs apart" {
+    let fields: Vec<Field> = [field("a", "A", "text").tab("One"), field("b", "B", "text").tab("Two")]
+    let values = panel_values("a=1&b=2")
+    assert infolist(fields, values).contains("name=\"@tab\"")
+    let first = infolist(fields, values, "-1")
+    assert first.contains("name=\"@tab-1\"") && !first.contains("name=\"@tab\"")
 }

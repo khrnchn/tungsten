@@ -271,12 +271,12 @@ priv fn plot_html(w: Widget, data: ChartData) -> str {
         hits.push("<rect x=\"${tenths(left)}\" y=\"0\" width=\"${tenths(width)}\" height=\"1000\"><title>${esc(p.label)}: ${esc(widget_number(w, p.value))}</title></rect>")
     }
     let kind = if bars { "Bar chart" } else { "Line chart" }
-    let out = "<div class=\"fi-wi-chart-frame fi-wi-chart-canvas-ctn fi-wi-chart-frame-no-aspect-ratio fi-color fi-color-primary\" data-chart-type=\"${if bars { "bar" } else { "line" }}\"><div class=\"fw-plot\"><div class=\"fw-scale fi-wi-chart-text-color\" aria-hidden=\"true\">$scale<i>${esc(tick_label(w, axis, axis.ticks[axis.ticks.len() - 1]))}</i><i>${esc(tick_label(w, axis, axis.ticks[0]))}</i></div>"
-    out.push("<div class=\"fw-area\"><svg role=\"img\" aria-label=\"${esc(chart_summary(w, kind, data))}\" viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\"><g class=\"fw-lines fi-wi-chart-grid-color\">$grid</g>")
-    if bars { out.push("<g class=\"fw-fill fi-wi-chart-bg-color\">$marks</g><g class=\"fw-line fi-wi-chart-border-color\">$marks</g>") }
-    else { out.push("<path class=\"fw-line fi-wi-chart-border-color\" d=\"$line\"/><g class=\"fw-dots fi-wi-chart-border-color\">$marks</g>") }
-    out.push("<g class=\"fw-hits\">$hits</g></svg>")
-    out.push("</div><div class=\"fi-wi-chart-text-color ${if bars && data.interval.is_none() { if n > 5 { "fw-under fw-many" } else { "fw-under" } } else { "fw-names" }}\" aria-hidden=\"true\">")
+    let out = "<div class=\"fi-wi-chart-frame fi-wi-chart-canvas-ctn fi-wi-chart-frame-no-aspect-ratio fi-color fi-color-primary\" data-chart-type=\"${if bars { "bar" } else { "line" }}\"><div class=\"chart-plot\"><div class=\"chart-scale fi-wi-chart-text-color\" aria-hidden=\"true\">$scale<i>${esc(tick_label(w, axis, axis.ticks[axis.ticks.len() - 1]))}</i><i>${esc(tick_label(w, axis, axis.ticks[0]))}</i></div>"
+    out.push("<div class=\"chart-area\"><svg role=\"img\" aria-label=\"${esc(chart_summary(w, kind, data))}\" viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\"><g class=\"chart-lines fi-wi-chart-grid-color\">$grid</g>")
+    if bars { out.push("<g class=\"chart-fill fi-wi-chart-bg-color\">$marks</g><g class=\"chart-line fi-wi-chart-border-color\">$marks</g>") }
+    else { out.push("<path class=\"chart-line fi-wi-chart-border-color\" d=\"$line\"/><g class=\"chart-dots fi-wi-chart-border-color\">$marks</g>") }
+    out.push("<g class=\"chart-hits\">$hits</g></svg>")
+    out.push("</div><div class=\"fi-wi-chart-text-color ${if bars && data.interval.is_none() { if n > 5 { "chart-under chart-many" } else { "chart-under" } } else { "chart-names" }}\" aria-hidden=\"true\">")
     if bars && data.interval.is_none() {
         for p in data.points { out.push("<span title=\"${esc(p.label)}\">${esc(p.label)}</span>") }
     } else {
@@ -287,13 +287,13 @@ priv fn plot_html(w: Widget, data: ChartData) -> str {
         for i in 0..n {
             if n > 12 && !kept.contains(i) { continue }
             let x = if bars || n == 1 { 100.0 * (i.to_f64() + 0.5) / n.to_f64() } else { 100.0 * i.to_f64() / (n - 1).to_f64() }
-            let class = if kept.contains(i) { "" } else { " class=\"fw-wide\"" }
+            let class = if kept.contains(i) { "" } else { " class=\"chart-wide\"" }
             // Labels near an edge line up with it instead of running past it.
             let place = if x < 4.0 { "left:0" } else if x > 96.0 { "right:0" } else { "left:${tenths(x)}%;transform:translateX(-50%)" }
             out.push("<span$class style=\"$place\">${esc(data.points[i].label)}</span>")
         }
     }
-    out.push("</div><div class=\"fw-legend fi-wi-chart-text-color\" aria-hidden=\"true\"><span><i class=\"fw-key\"></i>${esc(w.label)}</span></div></div></div>")
+    out.push("</div><div class=\"chart-legend fi-wi-chart-text-color\" aria-hidden=\"true\"><span><i class=\"chart-key\"></i>${esc(w.label)}</span></div></div></div>")
     out.push(chart_table(w, data))
     out
 }
@@ -322,13 +322,13 @@ priv fn doughnut_html(w: Widget, data: ChartData, names: Vec<str>) -> str {
         if share > 0.0 {
             // The circumference is 100. A short gap separates neighbours.
             let gap = if share > 1.5 && share < 99.9 { 0.4 } else { 0.0 }
-            ring.push("<circle class=\"fw-c$color\" cx=\"21\" cy=\"21\" r=\"15.9155\" stroke-dasharray=\"${hundredths(share - gap)} ${hundredths(100.0 - share + gap)}\" stroke-dashoffset=\"${hundredths(0.0 - start)}\"><title>${esc(p.label)}: ${esc(widget_number(w, p.value))} ($percent%)</title></circle>")
+            ring.push("<circle class=\"chart-c$color\" cx=\"21\" cy=\"21\" r=\"15.9155\" stroke-dasharray=\"${hundredths(share - gap)} ${hundredths(100.0 - share + gap)}\" stroke-dashoffset=\"${hundredths(0.0 - start)}\"><title>${esc(p.label)}: ${esc(widget_number(w, p.value))} ($percent%)</title></circle>")
         }
         start += share
-        legend.push("<span><i class=\"fw-key fw-c$color\"></i>${esc(p.label)}</span>")
+        legend.push("<span><i class=\"chart-key chart-c$color\"></i>${esc(p.label)}</span>")
         rows.push("<tr><th scope=\"row\">${esc(p.label)}</th><td>${esc(widget_number(w, p.value))}</td><td>$percent%</td></tr>")
     }
-    let out = "<div class=\"fi-wi-chart-frame fi-wi-chart-canvas-ctn fi-wi-chart-frame-no-aspect-ratio fi-color fi-color-primary\" data-chart-type=\"doughnut\"><div class=\"fw-round\"><svg role=\"img\" aria-label=\"${esc(chart_summary(w, "Doughnut chart", data))}\" viewBox=\"0 0 42 42\"><g transform=\"rotate(-90 21 21)\">$ring</g></svg><div class=\"fw-legend fi-wi-chart-text-color\" aria-hidden=\"true\">$legend</div></div></div>"
+    let out = "<div class=\"fi-wi-chart-frame fi-wi-chart-canvas-ctn fi-wi-chart-frame-no-aspect-ratio fi-color fi-color-primary\" data-chart-type=\"doughnut\"><div class=\"chart-round\"><svg role=\"img\" aria-label=\"${esc(chart_summary(w, "Doughnut chart", data))}\" viewBox=\"0 0 42 42\"><g transform=\"rotate(-90 21 21)\">$ring</g></svg><div class=\"chart-legend fi-wi-chart-text-color\" aria-hidden=\"true\">$legend</div></div></div>"
     out.push("<div class=\"fi-wi-chart-assistive-content fi-sr-only\"><table><caption>${esc(w.label)}</caption><thead><tr><th scope=\"col\">Group</th><th scope=\"col\">Value</th><th scope=\"col\">Share</th></tr></thead><tbody>$rows</tbody>")
     out.push("<tfoot><tr><th scope=\"row\">Total</th><td>${esc(widget_number(w, total))}</td><td></td></tr></tfoot></table></div>")
     out
@@ -398,6 +398,6 @@ priv fn trend_html(w: Widget, rows: Vec<marrow.Record>) -> str {
         line.push("C${tenths(xs[i - 1] + step / 2.0)} ${tenths(std.f64.clamp(ys[i - 1] + from / 4.0, 0.0, 1000.0))} ${tenths(xs[i] - step / 2.0)} ${tenths(std.f64.clamp(ys[i] - to / 4.0, 0.0, 1000.0))} ${tenths(xs[i])} ${tenths(ys[i])}")
     }
     let label = std.text.join(spoken, ", ")
-    "<div class=\"fi-wi-stats-overview-stat-description\"><span>$text</span>$symbol</div></div><div class=\"fi-wi-stats-overview-stat-chart\"><svg role=\"img\" aria-label=\"Trend: ${esc(label)}\" viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\"><path class=\"fw-fill fi-wi-stats-overview-stat-chart-bg-color\" d=\"${line}V1000H0Z\"/><path class=\"fw-line fi-wi-stats-overview-stat-chart-border-color\" d=\"$line\"/></svg></div>"
+    "<div class=\"fi-wi-stats-overview-stat-description\"><span>$text</span>$symbol</div></div><div class=\"fi-wi-stats-overview-stat-chart\"><svg role=\"img\" aria-label=\"Trend: ${esc(label)}\" viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\"><path class=\"chart-fill fi-wi-stats-overview-stat-chart-bg-color\" d=\"${line}V1000H0Z\"/><path class=\"chart-line fi-wi-stats-overview-stat-chart-border-color\" d=\"$line\"/></svg></div>"
 }
 

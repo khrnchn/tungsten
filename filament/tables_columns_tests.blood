@@ -9,7 +9,7 @@ test "Table icons, tones and boolean icons follow the stored value" {
     assert table_cell(hostile, "x").contains("<span class=\"fi-badge fi-size-sm\">x</span>") && !table_cell(hostile, "x").contains("script")
     let icons = column("state", "State").icon("draft", "clock", "warning")
     let cell = table_cell(icons, "<Draft>", "draft")
-    assert cell.contains(table_icon("clock", "fi-color fi-color-warning fi-text-color-600 dark:fi-text-color-600"))
+    assert cell.contains(icon("clock", "lg", "fi-color fi-color-warning fi-text-color-600 dark:fi-text-color-600"))
     assert cell.contains("title=\"&lt;Draft&gt;\"") && cell.contains("<span class=\"fi-sr-only\">&lt;Draft&gt;</span>")
     assert table_cell(icons, "Other", "other").contains(">Other<")
     let flag = column("on", "On").boolean().icon("1", "check", "success").icon("0", "x", "gray")

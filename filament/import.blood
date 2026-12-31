@@ -187,29 +187,29 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
         let _ = app.schema.save_all(batch) catch { e => return failed_write(app.panel, s, e) }
         return finish(mut app, "imported", "${plan.records.len()} added to ${r.plural}", r.base())
     }
-    let out = "<form class=\"import\" novalidate method=\"post\" action=\"$base\">${hidden("csrf",s.csrf)}"
-    if !plan.problem.is_empty() { out.push("<p class=\"notice bad\" role=\"alert\">${esc(plan.problem)}</p>") }
+    let out = "<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"$base\">${hidden("csrf",s.csrf)}"
+    if !plan.problem.is_empty() { out.push(alert(plan.problem)) }
     let source = params.get("csv") ?? ""
     if !post || plan.mapping.is_empty() || params.contains("edit") {
         let shown: Map<str,str> = []
         if post { shown.insert("csv", source) }
         let box = field("csv", "CSV", "textarea").hint("The first line names the columns. Up to $IMPORT_ROWS rows or 40 KB. Relationships are matched by title.")
-        out.push("<div class=\"card\">${render_fields([box], shown, [])}<div class=\"controls\"><button class=\"btn primary\">Preview</button><a class=\"btn\" href=\"${r.base()}\">Cancel</a></div></div></form>")
+        out.push("${render_fields([box], shown, [])}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Preview</button><a class=\"${btn("gray")}\" href=\"${r.base()}\">Cancel</a></div></div></form>")
         let status: u16 = if post && !params.contains("edit") { 422 } else { 200 }
-        return page(status, shell(app.panel, s, r.slug, "Import ${r.plural}", "", out))
+        return page(status, shell(app.panel, s, r.slug, "Import ${r.plural}", "", "<div $STACK>$out</div>"))
     }
 
     let count = plan.records.len()
-    out.push("<div class=\"card\"><h2>Match columns</h2>${hidden("csv",source)}${render_fields(plan.mapping, plan.chosen, plan.mapping_errors)}<div class=\"controls\">")
+    out.push("${hidden("csv",source)}${page_section("Match columns", "", "", render_fields(plan.mapping, plan.chosen, plan.mapping_errors))}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\">")
     if !failed {
-        out.push("<button class=\"btn primary\" formaction=\"$base/run\">Import $count ${esc(if count == 1 { r.singular.clone() } else { r.plural.clone() })}</button>")
+        out.push("<button class=\"${btn("primary")}\" formaction=\"$base/run\">Import $count ${esc(if count == 1 { r.singular.clone() } else { r.plural.clone() })}</button>")
     }
-    out.push("<button class=\"btn\">Update preview</button><button class=\"btn\" name=\"edit\" value=\"1\">Edit CSV</button><a class=\"btn\" href=\"${r.base()}\">Cancel</a></div></div></form>")
+    out.push("<button class=\"${btn("gray")}\">Update preview</button><button class=\"${btn("gray")}\" name=\"edit\" value=\"1\">Edit CSV</button><a class=\"${btn("gray")}\" href=\"${r.base()}\">Cancel</a></div></div></form>")
     if !plan.errors.is_empty() {
-        out.push("<div class=\"card\" role=\"alert\"><h2>Fix these rows first</h2><p class=\"muted\">Nothing is imported until every row is valid.</p>")
-        for i in 0..std.num.min(plan.errors.len(), 100) { out.push("<div class=\"item\">${esc(plan.errors[i])}</div>") }
-        if plan.errors.len() > 100 { out.push("<div class=\"item\">And ${plan.errors.len() - 100} more.</div>") }
-        out.push("</div>")
+        let list = ""
+        for i in 0..std.num.min(plan.errors.len(), 100) { list.push("<li class=\"fi-in-text-item fi-size-sm\">${esc(plan.errors[i])}</li>") }
+        if plan.errors.len() > 100 { list.push("<li class=\"fi-in-text-item fi-size-sm\">And ${plan.errors.len() - 100} more.</li>") }
+        out.push("<div role=\"alert\">${page_section("Fix these rows first", "Nothing is imported until every row is valid.", "", "<ul class=\"fi-in-text fi-bulleted\">$list</ul>")}</div>")
     }
     if count > 0 {
         let fields = schema(app, r, s)?
@@ -219,20 +219,17 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
             } else { false }
             used
         }
-        out.push("<section class=\"ft-table\" aria-label=\"Preview\"><div class=\"ft-scroll\"><table><thead><tr><th scope=\"col\">Row</th>")
-        for f in fields { out.push("<th scope=\"col\">${esc(f.label)}</th>") }
-        out.push("</tr></thead><tbody>")
+        let table = "<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Row</th>"
+        for f in fields { table.push("<th scope=\"col\">${esc(f.label)}</th>") }
+        table.push("</tr></thead><tbody>")
         for i in 0..std.num.min(count, 20) {
             let row = plan.records[i]
-            out.push("<tr><td class=\"ft-cell ft-line\" data-label=\"Row\">${row.id}</td>")
-            for f in fields {
-                out.push("<td class=\"ft-cell\" data-label=\"${esc(f.label)}\"><div>${entry_text(f, row.values.get(f.name) ?? "")}</div></td>")
-            }
-            out.push("</tr>")
+            table.push("<tr><td>${entry("Row", "<div class=\"fi-in-text fi-in-text-item fi-size-sm\">${row.id}</div>")}</td>")
+            for f in fields { table.push("<td>${entry(f.label, entry_text(f, row.values.get(f.name) ?? ""))}</td>") }
+            table.push("</tr>")
         }
-        out.push("</tbody></table></div>")
-        if count > 20 { out.push("<div class=\"ft-page\">Showing 20 of $count rows</div>") }
-        out.push("</section>")
+        table.push("</tbody></table></div>")
+        out.push(page_section("Preview", if count > 20 { "Showing 20 of $count rows" } else { "" }, "", table))
     }
-    page(if failed { 422 } else { 200 }, shell(app.panel, s, r.slug, "Import ${r.plural}", "", out))
+    page(if failed { 422 } else { 200 }, shell(app.panel, s, r.slug, "Import ${r.plural}", "", "<div $STACK>$out</div>"))
 }

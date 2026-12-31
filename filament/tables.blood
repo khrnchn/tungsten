@@ -79,7 +79,7 @@ pub fn Column.tone(move c: Column, value: str, color: str) -> Column {
     c.tones.insert(value.clone(), color.clone())
     c
 }
-/// Show one stored value as a built-in icon. See table_icon for the names.
+/// Show one stored value as a built-in icon. See icon_key for the names.
 pub fn Column.icon(move c: Column, value: str, name: str, color: str) -> Column {
     c.icons.insert(value.clone(), name.clone())
     c.tones.insert(value.clone(), color.clone())

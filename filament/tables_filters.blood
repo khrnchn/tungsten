@@ -139,7 +139,7 @@ priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection, base: str) -
         if !c.can_filter { continue }
         let active = table_filter_active(page, c)
         let key = "filter_${esc(c.name)}"
-        let id = "ft-form-$key"
+        let id = "table-form-$key"
         if c.filter_kind == .Select || c.filter_kind == .Ternary {
             let options = table_option("", "All", active.is_empty())
             if c.filter_kind == .Ternary {
@@ -150,7 +150,7 @@ priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection, base: str) -
                     options.push(table_option(choice.value, choice.label, active.contains(choice.value)))
                 }
             }
-            body.push(table_filter_field(id, c.label, "<select id=\"$id\" class=\"fi-select-input\" form=\"ft-form\" name=\"$key\">$options</select>"))
+            body.push(table_filter_field(id, c.label, "<select id=\"$id\" class=\"fi-select-input\" form=\"table-form\" name=\"$key\">$options</select>"))
         } else if c.filter_kind == .Multiple {
             body.push("<div class=\"fi-grid-col\" style=\"--col-span-default:span 1 / span 1\"><div class=\"fi-sc-component\"><div class=\"fi-fo-field\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\"><div class=\"fi-fo-field-label\"><span class=\"fi-fo-field-label-content\">${esc(c.label)}</span></div></div></div>")
             body.push("<div class=\"fi-fo-field-content-col\"><div class=\"fi-fo-checkbox-list\" role=\"group\" aria-label=\"${esc(c.label)}\" data-multi><div class=\"fi-fo-checkbox-list-options fi-grid\" style=\"--cols-default:repeat(1, minmax(0, 1fr))\">")
@@ -158,15 +158,15 @@ priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection, base: str) -
             if choices.is_empty() { body.push("<span class=\"fi-ta-placeholder\">No options</span>") }
             for i in 0..choices.len() {
                 let checked = if active.contains(choices[i].value) { " checked" } else { "" }
-                body.push("<div class=\"fi-fo-checkbox-list-option-ctn\"><label class=\"fi-fo-checkbox-list-option\"><input type=\"checkbox\" class=\"fi-checkbox-input fi-valid\" form=\"ft-form\" name=\"$key.$i\" value=\"${esc(choices[i].value)}\"$checked><span class=\"fi-fo-checkbox-list-option-text\"><span class=\"fi-fo-checkbox-list-option-label\">${esc(choices[i].label)}</span></span></label></div>")
+                body.push("<div class=\"fi-fo-checkbox-list-option-ctn\"><label class=\"fi-fo-checkbox-list-option\"><input type=\"checkbox\" class=\"fi-checkbox-input fi-valid\" form=\"table-form\" name=\"$key.$i\" value=\"${esc(choices[i].value)}\"$checked><span class=\"fi-fo-checkbox-list-option-text\"><span class=\"fi-fo-checkbox-list-option-label\">${esc(choices[i].label)}</span></span></label></div>")
             }
             body.push("</div></div></div></div></div></div>")
         } else {
             let kind = if c.filter_kind == .Date { "type=\"date\"" } else { "type=\"number\" step=\"any\"" }
             let low = esc(active.get_cloned(0) ?? "")
             let high = esc(active.get_cloned(1) ?? "")
-            body.push(table_filter_field("$id.min", "${c.label} from", "<input id=\"$id.min\" class=\"fi-input\" $kind form=\"ft-form\" name=\"$key.min\" value=\"$low\">"))
-            body.push(table_filter_field("$id.max", "${c.label} to", "<input id=\"$id.max\" class=\"fi-input\" $kind form=\"ft-form\" name=\"$key.max\" value=\"$high\">"))
+            body.push(table_filter_field("$id.min", "${c.label} from", "<input id=\"$id.min\" class=\"fi-input\" $kind form=\"table-form\" name=\"$key.min\" value=\"$low\">"))
+            body.push(table_filter_field("$id.max", "${c.label} to", "<input id=\"$id.max\" class=\"fi-input\" $kind form=\"table-form\" name=\"$key.max\" value=\"$high\">"))
         }
     }
     if body.is_empty() { return "" }
@@ -175,7 +175,7 @@ priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection, base: str) -
     let count = if page.filters.is_empty() { "" } else { "<span class=\"${table_colors("primary", "badge")}fi-badge fi-size-xs\">${page.filters.len()}<span class=\"fi-sr-only\"> active</span></span>" }
     let html = "<details class=\"fi-dropdown fi-ta-filters-dropdown\" data-menu><summary class=\"fi-dropdown-trigger fi-icon-btn fi-size-md\" title=\"Filter\"><span class=\"fi-sr-only\">Filter</span>${icon("m-funnel")}<span class=\"fi-icon-btn-badge-ctn\" data-sync=\"used\">$count</span></summary>"
     html.push("<div class=\"fi-dropdown-panel fi-width-xs\"><div class=\"fi-ta-filters\"><div class=\"fi-ta-filters-header\"><h2 class=\"fi-ta-filters-heading\">Filters</h2><div><a class=\"${table_colors("danger", "link")}fi-link fi-size-md\" data-sync=\"filters\" href=\"${table_query(base, plain, 1, page.sort, page.descending)}\">Reset</a></div></div>")
-    html.push("<div class=\"fi-sc fi-sc-has-gap fi-grid\" style=\"--cols-default:repeat(1, minmax(0, 1fr))\">$body</div><div class=\"fi-ta-filters-actions-ctn\" data-apply><button class=\"${btn("primary")}\" form=\"ft-form\">Apply filters</button></div></div></div></details>")
+    html.push("<div class=\"fi-sc fi-sc-has-gap fi-grid\" style=\"--cols-default:repeat(1, minmax(0, 1fr))\">$body</div><div class=\"fi-ta-filters-actions-ctn\" data-apply><button class=\"${btn("primary")}\" form=\"table-form\">Apply filters</button></div></div></div></details>")
     html
 }
 

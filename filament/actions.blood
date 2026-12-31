@@ -133,15 +133,75 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     finish(mut app, event, "${r.singular} #${saved.id}", "${r.base()}/${saved.id}")
 }
 
-priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<marrow.Record>) -> http.Response {
-    let question = if r.soft_delete { "Move these records to the trash?" } else { "Delete these records permanently?" }
-    let out = "<form class=\"card\" method=\"post\" action=\"${r.base()}/bulk/delete\">${hidden("csrf",s.csrf)}<h2>$question</h2>"
-    for row in selection {
-        out.push(hidden("row_${row.id}", "${row.revision}"))
-        out.push("<div class=\"item\">${esc(record_title(r,row))}</div>")
+/// The classes of a button. The shades follow Filament's own contrast rules for its default palettes.
+priv fn btn(color: str) -> str {
+    "fi-btn fi-size-md fi-ac-btn-action${match color {
+        "primary" => " fi-color fi-color-primary fi-bg-color-400 hover:fi-bg-color-300 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-900 hover:fi-text-color-800 dark:fi-text-color-950 dark:hover:fi-text-color-950",
+        "danger" => " fi-color fi-color-danger fi-bg-color-600 hover:fi-bg-color-500 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-0 hover:fi-text-color-0 dark:fi-text-color-0 dark:hover:fi-text-color-0",
+        _ => "",
+    }}"
+}
+
+priv fn alert(text: str) -> str {
+    "<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">${esc(text)}</p></div></div></div>"
+}
+
+/// A form that asks before it acts. It is a page of its own without the script,
+/// which otherwise opens it over the page it was asked from.
+priv struct Modal {
+    target: str
+    cancel: str
+    heading: str
+    // Hidden inputs, the description and the content are HTML.
+    inputs: str = ""
+    eyebrow: str = ""
+    description: str = ""
+    content: str = ""
+    submit: str = ""
+    danger: bool = false
+    // An outlined icon. A modal with one is a question and is centered.
+    symbol: str = ""
+}
+
+priv fn modal(m: Modal) -> str {
+    let question = !m.symbol.is_empty()
+    let class = if question { "fi-modal-window-has-icon fi-align-center fi-width-md" } else { "fi-align-start fi-width-4xl" }
+    if !m.content.is_empty() { class.push(" fi-modal-window-has-content") }
+    let out = "<div class=\"fi-modal fi-modal-open\"><div class=\"fi-modal-window-ctn\"><form class=\"fi-modal-window fi-modal-window-has-footer $class\" novalidate method=\"post\" action=\"${m.target}\">${m.inputs}<div class=\"fi-modal-header\">"
+    if question {
+        out.push("<div class=\"fi-modal-icon-ctn\"><div class=\"fi-modal-icon-bg fi-color fi-color-${if m.danger { "danger" } else { "primary" }}\">${icon("o-${m.symbol}", "lg")}</div></div>")
     }
-    out.push("<div class=\"controls\"><button class=\"btn red\">Confirm deletion</button><a class=\"btn\" href=\"${r.base()}\">Cancel</a></div></form>")
-    page(200, shell(panel, s, r.slug, "Delete selection", "", out))
+    out.push("<div>")
+    if !m.eyebrow.is_empty() { out.push("<p class=\"fi-modal-eyebrow\">${esc(m.eyebrow)}</p>") }
+    out.push("<h2 class=\"fi-modal-heading\">${esc(m.heading)}</h2>")
+    if !m.description.is_empty() { out.push("<p class=\"fi-modal-description\">${m.description}</p>") }
+    out.push("</div></div>")
+    if !m.content.is_empty() { out.push("<div class=\"fi-modal-content\">${m.content}</div>") }
+    let submit = if m.submit.is_empty() { "" } else { "<button class=\"${btn(if m.danger { "danger" } else { "primary" })}\">${esc(m.submit)}</button>" }
+    let cancel = "<a class=\"${btn("gray")}\" href=\"${m.cancel}\" data-close>Cancel</a>"
+    // Filament turns the buttons around when they are centered. The order in
+    // the page stays the same as on screen.
+    out.push(if question { "<div class=\"fi-modal-footer fi-align-center\"><div class=\"fi-modal-footer-actions\">$cancel$submit</div></div>" }
+        else { "<div class=\"fi-modal-footer fi-align-start\"><div class=\"fi-modal-footer-actions\">$submit$cancel</div></div>" })
+    out.push("</form></div></div>")
+    out
+}
+
+priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<marrow.Record>) -> http.Response {
+    let inputs = hidden("csrf",s.csrf)
+    let list = ""
+    for row in selection {
+        inputs.push(hidden("row_${row.id}", "${row.revision}"))
+        list.push("<li class=\"fi-in-text-item fi-size-sm\">${esc(record_title(r,row))}</li>")
+    }
+    let form = modal(Modal {
+        target: "${r.base()}/bulk/delete", cancel: r.base(), inputs, danger: true, symbol: "trash",
+        heading: if selection.len() == 1 { "Delete ${record_title(r,selection[0])}" } else { "Delete selected ${r.plural}" },
+        description: if r.soft_delete { "Move these records to the trash?" } else { "Delete these records permanently?" },
+        content: if selection.len() == 1 { "" } else { "<ul class=\"fi-in-text fi-bulleted\">$list</ul>" },
+        submit: "Confirm deletion",
+    })
+    page(200, shell(panel, s, r.slug, "Delete selection", "", form))
 }
 
 priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>, step: str)
@@ -182,8 +242,7 @@ priv fn bulk_buttons(r: Resource, s: Session) -> str {
     let out = ""
     for a in r.actions {
         if !a.for_selection || !permitted(a, s) { continue }
-        let tone = if a.danger { "danger" } else { "gray" }
-        out.push("<button class=\"${btn(tone)}\" formaction=\"${r.base()}/bulk/ask/${a.name}\" data-modal>${esc(a.label)}</button>")
+        out.push("<button class=\"${btn(if a.danger { "danger" } else { "gray" })}\" formaction=\"${r.base()}/bulk/ask/${a.name}\" data-modal>${esc(a.label)}</button>")
     }
     out
 }
@@ -192,36 +251,39 @@ priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, sel
     input: Map<str,str>, errors: Map<str,str>) -> http.Response needs { sql.Db } fails { marrow.Error } {
     let cancel = if bulk { r.base() } else { "${r.base()}/${selection[0].id}" }
     let target = if bulk { "$cancel/bulk/action/${a.name}" } else { "$cancel/action/${a.name}" }
-    let out = "<form class=\"card\" novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}"
-    if bulk {
-        let noun = if selection.len() == 1 { r.singular.clone() } else { r.plural.clone() }
-        out.push("<h2>${selection.len()} ${esc(noun)}</h2>")
-    } else {
-        out.push("${hidden("revision","${selection[0].revision}")}<h2>${esc(record_title(r,selection[0]))}</h2>")
-    }
-    if !a.prompt.is_empty() {
-        out.push("<p>${esc(a.prompt)}</p>")
-    } else {
+    let inputs = hidden("csrf",s.csrf)
+    let description = esc(a.prompt)
+    if a.prompt.is_empty() {
         let changes = a.changes()
         for f in r.fields {
             let .Some(value) = changes.lookup(f.name) else { continue }
             let shown = if value.is_empty() { "empty" } else { value }
-            out.push("<p>Set ${esc(f.label)} to <strong>${esc(shown)}</strong>.</p>")
+            description.push("Set ${esc(f.label)} to <strong>${esc(shown)}</strong>. ")
         }
     }
+    let content = ""
     if bulk {
+        content.push("<ul class=\"fi-in-text fi-bulleted\">")
         for row in selection {
-            out.push("<div class=\"item\">${hidden("row_${row.id}","${row.revision}")}${esc(record_title(r,row))}</div>")
+            inputs.push(hidden("row_${row.id}","${row.revision}"))
+            content.push("<li class=\"fi-in-text-item fi-size-sm\">${esc(record_title(r,row))}</li>")
         }
+        content.push("</ul>")
+    } else {
+        inputs.push(hidden("revision","${selection[0].revision}"))
     }
     if !a.inputs.is_empty() {
-        out.push("<div class=\"ask\">${render_fields(action_inputs(app,r,s,a)?,input,errors)}</div>")
+        content.push(render_fields(action_inputs(app,r,s,a)?,input,errors))
     } else {
-        for key in errors.keys_view() { out.push("<p class=\"notice bad\" role=\"alert\">${esc(errors.get(key) ?? "")}</p>") }
+        for key in errors.keys_view() { content.push(alert(errors.get(key) ?? "")) }
     }
-    let tone = if a.danger { "btn red" } else { "btn primary" }
-    out.push("<div class=\"controls\"><button class=\"$tone\">${esc(a.label)}</button><a class=\"btn\" href=\"$cancel\">Cancel</a></div></form>")
-    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, a.label, "", out))
+    let noun = if selection.len() == 1 { r.singular.clone() } else { r.plural.clone() }
+    let form = modal(Modal {
+        target, cancel, inputs, description, content, danger: a.danger, heading: a.label.clone(), submit: a.label.clone(),
+        eyebrow: if bulk { "${selection.len()} $noun" } else { record_title(r,selection[0]) },
+        symbol: if a.inputs.is_empty() { "exclamation-triangle" } else { "" },
+    })
+    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, a.label, "", form))
 }
 
 priv fn action_inputs(app: Application, r: Resource, s: Session, a: Action) -> Vec<Field>
@@ -339,17 +401,15 @@ priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str,st
 /// Name every refused record. `target` rechecks the remaining ones when the user goes on without them.
 priv fn refused_batch(app: Application, r: Resource, s: Session, batch: Batch, title: str, target: str, back: str) -> http.Response {
     let total = batch.refused.len() + batch.records.len()
-    let out = "<div role=\"alert\" class=\"notice bad\">Nothing was changed. ${batch.refused.len()} of $total selected records cannot be included.</div><form class=\"card\" method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}"
+    let inputs = hidden("csrf",s.csrf)
+    for row in batch.records { inputs.push(hidden("row_${row.id}", "${row.revision}")) }
+    let content = "${alert("Nothing was changed. ${batch.refused.len()} of $total selected records cannot be included.")}<ul class=\"fi-in-text fi-bulleted\">"
     for item in batch.refused {
-        out.push("<div class=\"item\"><strong>${esc(item.label)}</strong><span>${esc(item.reason)}</span></div>")
+        content.push("<li class=\"fi-in-text-item fi-size-sm\"><strong>${esc(item.label)}</strong>: ${esc(item.reason)}</li>")
     }
-    for row in batch.records { out.push(hidden("row_${row.id}", "${row.revision}")) }
-    out.push("<div class=\"controls\">")
-    if !batch.records.is_empty() {
-        out.push("<button class=\"btn primary\">Continue with the other ${batch.records.len()}</button>")
-    }
-    out.push("<a class=\"btn\" href=\"$back\">Cancel</a></div></form>")
-    page(409, shell(app.panel, s, r.slug, title, "", out))
+    content.push("</ul>")
+    let submit = if batch.records.is_empty() { "" } else { "Continue with the other ${batch.records.len()}" }
+    page(409, shell(app.panel, s, r.slug, title, "", modal(Modal { target: target.clone(), cancel: back.clone(), inputs, heading: title.clone(), content, submit })))
 }
 
 priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, params: Map<str,str>, confirmed: bool)
@@ -403,15 +463,6 @@ priv fn replica(app: Application, r: Resource, s: Session, row: marrow.Record) -
         if f.kind == "password" || missing || r.replicate_except.contains(f.name) { let _ = values.remove(f.name) }
     }
     values
-}
-
-priv fn action_css() -> str {
-    r#"
-.ask{margin-top:20px}.relation{margin-bottom:28px;scroll-margin-top:85px}.relation>.head{margin-bottom:12px}
-#fi-csv{min-height:15rem;font-family:ui-monospace,Menlo,monospace;font-size:.85rem;white-space:pre;overflow:auto}
-.import{margin-bottom:20px}.ft-table .ft-line{color:var(--muted)}.card p+.item{margin-top:16px}
-@media(max-width:700px){.import~.ft-table thead tr{display:none}}
-"#
 }
 
 priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>)
@@ -492,14 +543,4 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
         if parts[4] == "action" { return run_action(mut app,r,s,row,parts[5],post,params)? }
     }
     http.Response.status(404)
-}
-
-/// Classes of a Filament button in gray, primary or danger.
-priv fn btn(color: str) -> str {
-    let shades = match color {
-        "primary" => " fi-color fi-color-primary fi-bg-color-400 hover:fi-bg-color-300 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-900 hover:fi-text-color-800 dark:fi-text-color-950 dark:hover:fi-text-color-950",
-        "danger" => " fi-color fi-color-danger fi-bg-color-600 hover:fi-bg-color-500 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-0 hover:fi-text-color-0 dark:fi-text-color-0 dark:hover:fi-text-color-0",
-        _ => "",
-    }
-    "fi-btn fi-size-md fi-ac-btn-action$shades"
 }

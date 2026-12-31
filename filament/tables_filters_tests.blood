@@ -74,7 +74,7 @@ test "Table links, export and indicators carry every filter" {
         assert html.contains("href=\"/x?page=1&amp;search_tags=x&amp;filter_due.max=2027-01-03&amp;filter_on=1&amp;filter_state.0=draft&amp;filter_state.1=live\"")
         assert html.contains("href=\"/x?page=1&amp;$filters\"")
         // The search of one column sits below its heading and is no filter.
-        assert html.contains("form=\"ft-form\" name=\"search_tags\" value=\"x\"") && html.contains("fi-ta-individual-search-cell-tags")
+        assert html.contains("form=\"table-form\" name=\"search_tags\" value=\"x\"") && html.contains("fi-ta-individual-search-cell-tags")
         assert html.contains("On: Yes<") && html.contains("Due: up to 2027-01-03<")
         assert html.contains("value=\"draft\" checked") && html.contains("name=\"filter_due.max\" value=\"2027-01-03\"")
         assert !render_table(items(filter_fields(), filter_rows())?, filter_cols(), [], "/x", "", TableAccess {}, filter_fields())?.contains("fi-ta-filter-indicators")

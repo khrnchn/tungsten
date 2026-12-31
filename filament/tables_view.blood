@@ -52,19 +52,19 @@ priv fn table_column_manager(cols: Vec<Column>, page: TableSelection, base: str)
     for c in cols {
         if !c.can_hide { continue }
         let checked = if page.hidden.contains(c.name) { " checked" } else { "" }
-        body.push("<div><div class=\"fi-ta-col-manager-item\"><label class=\"fi-ta-col-manager-label\" data-column=\"${esc(c.label)}\"><input type=\"checkbox\" class=\"fi-checkbox-input fi-valid\" form=\"ft-form\" name=\"hide_${esc(c.name)}\" value=\"1\"$checked><span>Hide ${esc(c.label)}</span></label></div></div>")
+        body.push("<div><div class=\"fi-ta-col-manager-item\"><label class=\"fi-ta-col-manager-label\" data-column=\"${esc(c.label)}\"><input type=\"checkbox\" class=\"fi-checkbox-input fi-valid\" form=\"table-form\" name=\"hide_${esc(c.name)}\" value=\"1\"$checked><span>Hide ${esc(c.label)}</span></label></div></div>")
     }
     if body.is_empty() { return "" }
     let plain = page.clone()
     plain.hidden = []
     let html = "<details class=\"fi-dropdown fi-ta-col-manager-dropdown\" data-menu><summary class=\"fi-dropdown-trigger fi-icon-btn fi-size-md\" title=\"Column manager\"><span class=\"fi-sr-only\">Column manager</span>${icon("m-view-columns")}</summary>"
     html.push("<div class=\"fi-dropdown-panel\"><div class=\"fi-ta-col-manager\"><div class=\"fi-ta-col-manager-header\"><h2 class=\"fi-ta-col-manager-heading\">Columns</h2><div><a class=\"${table_colors("danger", "link")}fi-link fi-size-md\" data-sync=\"columns\" href=\"${table_query(base, plain, 1, page.sort, page.descending)}\">Reset</a></div></div>")
-    html.push("<div class=\"fi-ta-col-manager-items fi-grid fi-grid-direction-col\" style=\"--cols-default:1\">$body</div><div class=\"fi-ta-col-manager-actions-ctn\" data-apply><button class=\"${btn("primary")}\" form=\"ft-form\">Apply columns</button></div></div></div></details>")
+    html.push("<div class=\"fi-ta-col-manager-items fi-grid fi-grid-direction-col\" style=\"--cols-default:1\">$body</div><div class=\"fi-ta-col-manager-actions-ctn\" data-apply><button class=\"${btn("primary")}\" form=\"table-form\">Apply columns</button></div></div></div></details>")
     html
 }
 
 priv fn table_search(name: str, label: str, value: str) -> str {
-    "<div class=\"fi-ta-search-field\"><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-inline\">${icon("m-magnifying-glass")}</div><div class=\"fi-input-wrp-content-ctn\"><input class=\"fi-input fi-input-has-inline-prefix\" type=\"search\" autocomplete=\"off\" maxlength=\"1000\" placeholder=\"Search\" aria-label=\"${esc(label)}\" form=\"ft-form\" name=\"$name\" value=\"${esc(value)}\"></div></div></div>"
+    "<div class=\"fi-ta-search-field\"><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-inline\">${icon("m-magnifying-glass")}</div><div class=\"fi-input-wrp-content-ctn\"><input class=\"fi-input fi-input-has-inline-prefix\" type=\"search\" autocomplete=\"off\" maxlength=\"1000\" placeholder=\"Search\" aria-label=\"${esc(label)}\" form=\"table-form\" name=\"$name\" value=\"${esc(value)}\"></div></div></div>"
 }
 
 // Every control names the search form by ID, because the toolbar sits inside the
@@ -89,21 +89,21 @@ priv fn table_toolbar(cols: Vec<Column>, page: TableSelection, base: str, access
     }
     if !groups.is_empty() {
         start.push("<div class=\"fi-ta-grouping-settings\" data-grouping><details class=\"fi-dropdown sm:fi-hidden\" data-menu hidden><summary class=\"fi-dropdown-trigger fi-icon-btn fi-size-md\" title=\"Group\"><span class=\"fi-sr-only\">Group</span>${icon("m-rectangle-stack")}</summary><div class=\"fi-dropdown-panel fi-width-xs\"></div></details><div class=\"fi-ta-grouping-settings-fields\"><label><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-input-wrp-prefix-has-label\"><span class=\"fi-input-wrp-label\">Group by</span></div>")
-        start.push("<div class=\"fi-input-wrp-content-ctn\"><select class=\"fi-select-input\" form=\"ft-form\" name=\"group\">${table_option("", "-", page.group.is_empty())}$groups</select></div></div></label>")
+        start.push("<div class=\"fi-input-wrp-content-ctn\"><select class=\"fi-select-input\" form=\"table-form\" name=\"group\">${table_option("", "-", page.group.is_empty())}$groups</select></div></div></label>")
         if page.group.is_empty() {
             start.push("<label data-sync=\"order\" hidden></label>")
         } else {
-            start.push("<label data-sync=\"order\"><span class=\"fi-sr-only\">Group direction</span><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-content-ctn\"><select class=\"fi-select-input\" form=\"ft-form\" name=\"group_dir\">${table_option("", "Ascending", !page.group_descending)}${table_option("desc", "Descending", page.group_descending)}</select></div></div></label>")
+            start.push("<label data-sync=\"order\"><span class=\"fi-sr-only\">Group direction</span><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-content-ctn\"><select class=\"fi-select-input\" form=\"table-form\" name=\"group_dir\">${table_option("", "Ascending", !page.group_descending)}${table_option("desc", "Descending", page.group_descending)}</select></div></div></label>")
         }
         start.push("</div></div>")
     }
     let end = if search { table_search("q", "Search", page.search) } else { "" }
-    if search || !groups.is_empty() { end.push("<button class=\"${btn("gray")}\" form=\"ft-form\" data-apply>Apply</button>") }
+    if search || !groups.is_empty() { end.push("<button class=\"${btn("gray")}\" form=\"table-form\" data-apply>Apply</button>") }
     end.push(table_filter_panel(cols, page, base))
     end.push(table_column_manager(cols, page, base))
     if start.is_empty() && end.is_empty() { return "" }
     // The page size sits below the rows, so without rows the toolbar must carry it.
-    let size = if page.total == 0 { "<input type=\"hidden\" form=\"ft-form\" name=\"per_page\" value=\"${page.per_page}\">" } else { "" }
+    let size = if page.total == 0 { "<input type=\"hidden\" form=\"table-form\" name=\"per_page\" value=\"${page.per_page}\">" } else { "" }
     "<div class=\"fi-ta-header-toolbar\" data-toolbar><div class=\"fi-ta-actions fi-align-start fi-wrapped\">$start</div><div role=\"search\">$end<span data-sync=\"size\" hidden>$size</span></div></div>"
 }
 
@@ -195,9 +195,9 @@ priv fn table_paging(page: TableSelection, base: str) -> str {
     let html = "<nav aria-label=\"Pagination navigation\" class=\"fi-pagination\">"
     if !prev.is_empty() { html.push("<a $prev class=\"${btn("gray")} fi-pagination-previous-btn\">Previous</a>") }
     html.push("<span class=\"fi-pagination-overview\">${if page.total == 1 { "Showing 1 result" } else { "Showing ${page.first + 1} to ${page.last} of ${page.total} results" }}</span>")
-    html.push("<div class=\"fi-pagination-records-per-page-select-ctn\" data-size><label class=\"fi-pagination-records-per-page-select\"><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-input-wrp-prefix-has-label\"><span class=\"fi-input-wrp-label\">Per page</span></div><div class=\"fi-input-wrp-content-ctn\"><select class=\"fi-select-input\" form=\"ft-form\" name=\"per_page\">")
+    html.push("<div class=\"fi-pagination-records-per-page-select-ctn\" data-size><label class=\"fi-pagination-records-per-page-select\"><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-input-wrp-prefix-has-label\"><span class=\"fi-input-wrp-label\">Per page</span></div><div class=\"fi-input-wrp-content-ctn\"><select class=\"fi-select-input\" form=\"table-form\" name=\"per_page\">")
     for n in table_sizes() { html.push(table_option("$n", "$n", page.per_page == n)) }
-    html.push("</select></div></div></label><button class=\"${btn("gray")}\" form=\"ft-form\" data-apply>Apply</button></div>")
+    html.push("</select></div></div></label><button class=\"${btn("gray")}\" form=\"table-form\" data-apply>Apply</button></div>")
     if !next.is_empty() { html.push("<a $next class=\"${btn("gray")} fi-pagination-next-btn\">Next</a>") }
     if page.pages > 1 {
         html.push("<ol class=\"fi-pagination-items\">")
@@ -249,7 +249,7 @@ pub fn render_table(
         frame.push(" fi-ta-ctn-with-header")
         top = "<div class=\"fi-ta-header-ctn\">$top</div>"
     }
-    let html = "<div class=\"fi-ta\" data-table><form id=\"ft-form\" data-tools method=\"get\" action=\"${esc(base)}\">"
+    let html = "<div class=\"fi-ta\" data-table><form id=\"table-form\" data-tools method=\"get\" action=\"${esc(base)}\">"
     if !page.sort.is_empty() {
         html.push(hidden("sort", page.sort))
         if page.descending { html.push(hidden("dir", "desc")) }
@@ -257,7 +257,7 @@ pub fn render_table(
     let view = table_url("", page, page.page, page.sort, page.descending)[1..].clone()
     let hidden_inputs = "<input name=\"csrf\" type=\"hidden\" value=\"${esc(csrf)}\">${hidden("view", view)}"
     html.push("</form><div class=\"$frame\">")
-    html.push(if bulk { "<form class=\"fi-ta-main\" data-selection method=\"post\">$hidden_inputs" } else { "<div class=\"fi-ta-main\">" })
+    html.push(if bulk { "<form class=\"fi-ta-main\" method=\"post\">$hidden_inputs" } else { "<div class=\"fi-ta-main\">" })
     html.push("$top${table_indicators(cols, page, base)}<div class=\"fi-ta-content-ctn\"><table class=\"fi-ta-table\" aria-label=\"${esc(plural)}\">")
     let visible: Vec<Column> = []
     for c in cols {

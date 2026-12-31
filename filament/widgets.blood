@@ -173,19 +173,19 @@ priv fn widget_groups(w: Widget, rows: Vec<marrow.Record>) -> Vec<WidgetGroup> {
 }
 
 priv fn widget_none(text: str) -> str {
-    "<div class=\"fi-empty-state fi-empty-state-not-contained\"><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-x-mark", "lg", "fi-empty-state-icon")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">${esc(text)}</h2></div></div></div>"
+    "<div class=\"fi-empty-state fi-empty-state-not-contained\"><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-x-mark", "lg")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">${esc(text)}</h2></div></div></div>"
 }
 
 priv fn widget_chart(w: Widget, rows: Vec<marrow.Record>) -> str {
     let groups = widget_groups(w, rows)
     if groups.is_empty() { return widget_none("No records yet") }
     let largest = groups[0].count
-    let bars = "<dl class=\"fw-chart fi-color fi-color-primary\">"
+    let bars = "<dl class=\"chart-list fi-color fi-color-primary\">"
     for group in groups {
         let name = if group.label.is_empty() { "Unspecified" } else { esc(group.label) }
         let tenths = group.count * 1000 / largest
         let width = "${tenths / 10}.${tenths % 10}%"
-        bars.push("<div><dt>$name</dt><dd>${group.count}<span class=\"fw-track\" aria-hidden=\"true\"><span class=\"fi-wi-chart-border-color\" style=\"width:$width\"></span></span></dd></div>")
+        bars.push("<div><dt>$name</dt><dd>${group.count}<span class=\"chart-track\" aria-hidden=\"true\"><span class=\"fi-wi-chart-border-color\" style=\"width:$width\"></span></span></dd></div>")
     }
     bars.push("</dl>")
     bars

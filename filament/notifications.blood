@@ -135,7 +135,7 @@ priv fn inbox_page(app: Application, s: Session) -> http.Response {
         list = "$entry$list"
     }
     if last == 0 {
-        let empty = "<div class=\"fi-empty-state\" data-inbox-list><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-bell-slash", "lg", "fi-empty-state-icon")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">No notifications</h2><p class=\"fi-empty-state-description\">Please check again later.</p></div></div></div>"
+        let empty = "<div class=\"fi-empty-state\" data-inbox-list><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-bell-slash", "lg")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">No notifications</h2><p class=\"fi-empty-state-description\">Please check again later.</p></div></div></div>"
         return page(200, shell(app.panel, s, "notifications", "Notifications", "", empty))
     }
     let tools = if s.unread > 0 { inbox_button(s, "read", 0, last, "Mark all as read") } else { "" }

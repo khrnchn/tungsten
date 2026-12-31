@@ -1,5 +1,11 @@
 namespace filament
 
+// Filament's two column schema grid, which is one column on a phone or tablet.
+const GRID: str = "class=\"fi-sc fi-sc-has-gap fi-grid lg:fi-grid-cols\" style=\"--cols-default: repeat(1, minmax(0, 1fr)); --cols-lg: repeat(2, minmax(0, 1fr))\""
+
+// The same grid with one column at every width.
+const STACK: str = "class=\"fi-sc fi-sc-has-gap fi-grid\" style=\"--cols-default: repeat(1, minmax(0, 1fr))\""
+
 /// One editable attribute. The field name is also its storage key.
 pub struct Field {
     pub name: str
@@ -545,24 +551,36 @@ priv fn render_choice(f: Field, id: str, name: str, attrs: str, value: str) -> s
         let label = esc(f.option_label(i))
         if f.kind == "select" && !multi {
             let marked = if selected { " selected" } else { "" }
-            options.push("<option class=\"fi-opt-$i\" value=\"$stored\"$marked>$label</option>")
+            options.push("<option data-option=\"$i\" value=\"$stored\"$marked>$label</option>")
             continue
         }
         // The server refuses repeated names, so every checkbox has its own.
         let kind = if multi { "checkbox" } else { "radio" }
         let key = if multi { "${name}.$i" } else { "$name" }
         let checked = if selected { " checked" } else { "" }
-        options.push("<label><input class=\"fi-opt-$i\" type=\"$kind\" name=\"$key\"$attrs value=\"$stored\"$checked><span>$label</span></label>")
-        picked.push("<span class=\"fi-tag fi-pick-$i\">$label</span>")
+        let input = "type=\"$kind\" name=\"$key\"$attrs value=\"$stored\" data-option=\"$i\"$checked"
+        if f.kind == "buttons" {
+            options.push("<div class=\"fi-fo-toggle-buttons-btn-ctn\"><input class=\"fi-fo-toggle-buttons-input\" id=\"$id-$i\" $input><label for=\"$id-$i\" class=\"${btn("primary")}\">$label</label></div>")
+        } else if f.kind == "radio" {
+            options.push("<label class=\"fi-fo-radio-label\"><input class=\"fi-radio-input\" $input><div class=\"fi-fo-radio-label-text\"><p>$label</p></div></label>")
+        } else {
+            options.push("<div class=\"fi-fo-checkbox-list-option-ctn\"><label class=\"fi-fo-checkbox-list-option\"><input class=\"fi-checkbox-input\" $input><div class=\"fi-fo-checkbox-list-option-text\"><span class=\"fi-fo-checkbox-list-option-label\">$label</span></div></label></div>")
+        }
+        picked.push("<span data-pick=\"$i\">${badge(label)}</span>")
     }
+    let group = "aria-labelledby=\"$id-label\""
     if f.kind == "select" && multi {
-        return "<details class=\"fi-multi\"><summary><span class=\"fi-none\">$prompt</span>$picked</summary><div class=\"fi-options\">$options</div></details>"
+        return "<details class=\"fi-select-input\" data-multi role=\"group\" $group><summary class=\"fi-select-input-btn\"><div class=\"fi-select-input-value-ctn\"><span class=\"fi-select-input-placeholder\">$prompt</span><div class=\"fi-select-input-value-badges-ctn\">$picked</div></div></summary><div class=\"fi-fo-checkbox-list\">$options</div></details>"
     }
     if f.kind == "select" {
-        return "<select id=\"$id\" name=\"$name\"$attrs><option class=\"fi-empty\" value=\"\">$prompt</option>$options</select>"
+        return "<select id=\"$id\" name=\"$name\" class=\"fi-select-input\"$attrs><option value=\"\">$prompt</option>$options</select>"
     }
-    let class = match f.kind { "buttons" => "fi-buttons", "radio" => "fi-radios", _ => "fi-options" }
-    "<div class=\"$class\">$options</div>"
+    let columns = "style=\"--cols-default: repeat(1, minmax(0, 1fr))\""
+    match f.kind {
+        "buttons" => "<div class=\"fi-fo-toggle-buttons fi-inline\" role=\"${if multi { "group" } else { "radiogroup" }}\" $group>$options</div>",
+        "radio" => "<div class=\"fi-fo-radio fi-grid fi-grid-direction-col\" $columns role=\"radiogroup\" $group>$options</div>",
+        _ => "<div class=\"fi-fo-checkbox-list\" role=\"group\" $group><div class=\"fi-fo-checkbox-list-options fi-grid fi-grid-direction-col\" $columns>$options</div></div>",
+    }
 }
 
 priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> str {
@@ -570,14 +588,16 @@ priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> 
     if f.multi() || f.single_choice() { return render_choice(f, id, name, attrs, value) }
     if f.boolean() {
         let checked = if value == "1" { " checked" } else { "" }
-        let role = if f.kind == "toggle" { " role=\"switch\"" } else { "" }
-        return "<input type=\"checkbox\" id=\"$id\" name=\"$name\"$attrs value=\"1\"$role$checked>"
+        let look = if f.kind == "toggle" { "class=\"fi-fo-toggle fi-toggle\" role=\"switch\"" }
+            else if error.is_empty() { "class=\"fi-checkbox-input fi-valid\"" }
+            else { "class=\"fi-checkbox-input fi-invalid\"" }
+        return "<input type=\"checkbox\" id=\"$id\" name=\"$name\"$attrs value=\"1\" $look$checked>"
     }
     let content = value.clone()
     if f.kind == "tags" {
         let tags = list_of(value)
         if !tags.is_empty() { content = std.text.join(tags, ", ") }
-        attrs.push(" data-tags=\"${f.max_length}\" placeholder=\"${if f.prompt.is_empty() { "Separate tags with commas" } else { esc(f.prompt) }}\"")
+        attrs.push(" data-tags=\"${f.max_length}\" placeholder=\"${if f.prompt.is_empty() { "New tag" } else { esc(f.prompt) }}\"")
     } else {
         if !f.prompt.is_empty() { attrs.push(" placeholder=\"${esc(f.prompt)}\"") }
         if f.max_length > 0 { attrs.push(" maxlength=\"${f.max_length}\"") }
@@ -586,15 +606,18 @@ priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> 
     if f.lower is .Some(min) { attrs.push(" min=\"$min\"") }
     if f.upper is .Some(max) { attrs.push(" max=\"$max\"") }
     if f.kind == "textarea" || f.kind == "markdown" {
-        let size = if f.kind == "markdown" { "12" } else { "5" }
-        return "<textarea id=\"$id\" name=\"$name\"$attrs rows=\"$size\">${esc(content)}</textarea>"
+        let height = if f.kind == "markdown" { "15rem" } else { "8.25rem" }
+        let marker = if f.kind == "markdown" { " data-markdown" } else { "" }
+        // The class gives the text area its padding and size inside a Markdown field too.
+        return "<div class=\"fi-fo-textarea\" style=\"height: $height\"><textarea id=\"$id\" name=\"$name\"$attrs$marker>${esc(content)}</textarea></div>"
     }
     let kind = match f.kind {
         "date" | "time" | "datetime-local" | "tel" | "url" | "email" | "number" | "password" | "color" | "range" => f.kind.clone(),
         _ => "text",
     }
     let filled = if kind == "password" { "autocomplete=\"new-password\"" } else { "value=\"${esc(content)}\"" }
-    "<input type=\"$kind\" id=\"$id\" name=\"$name\"$attrs $filled>"
+    let class = if kind == "range" { "fi-fo-slider" } else { "fi-input" }
+    "<input type=\"$kind\" id=\"$id\" name=\"$name\" class=\"$class\"$attrs $filled>"
 }
 
 // Derive selectors solely from field and option indices. Arbitrary schema
@@ -616,13 +639,13 @@ priv fn visibility_rule(fields: Vec<Field>, index: u64, scope: str) -> str {
             if f.expected != "1" && f.expected != "0" { return "" }
             selector = if f.expected == "0" { "input:not(:checked)" } else { "input:checked" }
         } else if controller.single_choice() {
-            if f.expected == "" && controller.kind == "select" { selector = ".fi-empty:checked" }
+            if f.expected == "" && controller.kind == "select" { selector = "option[value='']:checked" }
             for k in 0..controller.choices.len() {
-                if controller.choices[k] == f.expected { selector = ".fi-opt-$k:checked" }
+                if controller.choices[k] == f.expected { selector = "[data-option='$k']:checked" }
             }
             if selector.is_empty() { return "" }
         } else { return "" }
-        rule.push(".fi-g$scope:not(:has(.fi-c$scope-$parent $selector)) .fi-c$scope-$index{display:none}")
+        rule.push("[data-grid='$scope']:not(:has([data-cell='$scope-$parent'] $selector)) [data-cell='$scope-$index']{display:none}")
         current = parent
     }
     rule
@@ -632,6 +655,13 @@ priv fn field_active(f: Field, state: Map<str, str>) -> bool {
     if f.controller.is_empty() { return true }
     let .Some(actual) = state.lookup(f.controller) else { return false }
     actual == f.expected
+}
+
+// Place one component in a form or details grid. `marker` holds extra attributes.
+priv fn grid_cell(content: str, wide: bool, marker: str) -> str {
+    let span = if wide { "class=\"fi-grid-col\" style=\"--col-span-default: 1 / -1\"" }
+        else { "class=\"fi-grid-col lg:fi-grid-col-span\" style=\"--col-span-lg: span 1 / span 1\"" }
+    "<div $span$marker><div class=\"fi-sc-component\">$content</div></div>"
 }
 
 // One rendered cell per field, or an empty string for a field left out.
@@ -654,61 +684,122 @@ priv fn render_cells(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
             cells.push(if f.locked { "" } else { "<input type=\"hidden\" name=\"$name\" value=\"${esc(value)}\">" })
             continue
         }
-        let classes = "fi-field fi-c$scope-$i"
-        if f.wide { classes.push(" fi-wide") }
-        if f.boolean() { classes.push(" fi-bool") }
         let id = "fi-$name"
-        let label = esc(f.label)
-        if f.mandatory && !f.locked { label.push("<span aria-hidden=\"true\"> *</span>") }
         let error = errors.get("$prefix${f.name}") ?? ""
+        let label = "<span class=\"fi-fo-field-label-content\">${esc(f.label)}"
+        if f.mandatory && !f.locked {
+            label.push("<sup aria-hidden=\"true\" class=\"fi-fo-field-label-required-mark\">*</sup><span class=\"fi-sr-only\">required</span>")
+        }
+        label.push("</span>")
         let grouped = f.kind == "radio" || f.kind == "buttons" || f.multi() || !f.children.is_empty()
-        let cell = if grouped { "<fieldset id=\"$id\" class=\"$classes\"><legend>$label</legend>" }
-            else { "<div class=\"$classes\"><label for=\"$id\">$label</label>" }
         if f.multi() && f.kind == "select" {
             for k in 0..f.choices.len() {
-                let _ = styles.insert(".fi-multi:has(.fi-opt-$k:checked) .fi-pick-$k{display:inline-block}")
+                let _ = styles.insert("[data-multi]:has([data-option='$k']:checked) [data-pick='$k']{display:contents}")
             }
+        }
+        let control = ""
+        let boxed = false
+        let class = match f.kind {
+            "select" => "fi-fo-select",
+            "textarea" => "fi-fo-textarea",
+            "markdown" => "fi-fo-markdown-editor",
+            "tags" => "fi-fo-tags-input",
+            "keyvalue" => "fi-fo-key-value",
+            "color" => "fi-fo-color-picker",
+            "date" | "time" | "datetime-local" => "fi-fo-date-time-picker",
+            _ => "fi-fo-text-input",
         }
         if !f.children.is_empty() && f.locked {
-            cell.push(entry_text(f, value))
+            control = entry_text(f, value)
         } else if !f.children.is_empty() {
             let data = rows_of(value)
+            let rows = ""
             for k in 0..data.len() {
-                let inner = render_cells(f.children, data[k], errors, "$prefix${f.name}.$k.", "$scope-$i", mut styles, mut reported)
                 let number = k + 1
-                cell.push("<div class=\"fi-row\" id=\"$id.$k\" role=\"group\" aria-label=\"${esc(f.label)} $number\"><input type=\"hidden\" name=\"$name.$k\" value=\"1\">")
-                cell.push("<div class=\"fi-grid fi-g$scope-$i\">${std.text.join(inner, "")}</div><div class=\"fi-row-tools\">")
-                if k > 0 {
-                    cell.push("<button class=\"btn\" name=\"@rows\" value=\"up $name $k\" formaction=\"#$id.${k - 1}\" aria-label=\"Move row $number up\">Move up</button>")
+                let marker = "<input type=\"hidden\" name=\"$name.$k\" value=\"1\">"
+                let up = if k == 0 { "" } else {
+                    "<button class=\"fi-icon-btn fi-size-sm fi-ac-icon-btn-action\" name=\"@rows\" value=\"up $name $k\" formaction=\"#$id.${k - 1}\" title=\"Move up\" aria-label=\"Move row $number up\">${icon("m-arrow-up")}</button>"
                 }
-                cell.push("<button class=\"btn red\" name=\"@rows\" value=\"remove $name $k\" formaction=\"#$id\" aria-label=\"Remove row $number\">Remove</button></div></div>")
+                let remove = "<button class=\"fi-icon-btn fi-size-sm fi-ac-icon-btn-action fi-color fi-color-danger fi-text-color-600 hover:fi-text-color-500 dark:fi-text-color-400 dark:hover:fi-text-color-300\" name=\"@rows\" value=\"remove $name $k\" formaction=\"#$id\" title=\"Delete\" aria-label=\"Remove row $number\">${icon("m-trash")}</button>"
+                if f.kind == "keyvalue" {
+                    rows.push("<tr id=\"$id.$k\" data-item><td class=\"fi-has-action\">$marker$up</td>")
+                    for child in f.children {
+                        let key = "$prefix${f.name}.$k.${child.name}"
+                        let problem = errors.get(key) ?? ""
+                        let attrs = field_attrs(child, "fi-${esc(key)}", problem)
+                        rows.push("<td><input type=\"text\" class=\"fi-input\" id=\"fi-${esc(key)}\" name=\"${esc(key)}\" aria-label=\"${esc(child.label)} $number\"$attrs value=\"${esc(data[k].get(child.name) ?? "")}\">")
+                        if !problem.is_empty() {
+                            rows.push("<p id=\"fi-${esc(key)}-error\" data-validation-error class=\"fi-fo-field-wrp-error-message\" role=\"alert\">${esc(problem)}</p>")
+                            let _ = reported.insert(move key)
+                        }
+                        rows.push("</td>")
+                    }
+                    rows.push("<td class=\"fi-has-action\">$remove</td></tr>")
+                } else {
+                    let inner = render_cells(f.children, data[k], errors, "$prefix${f.name}.$k.", "$scope-$i", mut styles, mut reported)
+                    rows.push("<li id=\"$id.$k\" data-item role=\"group\" aria-label=\"${esc(f.label)} $number\" class=\"fi-fo-repeater-item fi-fo-repeater-item-has-header\">$marker<div class=\"fi-fo-repeater-item-header\"><ul class=\"fi-fo-repeater-item-header-start-actions\"><li>$up</li></ul><ul class=\"fi-fo-repeater-item-header-end-actions\"><li>$remove</li></ul></div>")
+                    rows.push("<div class=\"fi-fo-repeater-item-content\"><div $GRID data-grid=\"$scope-$i\">${std.text.join(inner, "")}</div></div></li>")
+                }
             }
-            if f.most == 0 || data.len() < f.most {
-                let add = if f.prompt.is_empty() { "Add row" } else { esc(f.prompt) }
-                cell.push("<button class=\"btn\" name=\"@rows\" value=\"add $name 0\" formaction=\"#$id.${data.len()}\">$add</button>")
+            let add = if f.most > 0 && data.len() >= f.most { "" } else {
+                let look = if f.kind == "keyvalue" { "fi-link fi-size-md fi-ac-link-action" } else { "fi-btn fi-size-sm fi-ac-btn-action" }
+                "<button class=\"$look\" name=\"@rows\" value=\"add $name 0\" formaction=\"#$id.${data.len()}\">${if f.prompt.is_empty() { "Add row" } else { esc(f.prompt) }}</button>"
             }
-        } else if f.before_text.is_empty() && f.after_text.is_empty() {
-            cell.push(render_control(f, id, name, value, error))
+            if f.kind == "keyvalue" {
+                boxed = true
+                control = "<div class=\"fi-fo-key-value-table-ctn\"><table class=\"fi-fo-key-value-table\" aria-labelledby=\"$id-label\"><thead><tr><th scope=\"col\" class=\"fi-has-action\"><span class=\"fi-sr-only\">Move</span></th>"
+                for child in f.children { control.push("<th scope=\"col\">${esc(child.label)}</th>") }
+                control.push("<th scope=\"col\" class=\"fi-has-action\"><span class=\"fi-sr-only\">Delete</span></th></tr></thead><tbody>$rows</tbody></table>")
+                if !add.is_empty() { control.push("<div class=\"fi-fo-key-value-add-action-ctn\">$add</div>") }
+                control.push("</div>")
+            } else {
+                control = "<div class=\"fi-fo-repeater\" role=\"group\" aria-labelledby=\"$id-label\">"
+                if !rows.is_empty() { control.push("<ul class=\"fi-fo-repeater-items fi-grid\" style=\"--cols-default: repeat(1, minmax(0, 1fr))\">$rows</ul>") }
+                if !add.is_empty() { control.push("<div class=\"fi-fo-repeater-add\">$add</div>") }
+                control.push("</div>")
+            }
         } else {
-            cell.push("<div class=\"fi-affix\">")
-            if !f.before_text.is_empty() { cell.push("<span id=\"$id-before\">${esc(f.before_text)}</span>") }
-            cell.push(render_control(f, id, name, value, error))
-            if !f.after_text.is_empty() { cell.push("<span id=\"$id-after\">${esc(f.after_text)}</span>") }
-            cell.push("</div>")
+            control = render_control(f, id, name, value, error)
+            boxed = !f.boolean() && f.kind != "range" && (f.kind == "select" || !grouped)
         }
-        if !f.help.is_empty() { cell.push("<small id=\"$id-help\">${esc(f.help)}</small>") }
+        if boxed || !f.before_text.is_empty() || !f.after_text.is_empty() {
+            let state_class = "${if f.locked { " fi-disabled" } else { "" }}${if error.is_empty() { "" } else { " fi-invalid" }}"
+            let wrapped = "<div class=\"fi-input-wrp $class$state_class\">"
+            if !f.before_text.is_empty() { wrapped.push("<div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-input-wrp-prefix-has-label\"><span id=\"$id-before\" class=\"fi-input-wrp-label\">${esc(f.before_text)}</span></div>") }
+            wrapped.push("<div class=\"fi-input-wrp-content-ctn\">$control</div>")
+            if !f.after_text.is_empty() { wrapped.push("<div class=\"fi-input-wrp-suffix fi-input-wrp-suffix-has-label\"><span id=\"$id-after\" class=\"fi-input-wrp-label\">${esc(f.after_text)}</span></div>") }
+            control = "$wrapped</div>"
+        }
+        let below = ""
+        if !f.help.is_empty() {
+            below.push("<div class=\"fi-sc fi-inline fi-sc-has-gap\"><div><div class=\"fi-sc-component\"><span id=\"$id-help\" class=\"fi-sc-text\">${esc(f.help)}</span></div></div></div>")
+        }
         if !error.is_empty() {
-            cell.push("<small id=\"$id-error\" class=\"fi-error\" role=\"alert\">${esc(error)}</small>")
+            below.push("<p id=\"$id-error\" data-validation-error class=\"fi-fo-field-wrp-error-message\" role=\"alert\">${esc(error)}</p>")
             let _ = reported.insert("$prefix${f.name}")
         }
-        cell.push(if grouped { "</fieldset>" } else { "</div>" })
-        cells.push(move cell)
+        let heading = if grouped { "<div id=\"$id-label\" class=\"fi-fo-field-label\">$label</div>" }
+            else if f.boolean() { "<label for=\"$id\" class=\"fi-fo-field-label\">$control$label</label>" }
+            else { "<label for=\"$id\" class=\"fi-fo-field-label\">$label</label>" }
+        let body = if f.boolean() { below } else { "$control$below" }
+        let wrapper = match f.kind {
+            "select" | "textarea" | "tags" | "keyvalue" => " $class-wrp",
+            "buttons" => " fi-fo-toggle-buttons-wrp",
+            "range" => " fi-fo-slider-wrp",
+            _ => "",
+        }
+        let anchor = if grouped { " id=\"$id\"" } else { "" }
+        let cell = "<div$anchor data-field-wrapper class=\"fi-fo-field$wrapper\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\">$heading</div></div>"
+        if !body.is_empty() { cell.push("<div class=\"fi-fo-field-content-col\">$body</div>") }
+        cell.push("</div>")
+        cells.push(grid_cell(cell, f.wide, " data-cell=\"$scope-$i\""))
     }
     cells
 }
 
-// Place cells into their sections and tabs. Forms and details share this.
-priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, errors: Map<str, str>) -> str {
+// Place cells into their sections and tabs. Forms and details share this. The
+// `key` keeps the tabs of several details on one page apart.
+priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, errors: Map<str, str>, key: str) -> str {
     let result = ""
     let tabs: Vec<u64> = []
     let panels: Vec<str> = []
@@ -728,17 +819,18 @@ priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, error
             content.push(cells[i])
             if f.controller != first.controller || f.expected != first.expected { together = false }
             if input.lookup("@rows") == .Some(f.name.clone()) { unfold = true }
-            for key in errors.keys_view() {
-                if key == f.name || key.starts_with("${f.name}.") { wrong = true }
+            for name in errors.keys_view() {
+                if name == f.name || name.starts_with("${f.name}.") { wrong = true }
             }
         }
         if !first.heading.is_empty() && !content.is_empty() {
-            let class = if together { "fi-section fi-wide fi-c-$start" } else { "fi-section fi-wide" }
-            let title = "<h3>${esc(first.heading)}</h3>"
-            let about = if first.about.is_empty() { "" } else { "<p>${esc(first.about)}</p>" }
+            let about = if first.about.is_empty() { "" } else { "<p class=\"fi-section-header-description\">${esc(first.about)}</p>" }
+            let header = "<div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h3 class=\"fi-section-header-heading\">${esc(first.heading)}</h3>$about</div></div>"
+            let body = "<div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><div $GRID>$content</div></div></div>"
             let open = if unfold || wrong { " open" } else { "" }
-            content = if first.folding.is_empty() { "<section class=\"$class\">$title$about<div class=\"fi-grid\">$content</div></section>" }
-                else { "<details class=\"$class\"$open><summary>$title</summary>$about<div class=\"fi-grid\">$content</div></details>" }
+            let section = if first.folding.is_empty() { "<section class=\"fi-section fi-section-has-header\"><header class=\"fi-section-header\">$header</header>$body</section>" }
+                else { "<details class=\"fi-section fi-section-has-header fi-collapsible\"$open><summary class=\"fi-section-header\">$header<span class=\"fi-icon-btn fi-size-md fi-section-collapse-btn\">${icon("m-chevron-up")}</span></summary>$body</details>" }
+            content = grid_cell("<div class=\"fi-sc-section\">$section</div>", true, if together { " data-cell=\"-$start\"" } else { "" })
         }
         if !first.page.is_empty() {
             tabs.push(start)
@@ -760,18 +852,19 @@ priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, error
     if !failed[active] && failed.contains(true) {
         while !failed[active] { active = (active + 1) % tabs.len() }
     }
-    result.push("<div class=\"fi-tabbed fi-wide\"><div class=\"fi-tabs\" role=\"radiogroup\" aria-label=\"Tabs\">")
+    let items = ""
     let styles = ""
+    let bodies = ""
     for i in 0..tabs.len() {
         let at = tabs[i]
         let checked = if i == active { " checked" } else { "" }
-        let mark = if failed[i] { "<span class=\"fi-error\"> (check)</span>" } else { "" }
-        result.push("<label><input type=\"radio\" class=\"fi-tab-$at\" name=\"@tab\" value=\"$at\"$checked><span>${esc(fields[at].page)}$mark</span></label>")
-        styles.push(".fi-tabbed:has(.fi-tab-$at:checked)>.fi-panel-$at{display:grid}")
+        let mark = if failed[i] { "<span class=\"fi-badge fi-size-sm fi-color fi-color-danger fi-text-color-700 dark:fi-text-color-200\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">Check</span></span></span>" } else { "" }
+        items.push("<label class=\"fi-tabs-item\"><input type=\"radio\" class=\"fi-sr-only\" data-tab=\"$at\" name=\"@tab$key\" value=\"$at\"$checked><span class=\"fi-tabs-item-label\">${esc(fields[at].page)}</span>$mark</label>")
+        // Every panel has Filament's active class, and this hides all but one of them.
+        styles.push(".fi-sc-tabs:has([data-tab='$at']:checked)>.fi-sc-tabs-tab:not([data-panel='$at']){display:none}")
+        bodies.push("<div class=\"fi-sc-tabs-tab fi-active\" data-panel=\"$at\"><div $GRID>${panels[i]}</div></div>")
     }
-    result.push("</div>")
-    for i in 0..tabs.len() { result.push("<div class=\"fi-grid fi-panel fi-panel-${tabs[i]}\">${panels[i]}</div>") }
-    result.push("</div><style>$styles</style>")
+    result.push(grid_cell("<div class=\"fi-sc-tabs fi-contained\"><div class=\"fi-tabs fi-contained\"><div class=\"fi-sc-tabs-tablist\" role=\"radiogroup\" aria-label=\"Tabs\">$items</div></div>$bodies</div><style>$styles</style>", true, ""))
     result
 }
 
@@ -781,40 +874,53 @@ pub fn render_fields(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
     let styles: Set<str> = Set.new()
     let reported: Set<str> = Set.new()
     let cells = render_cells(fields, input, errors, "", "", mut styles, mut reported)
-    let result = "<div class=\"fi-fields fi-grid fi-g\">"
+    let result = "<div $GRID data-grid=\"\" data-fields>"
     for f in fields {
         if f.children.is_empty() { continue }
         // Enter activates the first submit button in a form. It must save, not edit rows.
-        result.push("<button class=\"fi-default\" tabindex=\"-1\" aria-hidden=\"true\">Save</button>")
+        result.push("<button class=\"fi-sr-only\" tabindex=\"-1\" aria-hidden=\"true\">Save</button>")
         break
     }
-    result.push(arrange(fields, cells, input, errors))
+    result.push(arrange(fields, cells, input, errors, ""))
     for key in errors.keys_view() {
-        if !reported.contains(key) {
-            let message = errors.get(key) ?? ""
-            result.push("<div class=\"fi-wide fi-error\" role=\"alert\">${esc(message)}</div>")
-        }
+        if !reported.contains(key) { result.push(grid_cell(alert(errors.get(key) ?? ""), true, "")) }
     }
     result.push("</div>")
     if styles.len() > 0 { result.push("<style>${std.text.join(styles.items_view().to_vec(), "")}</style>") }
     result
 }
 
+// `label` is already escaped.
+priv fn badge(label: str) -> str {
+    "<span class=\"fi-badge fi-size-sm fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">$label</span></span></span>"
+}
+
 priv fn entry_text(f: Field, value: str) -> str {
-    if value.is_empty() { return "<span class=\"fi-empty\">—</span>" }
-    if f.boolean() { return if value == "1" { "Yes" } else { "No" } }
-    if f.kind == "markdown" { return "<div class=\"fi-prose\">${markdown(value)}</div>" }
+    let nothing = "<p class=\"fi-in-placeholder\">-</p>"
+    if value.is_empty() { return nothing }
+    if f.boolean() {
+        return if value == "1" { "<div class=\"fi-in-icon\">${icon("o-check-circle", "lg", "fi-color fi-color-success fi-text-color-600 dark:fi-text-color-600")}<span class=\"fi-sr-only\">Yes</span></div>" }
+            else { "<div class=\"fi-in-icon\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-text-color-500 dark:fi-text-color-600")}<span class=\"fi-sr-only\">No</span></div>" }
+    }
+    if f.kind == "markdown" { return "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-prose\">${markdown(value)}</div>" }
+    if f.kind == "color" && field_error(f, value).is_empty() {
+        return "<div class=\"fi-in-color\"><div class=\"fi-in-color-item\" role=\"img\" aria-label=\"${esc(value)}\" title=\"${esc(value)}\" style=\"background-color: ${esc(value)}\"></div></div>"
+    }
     if !f.children.is_empty() {
-        let table = "<div class=\"fi-rows\"><table><thead><tr>"
+        let keyed = f.kind == "keyvalue"
+        let table = if keyed { "<table class=\"fi-in-key-value\"><thead><tr>" } else { "<div class=\"fi-in-table-repeatable\"><table><thead><tr>" }
         for child in f.children { table.push("<th scope=\"col\">${esc(child.label)}</th>") }
         table.push("</tr></thead><tbody>")
         for row in rows_of(value) {
             let state = form_state(f.children, row, false)
             table.push("<tr>")
-            for child in f.children { table.push("<td>${entry_text(child, state.get(child.name) ?? "")}</td>") }
+            for child in f.children {
+                let content = state.get(child.name) ?? ""
+                table.push("<td>${if keyed { esc(content) } else { entry(child.label, entry_text(child, content)) }}</td>")
+            }
             table.push("</tr>")
         }
-        table.push("</tbody></table></div>")
+        table.push(if keyed { "</tbody></table>" } else { "</tbody></table></div>" })
         return table
     }
     if f.multi() || f.kind == "tags" {
@@ -827,27 +933,34 @@ priv fn entry_text(f: Field, value: str) -> str {
                 label = f.option_label(i)
                 known = true
             }
-            if known { tags.push("<span class=\"fi-tag\">${esc(label)}</span> ") }
+            if known { tags.push("<li class=\"fi-in-text-item\">${badge(esc(label))}</li>") }
         }
-        return if tags.is_empty() { "<span class=\"fi-empty\">—</span>" } else { tags }
+        return if tags.is_empty() { nothing } else { "<ul class=\"fi-in-text fi-in-text-has-badges fi-wrapped\">$tags</ul>" }
     }
     if f.kind == "url" && web_address(value) {
-        return "<a rel=\"noreferrer\" href=\"${esc(value)}\">${esc(value)}</a>"
+        return "<div class=\"fi-in-text fi-in-text-item fi-size-sm\"><a rel=\"noreferrer\" href=\"${esc(value)}\">${esc(value)}</a></div>"
     }
     for i in 0..f.choices.len() {
-        if value == f.choices[i] { return "<span class=\"fi-tag\">${esc(f.option_label(i))}</span>" }
+        if value == f.choices[i] { return "<div class=\"fi-in-text fi-in-text-has-badges fi-in-text-item\">${badge(esc(f.option_label(i)))}</div>" }
     }
     // A previously selected relation may no longer be visible. Never fall
     // back to presenting its stored identifier as an authorized choice.
-    if f.single_choice() { return "<span class=\"fi-empty\">—</span>" }
+    if f.single_choice() { return nothing }
     let text = esc(value)
-    if !f.before_text.is_empty() { text = "<span class=\"fi-unit\">${esc(f.before_text)}</span> $text" }
-    if !f.after_text.is_empty() { text.push(" <span class=\"fi-unit\">${esc(f.after_text)}</span>") }
-    text
+    if !f.before_text.is_empty() { text = "${esc(f.before_text)} $text" }
+    if !f.after_text.is_empty() { text.push(" ${esc(f.after_text)}") }
+    let lines = if f.kind == "textarea" { " style=\"white-space: pre-line\"" } else { "" }
+    "<div class=\"fi-in-text fi-in-text-item fi-size-sm\"$lines>$text</div>"
 }
 
-/// Read-only details never show hidden inputs, passwords or defaults.
-pub fn infolist(fields: Vec<Field>, values: Map<str, str>) -> str {
+/// A label with its value, as Filament's infolists show one. `content` is HTML.
+priv fn entry(label: str, content: str) -> str {
+    "<div class=\"fi-in-entry\"><div class=\"fi-in-entry-label-col\"><div class=\"fi-in-entry-label-ctn\"><div class=\"fi-in-entry-label\" role=\"term\">${esc(label)}</div></div></div><div class=\"fi-in-entry-content-col\"><div class=\"fi-in-entry-content-ctn\" role=\"definition\"><div class=\"fi-in-entry-content\">$content</div></div></div></div>"
+}
+
+/// Read-only details never show hidden inputs, passwords or defaults. Give
+/// each one on a page its own `key`.
+pub fn infolist(fields: Vec<Field>, values: Map<str, str>, key: str = "") -> str {
     let state = form_state(fields, values, false)
     let cells: Vec<str> = []
     for f in fields {
@@ -855,131 +968,8 @@ pub fn infolist(fields: Vec<Field>, values: Map<str, str>) -> str {
             cells.push("")
             continue
         }
-        let style = if f.wide { " class=\"fi-wide\"" } else { "" }
         let value = if values.contains(f.name) { field_value(f, values, false) } else { "" }
-        cells.push("<dl$style><dt>${esc(f.label)}</dt><dd>${entry_text(f, value)}</dd></dl>")
+        cells.push(grid_cell(entry(f.label, entry_text(f, value)), f.wide, ""))
     }
-    "<div class=\"fi-info fi-grid\">${arrange(fields, cells, [], [])}</div>"
-}
-
-pub fn form_css() -> str {
-    r#"
-.fi-grid {
-    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.3rem 1.5rem;
-    color:var(--ink); overflow-wrap:anywhere;
-}
-.fi-fields { position:relative }
-.fi-default { position:absolute; width:1px; height:1px; padding:0; border:0; overflow:hidden; clip-path:inset(50%) }
-.fi-field,.fi-info dl { min-width:0; margin:0; border:0; padding:0 }
-.fi-wide { grid-column:1/-1; min-width:0 }
-.fi-section h3 { font-size:1rem; font-weight:650; letter-spacing:-.015em }
-.fi-section:not(:first-child) { padding-top:1.5rem; border-top:1px solid var(--line) }
-.fi-section>p { margin-top:.2rem; color:var(--muted); font-size:.875rem }
-.fi-section>.fi-grid { margin-top:1.1rem }
-.fi-section>summary { cursor:pointer; list-style:none; display:flex; align-items:center; justify-content:space-between }
-.fi-section>summary::-webkit-details-marker { display:none }
-.fi-section>summary::after,.fi-multi>summary::after {
-    content:""; flex:none; width:.45rem; height:.45rem; margin:0 .3rem; border:solid var(--muted);
-    border-width:0 2px 2px 0; transform:rotate(45deg);
-}
-details[open]:is(.fi-section,.fi-multi)>summary::after { transform:rotate(225deg) }
-.fi-tabs { display:flex; gap:.35rem; overflow-x:auto; border-bottom:1px solid var(--line); margin-bottom:1.3rem }
-.fi-tabs label { position:relative; flex:none; cursor:pointer }
-.fi-tabs input,.fi-buttons input { position:absolute; opacity:0; inset:0; width:100%!important; height:100%!important; margin:0; cursor:pointer }
-.fi-tabs label>span { display:block; padding:.6rem .85rem; font-weight:550; color:var(--muted); border-bottom:2px solid transparent }
-.fi-tabs input:checked+span { color:var(--accent); border-color:var(--accent) }
-.fi-tabs input:focus-visible+span { outline:2px solid var(--accent); outline-offset:-3px; border-radius:.4rem }
-.fi-tabs label .fi-error { display:inline }
-.fi-panel { display:none }
-.fi-field>label,.fi-field>legend,.fi-info dt {
-    display:block; font-size:.875rem; font-weight:550; line-height:1.45; margin:0 0 .43rem; padding:0;
-}
-.fi-field>label>span,.fi-field>legend>span,.fi-fields .fi-error { color:var(--danger) }
-.fi-field :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea) {
-    display:block; width:100%; max-width:100%; min-width:0; box-sizing:border-box;
-    min-height:2.625rem; padding:.55rem .78rem; font:inherit; font-size:.93rem; line-height:1.5;
-    border-radius:.55rem; border:1px solid var(--line); color:var(--ink); background-color:var(--card);
-    box-shadow:0 1px 2px #00000008; transition:border-color .12s;
-}
-.fi-field input[type=color] { cursor:pointer }
-.fi-field input[type=range] { width:100%; margin:.5rem 0 }
-.fi-field textarea { resize:vertical }
-.fi-field :is(input,textarea)::placeholder { color:var(--muted); opacity:.8 }
-.fi-field :is(input,textarea,select):disabled { opacity:.65; cursor:not-allowed; background:var(--bg) }
-.fi-field :is(input,textarea,select)[aria-invalid=true] { border-color:var(--danger) }
-.fi-field :is(input,textarea,select):focus-visible,.fi-info a:focus-visible {
-    outline:2px solid var(--accent); outline-offset:2px;
-}
-.fi-field small,.fi-fields .fi-error,.fi-info dt { display:block; color:var(--muted); font-size:.8125rem; line-height:1.5 }
-.fi-field small { margin-top:.4rem }
-.fi-fields small.fi-error,.fi-fields div.fi-error { color:var(--danger) }
-.fi-affix { display:flex; border:1px solid var(--line); border-radius:.55rem; background:var(--card) }
-.fi-affix>span { flex:none; max-width:45%; align-self:center; padding:0 .78rem; color:var(--muted); font-size:.93rem }
-.fi-field .fi-affix>:is(input,select) { flex:1; width:0; border-color:transparent; box-shadow:none }
-.fi-affix:has([aria-invalid=true]) { border-color:var(--danger) }
-.fi-options { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,11rem),1fr)); gap:.6rem 1rem }
-.fi-options label { display:flex; align-items:center; gap:.55rem; cursor:pointer; font-size:.94rem }
-.fi-buttons { display:flex; flex-wrap:wrap; gap:.45rem }
-.fi-buttons label { position:relative }
-.fi-buttons label>span { display:block; padding:.5rem .85rem; border:1px solid var(--line); border-radius:.55rem; font-size:.9rem; font-weight:550; background:var(--card) }
-.fi-buttons input:checked+span { border-color:var(--accent); color:var(--accent); background:var(--soft) }
-.fi-buttons input:focus-visible+span { outline:2px solid var(--accent); outline-offset:2px }
-.fi-buttons input:disabled+span { opacity:.65 }
-.fi-multi { border:1px solid var(--line); border-radius:.55rem; background:var(--card) }
-.fi-multi:has([aria-invalid=true]) { border-color:var(--danger) }
-.fi-multi>summary { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem; min-height:2.625rem; padding:.45rem .78rem; cursor:pointer; list-style:none }
-.fi-multi>summary::-webkit-details-marker { display:none }
-.fi-multi>summary::after { margin-left:auto }
-.fi-multi .fi-tag { display:none }
-.fi-multi .fi-none { color:var(--muted) }
-.fi-multi:has(:checked) .fi-none { display:none }
-.fi-multi>.fi-options { max-height:15rem; overflow:auto; padding:.8rem; border-top:1px solid var(--line) }
-.fi-row { border:1px solid var(--line); border-radius:.7rem; padding:1rem; margin-bottom:.8rem; scroll-margin-top:85px }
-.fi-field { scroll-margin-top:85px }
-.fi-row-tools { display:flex; justify-content:flex-end; gap:.5rem; margin-top:.9rem }
-.fi-radios { display:flex; gap:.8rem 1.25rem; flex-wrap:wrap }
-.fi-radios label { display:flex; align-items:center; gap:.5rem; cursor:pointer; font-size:.94rem }
-.fi-bool { display:grid; grid-template-columns:auto 1fr; align-items:center; gap:0 .65rem; align-self:center }
-.fi-bool>label { grid-column:2; margin:0; cursor:pointer }
-.fi-bool>input { grid-column:1; grid-row:1 }
-.fi-bool small { grid-column:1/-1 }
-.fi-field input { accent-color:var(--accent) }
-.fi-field input:is([type=checkbox],[type=radio]) { width:1.1rem; height:1.1rem; margin:0; cursor:pointer }
-.fi-field input[type=checkbox][role=switch] {
-    appearance:none; width:2.4rem; height:1.4rem; padding:3px; border:0; border-radius:2rem;
-    background:var(--muted); display:flex; align-items:center;
-}
-.fi-field input[type=checkbox][role=switch]::before {
-    content:""; height:100%; aspect-ratio:1; border-radius:100%; background:white;
-    box-shadow:0 1px 2px #0002; transition:transform .15s;
-}
-.fi-field input[role=switch]:checked { background:var(--accent) }
-.fi-field input[role=switch]:checked::before { transform:translateX(1rem) }
-.fi-info dd { margin:0; line-height:1.55; white-space:pre-wrap; font-size:.94rem }
-.fi-info a { color:var(--accent); text-decoration:underline; text-underline-offset:3px }
-.fi-tag {
-    display:inline-block; padding:.1rem .55rem; border-radius:.45rem; font-size:.82rem; font-weight:550;
-    background:color-mix(in srgb,var(--accent) 11%,var(--card));
-    color:color-mix(in srgb,var(--accent) 56%,var(--ink));
-}
-.fi-info .fi-empty,.fi-unit { color:var(--muted) }
-.fi-rows { overflow-x:auto; white-space:normal }
-.fi-rows table { border-collapse:collapse; width:100%; font-size:.9rem }
-.fi-rows :is(th,td) { text-align:left; vertical-align:top; padding:.5rem .8rem .5rem 0; border-bottom:1px solid var(--line); min-width:6rem }
-.fi-rows th { color:var(--muted); font-size:.8125rem; font-weight:550 }
-.fi-prose { white-space:normal }
-.fi-prose>*+* { margin-top:.7rem }
-.fi-prose :is(h3,h4,h5,h6) { font-size:1rem; line-height:1.4; margin-bottom:0 }
-.fi-prose h3 { font-size:1.15rem }
-.fi-prose :is(ul,ol) { margin-bottom:0; padding-left:1.4rem }
-.fi-prose code { font:.86em ui-monospace,Menlo,monospace; background:var(--hover); padding:.1rem .3rem; border-radius:.3rem }
-.fi-prose pre { margin-bottom:0; padding:.8rem 1rem; overflow-x:auto; border-radius:.55rem; background:var(--hover) }
-.fi-prose pre code { padding:0; background:none }
-@media(max-width:650px){
-    .fi-grid { grid-template-columns:minmax(0,1fr); gap:1rem }
-    .fi-field :is(input:not([type=checkbox],[type=radio]),select,textarea) { font-size:1rem }
-}
-@media(prefers-reduced-motion:reduce){ .fi-field input[role=switch]::before { transition:none } }
-@media(forced-colors:active){ .fi-field input[type=checkbox][role=switch] { appearance:auto } }
-"#
+    "<div $GRID>${arrange(fields, cells, [], [], key)}</div>"
 }

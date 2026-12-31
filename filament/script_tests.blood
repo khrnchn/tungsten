@@ -44,7 +44,7 @@ test "filters sit in one panel that counts the active ones" {
         params.insert("filter_total.min", "1")
         let used = render_table(sample(sample_rows())?, cols, params, "/records", "", TableAccess {}, sample_fields())?
         assert used.contains("fi-badge fi-size-xs\">1<span class=\"fi-sr-only\"> active</span></span></span>")
-        assert used.contains(" id=\"ft-form\"") && used.contains("form=\"ft-form\" name=\"per_page\"")
+        assert used.contains(" id=\"table-form\"") && used.contains("form=\"table-form\" name=\"per_page\"")
         assert used.contains("data-column=\"Total\"") && !used.contains("data-column=\"Title\"")
     }
 }
@@ -54,9 +54,9 @@ test "a relation table has its own form for the page size" {
         let app = relation_fixture()?
         let html = panel_body(served(mut app, panel_actor("Editor"), "/admin/people/1", false, []))
         for prefix in ["cards.owner.", "cards.checker."] {
-            assert html.contains(" id=\"ft-form-$prefix\"") && html.contains("form=\"ft-form-$prefix\" name=\"${prefix}per_page\"")
+            assert html.contains(" id=\"table-form-$prefix\"") && html.contains("form=\"table-form-$prefix\" name=\"${prefix}per_page\"")
         }
-        assert !html.contains("\"ft-form\"")
+        assert !html.contains("\"table-form\"")
     }
 }
 

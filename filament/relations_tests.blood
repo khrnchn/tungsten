@@ -61,6 +61,9 @@ test "attach and detach only move optional links the user may change" {
         let app = relation_fixture()?
         let editor = panel_actor("Editor")
         let attach = "/admin/people/2/attach/cards.owner"
+        // A mandatory link cannot be attached, so the record does not offer it.
+        let record = panel_body(served(mut app, editor, "/admin/people/2", false, []))
+        assert record.contains(attach) && !record.contains("/attach/cards.checker")
         let detach = "/admin/people/1/detach/cards.owner"
         let page = panel_body(served(mut app, editor, attach, false, panel_values("q=free")))
         assert page.contains("Loose &amp; free") && !page.contains("Card 11") && !page.contains("Private card")

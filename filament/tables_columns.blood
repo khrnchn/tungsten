@@ -1,29 +1,5 @@
 namespace filament
 
-/// Built-in icons for Column.icon. An unknown name shows a question mark.
-pub fn table_icon(name: str, class: str = "") -> str {
-    let symbol = match name {
-        "check" => "o-check-circle",
-        "x" => "o-x-circle",
-        "clock" => "o-clock",
-        "pencil" => "o-pencil",
-        "star" => "o-star",
-        "flag" => "o-flag",
-        "warning" => "o-exclamation-triangle",
-        "info" => "o-information-circle",
-        "lock" => "o-lock-closed",
-        "eye" => "o-eye",
-        "archive" => "o-archive-box",
-        "bolt" => "o-bolt",
-        "pause" => "o-pause-circle",
-        "up" => "o-arrow-up",
-        "down" => "o-arrow-down",
-        "minus" => "o-minus-circle",
-        _ => "o-question-mark-circle",
-    }
-    icon(symbol, "lg", class)
-}
-
 // Return one of a fixed set of color names. Configured text never reaches a class attribute.
 priv fn table_tone(c: Column, stored: str, display: str) -> str {
     if c.tones.lookup(stored) is .Some(color) {
@@ -108,7 +84,7 @@ priv fn table_cell(c: Column, value: str, stored: str = "", detail: str = "") ->
     }
     if !symbol.is_empty() {
         let label = esc(display)
-        return "<div class=\"fi-ta-icon$align\" title=\"$label\">${table_icon(symbol, table_colors(color, "icon").trim())}<span class=\"fi-sr-only\">$label</span></div>"
+        return "<div class=\"fi-ta-icon$align\" title=\"$label\">${icon(symbol, "lg", table_colors(color, "icon").trim())}<span class=\"fi-sr-only\">$label</span></div>"
     }
     if c.as_swatch && table_hex_color(value) {
         return "<div class=\"fi-ta-color\"><div class=\"fi-ta-color-item\" role=\"img\" aria-label=\"$value\" title=\"$value\" style=\"background-color:$value\"></div></div>"

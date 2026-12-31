@@ -1,0 +1,127 @@
+namespace filament
+
+// Filament's Blade and PHP files put these on elements for other people's CSS.
+// Its own stylesheet has no rule for them.
+const UNSTYLED: Vec<str> = [
+    "fi-ac-btn-action", "fi-ac-icon-btn-action", "fi-ac-link-action", "fi-breadcrumbs-item", "fi-breadcrumbs-item-label",
+    "fi-breadcrumbs-item-separator", "fi-breadcrumbs-list", "fi-fo-toggle", "fi-focused", "fi-global-search-field",
+    "fi-global-search-result-group", "fi-header-has-breadcrumbs", "fi-main-sidebar",
+    "fi-no-notification-actions", "fi-no-notification-close-btn", "fi-pagination-item-icon", "fi-panel-admin", "fi-resource-relation-manager",
+    "fi-sidebar-item-icon", "fi-simple-page", "fi-status-danger", "fi-status-success", "fi-status-warning", "fi-ta",
+    "fi-ta-actions-header-cell", "fi-ta-header-ctn", "fi-topbar-database-notifications-btn", "fi-valid",
+    "fi-wi-chart-assistive-content", "fi-wi-chart-canvas-ctn", "fi-wi-stats-overview", "fi-wi-table", "fi-wi-widget",
+]
+
+// Every page and answer the demo can give, and one form with each kind of field.
+priv fn sample_pages() -> Vec<str> needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    let app = seeded_app(demo_panel(), demo_data())?
+    let admin = panel_actor("Administrator")
+    let out: Vec<str> = [login_screen(app.panel, "dark", "Wrong key.")]
+    for path in [
+        "/admin", "/admin?from=x", "/admin?pick=Completed", "/admin/reports", "/admin/search?q=trail", "/admin/search?q=zzz", "/admin/nothing",
+        "/admin/notifications", "/admin/projects", "/admin/projects?group=status&q=a&filter_status=Active&sort=budget&page=2&per_page=5",
+        "/admin/projects?q=zzz", "/admin/clients", "/admin/tasks?per_page=5&page=2", "/admin/projects/15", "/admin/projects/15/edit",
+        "/admin/projects/15/replicate", "/admin/projects/15/history", "/admin/projects/15/delete", "/admin/projects/15/action/hold",
+        "/admin/projects/15/attach/tasks.project_id", "/admin/projects/create", "/admin/projects/import", "/admin/projects/trash", "/admin/clients/3",
+    ] {
+        let parts = path.split("?")
+        out.push(panel_body(served(mut app, admin, parts[0], false, panel_values(if parts.len() > 1 { parts[1].clone() } else { "" }))))
+    }
+    for post in [
+        "/admin/projects/15/edit?revision=1", "/admin/projects/15/action/hold?revision=1", "/admin/clients/bulk/delete?row_1=1",
+        "/admin/tasks/import?csv=Task+name%2CProject%0AOne%2CExpedition+planner", "/admin/tasks/import?csv=Task+name%2CProject%0AOne%2CNowhere",
+        "/admin/tasks/bulk/ask/complete?row_1=1", "/admin/tasks/bulk/ask/complete?row_11=1&row_12=1",
+    ] {
+        let parts = post.split("?")
+        out.push(panel_body(served(mut app, admin, parts[0], true, panel_values(parts[1]))))
+    }
+    let notes = [Notification { title: "Title", tone, body: "Body", url: "/admin" } for tone in [Tone.Success, Tone.Warning, Tone.Danger]]
+    for note in notes { app.inbox.deliver("Administrator", note, 0) }
+    out.push(flash_html(notes))
+    // Saves answer with a redirect. They fill the history and the trash.
+    let changed = rows(app, "tasks")?[11].values.clone()
+    changed.insert("name", "Changed")
+    changed.insert("revision", "1")
+    assert served(mut app, admin, "/admin/tasks/12/edit", true, changed).status == 303
+    assert served(mut app, admin, "/admin/tasks/bulk/delete", true, panel_values("row_13=1")).status == 303
+    for path in ["/admin/tasks/12/history", "/admin/tasks/12/history/2", "/admin/tasks/trash", "/admin/notifications"] {
+        out.push(panel_body(served(mut app, admin, path, false, [])))
+    }
+    let fields: Vec<Field> = []
+    let errors: Map<str,str> = []
+    for kind in ["text", "email", "url", "tel", "password", "number", "range", "date", "time", "datetime-local", "color", "toggle", "checkbox", "textarea", "markdown", "tags"] {
+        fields.push(field(kind, kind, kind))
+        errors.insert(kind.clone(), "Wrong.")
+    }
+    for kind in ["select", "radio", "buttons", "checkboxes"] { fields.push(field(kind, kind, kind).options(["a", "b"])) }
+    out.push(render_fields(fields, [], []))
+    out.push(render_fields(fields, [], errors))
+    out
+}
+
+test "every Filament class on our pages exists in Filament" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let styled: Set<str> = Set.new()
+        // A variant such as dark: is written .dark\:fi-name in the stylesheet.
+        let rules = filament_css().replace("\\:fi-", ".fi-").split(".fi-")
+        for i in 1..rules.len() {
+            let rule = std.bytes.of_str(rules[i])
+            let end = 0
+            while end < rule.len() && (rule[end] == 45 || std.text.is_ascii_alnum(rule[end])) { end += 1 }
+            let _ = styled.insert("fi-${rules[i][0..end]}")
+        }
+        // Filament also names cells after their column.
+        for resource in demo_panel().resources {
+            for c in resource.columns {
+                for part in ["cell", "header-cell", "individual-search-cell"] { let _ = styled.insert("fi-ta-$part-${c.name}") }
+            }
+        }
+        for i in 1..UNSTYLED.len() { assert UNSTYLED[i - 1] < UNSTYLED[i] }
+        let classes: Set<str> = Set.new()
+        for page in sample_pages()? {
+            assert page.contains("class=\"fi")
+            let parts = page.split("class=\"")
+            for i in 1..parts.len() {
+                for full in parts[i].split("\"")[0].split(" ") {
+                    let name = full[(full.rfind(":") ?? 0)..].clone().replace(":", "")
+                    if name.starts_with("fi-") { let _ = classes.insert(name) }
+                }
+            }
+        }
+        let script = panel_script()
+        for mark in ["'", "`", ".", ",", ":", ")", "(", "[", "]", "\n", "$"] { script = script.replace(mark, " ") }
+        for name in script.split(" ") {
+            if name.starts_with("fi-") && !name.ends_with("-") { let _ = classes.insert(name.clone()) }
+        }
+        let stale = ""
+        for name in UNSTYLED {
+            if !classes.contains(name) || styled.contains(name) { stale.push("$name ") }
+        }
+        let unknown = ""
+        for name in classes.items_view() {
+            if !styled.contains(name) && !UNSTYLED.contains(name) { unknown.push("$name ") }
+        }
+        assert stale == "" && unknown == ""
+    }
+}
+
+test "unknown icon names are rejected and never drawn" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        for page in sample_pages()? { assert !page.contains("data-slot=\"icon\"></svg>") }
+        assert icon_shape("missing").is_empty() && icon("missing").contains("data-slot=\"icon\"></svg>")
+        let base = demo_panel()
+        assert base.valid()
+        let resource = base.clone()
+        resource.resources[0].icon = "missing"
+        assert !resource.valid()
+        let page = base.clone()
+        page.pages[0].icon = "missing"
+        assert !page.valid()
+        let link = base.clone()
+        link.user_links[0].icon = "missing"
+        assert !link.valid()
+        let column = base.clone()
+        column.resources[0].columns[0].icons.insert("x", "missing")
+        assert !column.valid()
+    }
+}

@@ -311,6 +311,15 @@ test "saving an unchanged text of several lines changes nothing" {
     }
 }
 
+test "failures with many addresses do not lock out everyone else" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        for i in 0..30 { assert exchange(state, "POST", "/login", "", "email=x$i%40example.com&password=wrong").status == 403 }
+        assert exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery").status == 303
+    }
+}
+
 test "a request that finds the provider queue full waits for the next page" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let state = server_fixture()?

@@ -36,21 +36,25 @@ test "relation tables keep separate state and stay inside the parent" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = relation_fixture()?
         let editor = panel_actor("Editor")
-        let html = panel_body(served(mut app, editor, "/admin/people/1", false,
-            panel_values("cards.owner.sort=title&cards.owner.page=2&cards.checker.q=loose&q=nothing&evil=1")))
+        let state = "cards.owner.sort=title&cards.owner.page=2&cards.checker.q=loose&q=nothing&evil=1"
+        let html = panel_body(served(mut app, editor, "/admin/people/1", false, panel_values(state)))
         assert html.contains("Showing 11 to 12 of 12 results") && html.contains("Card 22") && !html.contains(">Card 12<")
-        assert html.contains("Loose &amp; free") && !html.contains("Private card")
-        assert html.contains("name=\"cards.owner.q\"") && html.contains("name=\"cards.checker.q\" value=\"loose\"")
-        assert html.contains("name=\"cards.owner.page\" value=\"2\"")
-        assert html.contains("href=\"/admin/people/1?cards.checker.q=loose&amp;cards.owner.page=1&amp;cards.owner.sort=title#cards.owner\"")
-        assert html.contains("action=\"/admin/people/1#cards.checker\"")
+        assert !html.contains("Loose &amp; free") && !html.contains("Private card")
+        assert html.contains("name=\"cards.owner.q\"") && html.contains("type=\"hidden\" name=\"cards.checker.q\" value=\"loose\"")
+        assert html.contains("href=\"/admin/people/1?relation=cards.owner&amp;cards.checker.q=loose&amp;cards.owner.page=1&amp;cards.owner.sort=title#relations\"")
+        assert html.contains("href=\"/admin/people/1?relation=cards.checker&amp;cards.owner.sort=title&amp;cards.owner.page=2&amp;cards.checker.q=loose#relations\"")
+        let checked = panel_body(served(mut app, editor, "/admin/people/1", false, panel_values("$state&relation=cards.checker")))
+        assert checked.contains("Loose &amp; free") && !checked.contains("Private card") && !checked.contains("Card 22")
+        assert checked.contains("action=\"/admin/people/1#relations\"") && checked.contains("/admin/cards/create?checker=1")
+        assert checked.contains("name=\"cards.owner.page\" value=\"2\"") && checked.contains("name=\"relation\" value=\"cards.checker\"")
+        html.push(checked)
         assert !html.contains("evil") && !html.contains("href=\"/admin/cards?")
         assert html.contains("href=\"/admin/cards/12\"") && html.contains("href=\"/admin/cards/12/edit\"")
-        assert html.contains("/admin/cards/create?owner=1") && html.contains("/admin/cards/create?checker=1")
+        assert html.contains("/admin/cards/create?owner=1")
         assert !html.contains("/cell/") && !html.contains("name=\"value\"")
         assert html.contains("name=\"csrf\"") && html.contains("name=\"row_12\"")
         let other = panel_body(served(mut app, editor, "/admin/people/2", false, []))
-        assert other.contains("Cards (Checker)") && other.contains("of 12 results") && other.contains("No cards</h2><p class=\"fi-ta-empty-state-description\">Create a card to get started.")
+        assert other.contains("Cards (Checker)") && other.contains("fi-badge-label\">12</span>") && other.contains("No cards</h2><p class=\"fi-ta-empty-state-description\">Create a card to get started.")
         let viewer = panel_body(served(mut app, panel_actor("Viewer"), "/admin/people/1", false, []))
         assert viewer.contains("Card 22") && !viewer.contains("/attach/") && !viewer.contains("/edit") && !viewer.contains("row_12")
     }
@@ -76,7 +80,7 @@ test "attach and detach only move optional links the user may change" {
         assert taken.status == 409 && panel_body(taken).contains("already attached") && !panel_body(taken).contains("Private card")
         assert rows(app, "cards")?[12].revision == 1
         let done = served(mut app, editor, attach, true, panel_values("row_13=1"))
-        assert done.status == 303 && done.header("Location") == .Some("/admin/people/2")
+        assert done.status == 303 && done.header("Location") == .Some("/admin/people/2?relation=cards.owner#relations")
         assert rows(app, "cards")?[12].values.get("owner")? == "2"
         assert served(mut app, editor, detach, true, panel_values("row_13=2")).status == 409
         assert served(mut app, editor, detach, true, panel_values("row_1=9&row_2=1")).status == 409

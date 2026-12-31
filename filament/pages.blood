@@ -59,14 +59,29 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
     page(200, shell(app.panel, s, "search", if q.is_empty() { "Global search" } else { "Results for “$q”" }, "", content))
 }
 
-priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str>)
+priv fn list_page(mut app: Application, r: Resource, s: Session, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let access = TableAccess {
-        writable: r.offers(s, .Edit), deletable: r.offers(s, .Delete), exportable: r.offers(s, .Export), bulk: bulk_buttons(r, s),
+        context: .Some((r.clone(),s.clone())), writable: r.offers(s, .Edit), deletable: r.offers(s, .Delete), exportable: r.offers(s, .Export), bulk: bulk_buttons(r, s), across_pages: true,
         sentence: s.assistant && r.columns.any({ c => c.can_filter || c.can_search }),
         singular: r.singular.clone(), plural: r.plural.clone(),
     }
-    let content = render_table(visible(app, r, s), r.columns, params, r.base(), s.csrf, access, schema(app, r, s)?)?
+    let fields = schema(app,r,s)?
+    let data = table_params(r,params)
+    if r.remember_table {
+        let views = app.table_views.remove(s.id) ?? []
+        // The database may give the number of an ended session to a new one, but never its token.
+        let key = "${s.csrf}:${r.slug}"
+        if params.is_empty() && views.lookup(key) is .Some(saved) {
+            data = params_of(saved) ?? data.clone()
+        }
+        data.insert("configured","1")
+        let state = table_state(r.columns,fields,data,r.tabs)
+        let saved = table_url("",state,1,state.sort,state.descending)
+        if !s.unseen { views.insert(key,saved[1..].clone()) }
+        app.table_views.insert(s.id,views)
+    }
+    let content = render_table(visible(app, r, s), r.columns, data, r.base(), s.csrf, access, fields)?
     let tools = trash_link(app, r, s)?
     if r.importable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/import\">Import</a>") }
     tools.push(create_link(r, s, ""))
@@ -79,8 +94,10 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
     let tools = if r.can(s, .History, row) { "<a class=\"${btn("gray")}\" href=\"$path/history\">History</a>" } else { "" }
     for action in r.actions {
         if !r.can(s, .Run(action.name.clone()), row) || !applies(action, row) { continue }
-        let tone = if action.danger { "danger" } else { "gray" }
-        tools.push("<a class=\"${btn(tone)}\" href=\"$path/action/${action.name}\" data-modal>${esc(action.label)}</a>")
+        let class = btn(if action.danger { "danger" } else { "gray" })
+        let title = if action.hint.is_empty() { "" } else { " title=\"${esc(action.hint)}\"" }
+        tools.push(if disabled(action, row) { "<button type=\"button\" class=\"$class fi-disabled\" disabled$title>${esc(action.label)}</button>" }
+            else { "<a class=\"$class\" href=\"$path/action/${action.name}\" data-modal$title>${esc(action.label)}</a>" })
     }
     if r.replicable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"$path/replicate\">Replicate</a>") }
     if r.can(s, .Delete, row) { tools.push("<a class=\"${btn("danger")}\" href=\"$path/delete\" data-modal>Delete</a>") }
@@ -115,7 +132,7 @@ priv fn newer_version(app: Application, r: Resource, fields: Vec<Field>, row: ma
 }
 
 /// `newer` tells about a version that this input would replace.
-priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record, input: Map<str,str>, errors: Map<str,str>, newer: str = "")
+priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record, input: Map<str,str>, errors: Map<str,str>, newer: str = "", params: Map<str,str> = [])
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let creating = row.id == 0
     let base = r.base()
@@ -123,7 +140,8 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record,
     let target = if creating { "$base/create" } else { "$cancel/edit" }
     let heading = if creating { "Create ${r.singular}" } else { "Edit ${record_title(r,row)}" }
     let submit = if creating { "Create" } else if newer.is_empty() { "Save changes" } else { "Save anyway" }
-    let html = "<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}$newer"
+    let dirty = if errors.is_empty() && newer.is_empty() { "" } else { " data-unsaved" }
+    let html = "<form class=\"fi-sc-form\" data-record-form$dirty novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}$newer"
     if !errors.is_empty() { html.push("<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">Check the highlighted fields.</p></div></div></div>") }
     let fields = schema(app, r, s)?
     for f in mut fields {
@@ -139,7 +157,10 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record,
         f.help = std.text.join(notes, " ")
     }
     html.push(render_fields(fields, input, errors))
-    html.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">$submit</button><a class=\"${btn("gray")}\" href=\"$cancel\">Cancel</a></div></div></form>")
+    let another = if creating { "<button class=\"${btn("gray")}\" name=\"@another\" value=\"1\">Create &amp; create another</button>" } else { "" }
+    html.push("<noscript><p class=\"fi-sc-text\">Save your changes before leaving this page.</p></noscript>")
+    html.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">$submit</button>$another<a class=\"${btn("gray")}\" href=\"$cancel\">Cancel</a></div></div></form>")
+    if !creating { html.push(related(app,r,s,row,params,true)?) }
     let trail: Vec<(str, str)> = []
     if !creating { trail.push((record_title(r,row), cancel.clone())) }
     trail.push((if creating { "Create" } else { "Edit" }, ""))

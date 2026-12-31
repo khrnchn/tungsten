@@ -53,59 +53,80 @@ priv fn embed_table(html: str, base: str, path: str, anchor: str, prefix: str, o
         result.push(filters[i][end..])
     }
     // The other controls sit outside the form and name it by ID. Their own IDs start with the same text.
-    result.replace("form=\"table-form\" name=\"", "form=\"table-form-$prefix\" name=\"$prefix")
+    result.replace("id=\"actions-", "id=\"actions-$prefix").replace("popovertarget=\"actions-", "popovertarget=\"actions-$prefix").replace("id=\"row-", "id=\"row-$prefix")
+        .replace("form=\"table-form\" name=\"", "form=\"table-form-$prefix\" name=\"$prefix")
         .replace("\"table-form-filter_", "\"table-form-${prefix}filter_").replace("\"table-form\"", "\"table-form-$prefix\"")
 }
 
-/// One table for each relationship that points at this record.
-priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>) -> str
+/// The tables that point at this record, one at a time behind tabs. The address
+/// names the open one and keeps the list state of the others.
+priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>, editing: bool = false) -> str
     needs { sql.Db } fails { marrow.Error } {
-    let prefixes: Vec<str> = []
-    for child in app.panel.resources {
-        for key in child.parents.keys_view() {
-            if child.offers(s, .List) && child.parents.lookup(key) == .Some(r.slug.clone()) { prefixes.push("${child.slug}.$key.") }
-        }
-    }
-    let path = "${r.base()}/${row.id}"
-    let out = ""
+    let relations: Vec<(Resource, str)> = []
     for child in app.panel.resources {
         if !child.offers(s, .List) { continue }
         for key in child.parents.keys_view() {
-            if child.parents.lookup(key) != .Some(r.slug.clone()) { continue }
-            let relation = "${child.slug}.$key"
-            let prefix = "$relation."
-            let own: Map<str,str> = []
-            let others: Map<str,str> = []
-            for name in params.keys_view() {
-                let value = params.get(name) ?? ""
-                if name.starts_with(prefix) {
-                    own.insert(name[prefix.len()..].clone(), value)
-                } else {
-                    for known in prefixes {
-                        if name.starts_with(known) { others.insert(name.clone(), value.clone()) }
-                    }
-                }
-            }
-            let title = child.plural.clone()
-            for f in child.fields {
-                if f.name == key && child.parents.len() > 1 { title.push(" (${f.label})") }
-            }
-            let tools = ""
-            let bulk = ""
-            if child.offers(s, .Edit) && optional_link(child, key) {
-                bulk = "<button class=\"${btn("danger")}\" formaction=\"$path/detach/$relation\">${icon("m-x-mark")}Detach selected</button>"
-                tools.push("<a class=\"${btn("gray")}\" href=\"$path/attach/$relation\">Attach</a>")
-            }
-            tools.push(create_link(child, s, "?$key=${row.id}"))
-            let access = TableAccess { writable: child.offers(s, .Edit), bulk, heading: title.clone(), tools, singular: child.singular.clone(), plural: child.plural.clone() }
-            let columns = child.columns.filter { c => c.name != key }
-            // An inline edit would leave this page for the full list.
-            for c in mut columns { c.can_edit = false }
-            let table = render_table(visible(app, child, s).filter(key, "${row.id}"), columns, own, child.base(), s.csrf, access, schema(app, child, s)?)?
-            out.push("<section class=\"fi-resource-relation-manager\" id=\"$relation\" aria-label=\"${esc(title)}\">${embed_table(table, child.base(), path, "#$relation", prefix, others)}</section>")
+            if child.parents.lookup(key) == .Some(r.slug.clone()) { relations.push((child.clone(), key.clone())) }
         }
     }
-    out
+    if relations.is_empty() { return "" }
+    let path = "${r.base()}/${row.id}"
+    let page_path = if editing { "$path/edit" } else { path.clone() }
+    let open: u64 = 0
+    let state: Map<str,str> = []
+    for i in 0..relations.len() {
+        let name = "${relations[i].0.slug}.${relations[i].1}"
+        if params.lookup("relation") == .Some(name.clone()) { open = i }
+        for key in params.keys_view() {
+            if key.starts_with("$name.") { state.insert(key.clone(), params.get(key) ?? "") }
+        }
+    }
+    let (child, key) = relations[open].clone()
+    let relation = "${child.slug}.$key"
+    let prefix = "$relation."
+    let tabs = ""
+    let title = child.plural.clone()
+    for i in 0..relations.len() {
+        let (other, link) = relations[i].clone()
+        let label = other.plural.clone()
+        // Two links from the same resource need their names to tell them apart.
+        if relations.filter({ item => item.0.slug == other.slug }).len() > 1 {
+            for f in other.fields {
+                if f.name == link { label.push(" (${f.label})") }
+            }
+        }
+        if i == open { title = label.clone() }
+        let url = "$page_path?"
+        std.url.push_query(mut url, "relation", "${other.slug}.$link")
+        for name in state.keys_view() { table_param(mut url, name, state.get(name) ?? "") }
+        let count = visible(app, other, s).filter(link, "${row.id}").count()?
+        tabs.push(table_tab_link("${esc(url)}#relations", label, other.icon, count, i == open))
+    }
+    if relations.len() > 1 { tabs = "<nav class=\"fi-tabs\" aria-label=\"Relations\">$tabs</nav>" } else { tabs = "" }
+
+    let own: Map<str,str> = []
+    let others: Map<str,str> = []
+    if relations.len() > 1 { others.insert("relation", relation.clone()) }
+    for name in state.keys_view() {
+        let value = state.get(name) ?? ""
+        if name.starts_with(prefix) { own.insert(name[prefix.len()..].clone(), value) } else { others.insert(name.clone(), value) }
+    }
+    let tools = ""
+    let bulk = ""
+    if child.offers(s, .Edit) && optional_link(child, key) {
+        bulk = bulk_item("$path/detach/$relation", "Detach selected", "danger", "m-x-mark", false)
+        tools.push("<a class=\"${btn("gray")}\" href=\"$path/attach/$relation\">Attach</a>")
+    }
+    tools.push(create_link(child, s, "?$key=${row.id}"))
+    let access = TableAccess {
+        context: .Some((child.clone(), s.clone())), across_pages: true, writable: child.offers(s, .Edit), bulk, heading: title, tools, tabs,
+        singular: child.singular.clone(), plural: child.plural.clone(),
+    }
+    let columns = child.columns.filter { c => c.name != key }
+    // An inline edit would leave this page for the full list.
+    for c in mut columns { c.can_edit = false }
+    let table = render_table(visible(app, child, s).filter(key, "${row.id}"), columns, own, child.base(), s.csrf, access, schema(app, child, s)?)?
+    "<div class=\"fi-resource-relation-manager\" id=\"relations\">${embed_table(table, child.base(), page_path, "#relations", prefix, others)}</div>"
 }
 
 /// GET lists records without a parent. POST links or unlinks the selected ones.
@@ -119,31 +140,46 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     if child.parents.lookup(key) != .Some(r.slug.clone()) { return http.Response.status(404) }
     if !child.offers(s, .Edit) || !optional_link(child, key) { return denied(app.panel, s) }
     let parent = "${r.base()}/${row.id}"
+    let back = "$parent?relation=$relation#relations"
     let path = "$parent/${if attach { "attach" } else { "detach" }}/$relation"
     if !post {
         if !attach { return http.Response.status(405) }
-        let bulk = "<button class=\"${btn("primary")}\" formaction=\"$path\">Attach selected</button>"
+        let bulk = bulk_item("$path", "Attach selected", "primary", "", false)
         let columns = child.columns.filter { c => c.name != key }
         // An inline edit would leave this page for the full list.
         for c in mut columns { c.can_edit = false }
-        let table = render_table(visible(app, child, s).filter(key, ""), columns, params, child.base(), s.csrf, TableAccess { bulk, singular: child.singular.clone(), plural: child.plural.clone() }, schema(app, child, s)?)?
-        let back = "<a class=\"${btn("gray")}\" href=\"$parent\">Back to record</a>"
+        let table = render_table(visible(app, child, s).filter(key, ""), columns, params, child.base(), s.csrf, TableAccess { across_pages: true, bulk, singular: child.singular.clone(), plural: child.plural.clone() }, schema(app, child, s)?)?
+        let tools = "<a class=\"${btn("gray")}\" href=\"$back\">Back to record</a>"
         let title = "Attach ${child.plural} to ${record_title(r, row)}"
-        return page(200, shell(app.panel, s, r.slug, title, back, embed_table(table, child.base(), path, "", "", [])))
+        return page(200, shell(app.panel, s, r.slug, title, tools, embed_table(table, child.base(), path, "", "", [])))
     }
     let current = if attach { "" } else { "${row.id}" }
     let changes: Map<str,str> = []
     changes.insert(key.clone(), if attach { "${row.id}" } else { "" })
-    let batch = plan_batch(app, child, s, params, changes, [], .Edit, { item =>
+    let chosen = params.clone()
+    if params.contains("@all") {
+        let query = visible(app,child,s).filter(key,current)
+        let columns = child.columns.filter { c => c.name != key }
+        if across_pages(app,child,s,query,columns,[],path,.Edit,params.contains("@confirm"),mut chosen,{ _ => true })? is .Some(response) { return response }
+    }
+    let batch = plan_batch(app, child, s, chosen, changes, [], .Edit, { item =>
         if (item.values.get(key) ?? "") == current { "" }
         else if attach { "It is already attached to a record." }
         else { "It is not attached to this record." }
     })?
     if !batch.refused.is_empty() {
-        return refused_batch(app, r, s, batch, if attach { "Attach selection" } else { "Detach selection" }, path, parent)
+        return refused_batch(app, r, s, batch, if attach { "Attach selection" } else { "Detach selection" }, path, back)
     }
     if batch.writes.is_empty() { return problem(app.panel, s, 422, "Select at least one record.") }
+    if params.contains("@all") && !params.contains("@confirm") {
+        let label = if attach { "Attach" } else { "Detach" }
+        let form = modal(Modal {
+            target: path, cancel: back, inputs: "${hidden("csrf",s.csrf)}${selection_inputs(chosen)}",
+            heading: "$label ${batch.records.len()} matching records?", submit: label.clone(),
+        })
+        return page(200,shell(app.panel,s,r.slug,label,"",form))
+    }
     let _ = app.schema.save_all(batch.writes) catch { e => return failed_write(app.panel, s, e) }
     app.changed.push(child.slug.clone())
-    finish(mut app, if attach { "attached" } else { "detached" }, "${batch.records.len()} from ${child.plural}", parent)
+    finish(mut app, if attach { "attached" } else { "detached" }, "${batch.records.len()} from ${child.plural}", back)
 }

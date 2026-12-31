@@ -31,11 +31,13 @@ function remember(doc) {
 
 for (const type of ['input', 'change']) document.addEventListener(type, ({ target }) => {
   if (type === 'input' && !['checkbox', 'radio'].includes(target.type)) typedAt = Date.now();
-  if (target.form?.method === 'post' && target.closest('#main') && !target.closest('[data-table], [data-tab]')) dirty = true;
+  if (target.form?.method === 'post' && target.closest('#main') && !target.closest('[data-table], [data-tab], [data-record-form]')) dirty = true;
 });
 
 const unsavedCells = () => all(document, '#main input[data-inline]:not(.ui-native)').some(input => input.value !== input.defaultValue);
-const busy = () => layers.length > 0 || dirty || Date.now() - typedAt < 3000 || unsavedCells() || !!document.querySelector('dialog[open], [data-menu][open], #main [data-row]:checked');
+const unsaved = () => dirty || unsavedRecord();
+const busy = () => layers.length > 0 || unsaved() || Date.now() - typedAt < 3000 || unsavedCells() || dragging
+  || !!document.querySelector('dialog[open], [data-menu][open], [popover]:popover-open, #main [data-row]:checked, #main [name="@all"]:checked');
 
 let stream = null, failures = 0, again = 0, heard = 0;
 
@@ -58,9 +60,8 @@ function follow() {
   stream.addEventListener('ended', () => { hush(); setTimeout(sessionOver, 1000); });
   stream.addEventListener('error', () => {
     hush();
-    // This also finds out whether the session is over, or updates a page that got no stream.
-    catchUp();
-    again = setTimeout(follow, Math.min(30000, 1000 * 2 ** failures++) * (0.5 + Math.random() / 2));
+    // Asking for the page finds out whether the session is over, and updates a page that gets no stream.
+    again = setTimeout(() => { follow(); catchUp(); }, Math.min(30000, 1000 * 2 ** failures++) * (0.5 + Math.random() / 2));
   });
 }
 
@@ -88,8 +89,11 @@ async function catchUp(wanted) {
   asked = Date.now();
   asking = true;
   const before = original;
-  let fresh;
-  try { fresh = await fetchPage(location.href, background); } catch {} finally { asking = false; }
+  let fresh, url = location.href;
+  // A plain address may stand for the last filters of any tab, so ask for the ones shown here.
+  const tools = document.getElementById('table-form');
+  if (!location.search && tools?.elements.configured) url = `${location.pathname}?${new URLSearchParams([...new FormData(tools)].filter(([, value]) => value))}`;
+  try { fresh = await fetchPage(url, background); } catch {} finally { asking = false; }
   if (before !== original || loading) return soon();
   if (fresh === undefined) return void (heard > version && !document.hidden && (timer = setTimeout(catchUp, 5000)));
   if (!fresh) return sessionOver();
@@ -100,7 +104,7 @@ async function catchUp(wanted) {
   const same = contentOf(fresh.doc).isEqualNode(original);
   if (same) document.querySelector('[data-news]')?.remove();
   else if (wanted === true || !busy()) renew(fresh.doc);
-  else notice('New data available', dirty ? 'Refreshing drops what you changed on this page.' : '', 'Refresh', () => catchUp(true));
+  else notice('New data available', unsaved() ? 'Refreshing drops what you changed on this page.' : '', 'Refresh', () => catchUp(true));
   soon();
 }
 
@@ -114,17 +118,25 @@ function renew(doc) {
   closeTo(0);
   const main = document.getElementById('main'), top = scrollY;
   const refocus = main.contains(document.activeElement) ? rememberFocus(document.activeElement) : () => {};
-  const labelOf = details => details.querySelector('summary').textContent;
-  const open = new Map(all(main, 'details').map(details => [labelOf(details), details.open]));
-  const kept = new Set(all(main, '[data-tab]:checked, [data-row]:checked').map(input => input.id || input.name));
+  // Two groups may share a title, so count them.
+  const titled = () => {
+    const seen = {};
+    return all(main, 'details:not([data-menu])').map(details => {
+      const title = details.querySelector('summary').textContent;
+      seen[title] = (seen[title] || 0) + 1;
+      return [`${seen[title]} ${title}`, details];
+    });
+  };
+  const open = new Map(titled().map(([title, details]) => [title, details.open]));
+  const kept = new Set(all(main, '[data-tab]:checked, [data-row]:checked, [name="@all"]:checked').map(input => input.id || input.name));
   const lefts = all(main, '.fi-ta-content-ctn').map(box => box.scrollLeft);
   const notes = main.querySelector('[data-toasts]');
   remember(doc);
   dirty = false;
   main.replaceChildren(...document.adoptNode(doc.getElementById('main')).childNodes);
   if (notes) main.prepend(notes);
-  for (const details of all(main, 'details:not([data-menu])')) details.open = open.get(labelOf(details)) ?? details.open;
-  for (const input of all(main, '[data-tab], [data-row]')) if (kept.has(input.id || input.name)) input.checked = true;
+  for (const [title, details] of titled()) details.open = open.get(title) ?? details.open;
+  for (const input of all(main, '[data-tab], [data-row], [name="@all"]')) if (kept.has(input.id || input.name)) input.checked = true;
   upgrade(main);
   all(main, '.fi-ta-content-ctn').forEach((box, i) => { box.scrollLeft = lefts[i] || 0; });
   refocus();
@@ -154,19 +166,19 @@ function sessionOver() {
 // ---------------------------------------------------------------- Moving between pages
 
 // Only pages inside the panel frame. The rest, such as downloads, is left to the browser.
-const framed = url => url.origin === location.origin && /^\/admin(\/|$)/.test(url.pathname) && !/^\/admin\/(profile|password|assistant)(\/|$)|\/export$/.test(url.pathname);
+const framed = url => url.origin === location.origin && /^\/admin(\/|$)/.test(url.pathname) && !/^\/admin\/(profile|password|assistant)(\/|$)|\/(export|ask)$/.test(url.pathname);
 
 const followable = link => !link.target && !link.hasAttribute('download') && !link.matches('[data-modal], [data-inbox], [data-sidebar], [data-close]')
   && framed(new URL(link.href)) && !(link.hash && addressOf(link.href) === addressOf(location.href));
 
 async function visit(url) {
-  // The browser may still give back what was typed when it loads the pages itself.
-  if (dirty) return location.assign(url);
+  // The browser asks before it drops what was typed, and may give it back later.
+  if (unsaved()) return location.assign(url);
   const fresh = await newest(url, hinted?.url === url && Date.now() - hinted.at < 5000 ? hinted.page : null);
   if (!fresh) return;
   if (fresh.status !== 200 || fresh.refresh || fresh.doc.documentElement.dataset.theme !== page.dataset.theme) return location.assign(url);
   if (!fresh.redirected) fresh.url = url;
-  showPage(fresh);
+  if (showPage(fresh) === false) return;
   document.getElementById(decodeURIComponent(new URL(fresh.url).hash.slice(1)))?.scrollIntoView();
   say(document.title);
 }
@@ -194,7 +206,7 @@ addEventListener('popstate', async event => {
     const fresh = await newest(location.href);
     if (!fresh) return;
     if (fresh.refresh) return location.reload();
-    showPage(fresh, null, true);
+    if (showPage(fresh, null, true) === false) return;
     say(document.title);
   }
   if (step) scrollTo({ top: spots[step] || 0, behavior: 'instant' });
@@ -214,7 +226,7 @@ let hinted = null, resting = 0, hinting = false;
 document.addEventListener('pointerover', event => {
   const link = event.target.closest?.('a[href]');
   clearTimeout(resting);
-  if (!link || event.pointerType !== 'mouse' || navigator.connection?.saveData || !followable(link)) return;
+  if (!link || event.pointerType !== 'mouse' || navigator.connection?.saveData || link.search || !followable(link)) return;
   resting = setTimeout(async () => {
     if (hinting || !link.isConnected || (hinted?.url === link.href && Date.now() - hinted.at < 5000)) return;
     hinting = true;

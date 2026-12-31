@@ -34,8 +34,8 @@ test "a stream needs what a page needs, and each session has a few" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, http.SseHub.Memory(http.SseHubConfig {}) } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
-        assert live_call(state, "/live", "").header("Location") == .Some("/login")
-        assert live_call(state, "/live", "filament_9000=guess").status == 303
+        assert live_call(state, "/live", "").status == 204
+        assert live_call(state, "/live", "filament_9000=guess").status == 204
         let me = live_sign_in(state, "viewer")
         assert live_call(state, "/live", me, "", false, "evil.example").status == 400
         for _ in 0..STREAMS_PER_SESSION {
@@ -67,7 +67,7 @@ test "a stream ends with its session, whatever ends it" {
             assert live_call(state, "/admin/users/2/$act", admin, "csrf=$csrf$extra").status == 303
             assert told() == "ended:session full" && http.SseHub.subscriber_count("posts") == 0
             assert state.with { mut run => run.app.live.streams.len() } == 0
-            assert live_call(state, "/live", me).status == 303
+            assert live_call(state, "/live", me).status == 204
             state.with { mut run =>
                 run.app.accounts.set_disabled(2, false)?
                 run.app.accounts.set_role(2, "Editor")?
@@ -173,5 +173,11 @@ test "a background request leaves messages alone, and only pages that can be ask
         assert (live_call(state, "/admin/posts/4", me).body_text() ?? "").contains("Record created.")
         let refused = live_call(state, "/admin/posts/create", me, form.replace("title=New", "title="))
         assert refused.status == 422 && !(refused.body_text() ?? "").contains("data-version")
+        // The list keeps the filters a person chose, not those the script asked for.
+        state.with { mut run => for r in mut run.app.panel.resources { r.remember_table = true } }
+        assert live_call(state, "/admin/posts?configured=1&q=Line", me).status == 200
+        assert live_call(state, "/admin/posts?configured=1&q=New", me, "", true).status == 200
+        let list = live_call(state, "/admin/posts", me).body_text() ?? ""
+        assert list.contains("value=\"Line\"") && !list.contains("value=\"New\"")
     }
 }

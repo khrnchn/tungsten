@@ -26,6 +26,8 @@ priv struct Session {
     assistant: bool = false
     // The number of changes when this page was made. 0 keeps it from updating itself.
     version: u64 = 0
+    // Asked for by the script alone, so it must change nothing.
+    unseen: bool = false
     // Finished hashes for the password fields of this request.
     hashes: Vec<PasswordHash> = []
 }
@@ -180,7 +182,8 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
         if app.accounts.unused()? { return page(200, document("Set up - ${app.panel.brand}", "", first_admin_page(app.panel, "", "", []), theme_name, app.panel.accent)) }
         return page(200, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, "", ""), theme_name, app.panel.accent))
     }
-    let .Some(who) = app.accounts.session(token, now)? else { return redirect("/login") }
+    // Only this status makes a browser give up on a stream without an error in its console.
+    let .Some(who) = app.accounts.session(token, now)? else { return if path == "/live" { http.Response.status(204) } else { redirect("/login") } }
     let submitted = params.get("csrf") ?? ""
     if post && !std.crypto.ct_eq(who.csrf, submitted) { return http.Response.status(403) }
     if post && path == "/logout" {
@@ -188,6 +191,7 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
         return redirect("/login").with_header("Set-Cookie", "filament_${gate.port}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
     }
     if who.temporary {
+        if path == "/live" { return http.Response.status(204) }
         if path != "/admin/password" { return redirect("/admin/password") }
         let errors: Map<str,str> = []
         if post {
@@ -204,8 +208,8 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
     let session = Session {
         id: who.id, account: who.account.clone(), csrf: who.csrf.clone(), theme: theme_name.clone(), assistant: app.assistant.config.ready(),
         now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: if unseen { [] } else { app.accounts.flash(who)? },
-        // What a POST shows cannot be asked for again.
-        version: if post { 0 } else { app.live.version }, hashes: done.clone(),
+        // What a POST shows cannot be asked for again, and neither can the answer to a sentence.
+        version: if post || path.ends_with("/ask") { 0 } else { app.live.version }, hashes: done.clone(), unseen,
     }
     if path == "/live" { return open_stream(mut app, session, conn) }
     if post && path == "/admin/theme" {
@@ -219,8 +223,13 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
             let target = from[origin.len()..].clone()
             let split = target.find("?") ?? target.len()
             let query = params_of(target[std.num.min(split + 1, target.len())..]) ?? []
-            let shown: Option<http.Response> = try dispatch(mut app, session, target[0..split].clone(), false, query)
-            if shown is .Some(res) && res.status == 200 { back = target }
+            let parts = target[0..split].clone().split("/")
+            // Opening this one would use up the answer that it waits for.
+            if parts.len() == 4 && parts[3] == "ask" && app.panel.resource(parts[2]).is_some() { back = target }
+            else {
+                let shown: Option<http.Response> = try dispatch(mut app, session, target[0..split].clone(), false, query)
+                if shown is .Some(res) && res.status == 200 { back = target }
+            }
         }
         return redirect(back).with_header("Set-Cookie", "filament_theme_${gate.port}=$choice; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
     }
@@ -302,7 +311,13 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Chann
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         let response = try answer(state, req, meta.conn_id)
         state.with { mut run =>
-            while run.app.assistant.next_job() is .Some(job) { let _ = questions.try_send(move job) }
+            while run.app.assistant.next_job() is .Some(job) {
+                // The page that waits asks again every second, which gives this job another chance.
+                if questions.try_send(move job) is .Err(.Full { item }) {
+                    run.app.assistant.jobs.insert(0, item) ?? {}
+                    break
+                }
+            }
         }
         let reply = secured(response.ok() ?? http.Response.status(503))
         if reply.content_type != "text/event-stream" { return .Reply(reply) }
@@ -372,7 +387,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
     let sink = jobs.sink()
     defer sink.release()
     let config = state.with { mut run => run.app.assistant.config.clone() }
-    let questions = std.sync.Channel.new<AssistantJob>(0)
+    let questions = std.sync.Channel.new<AssistantJob>(8)
     defer questions.release()
     provide { HandOver(sink), StreamCheck(state), http.PipeLane.None } {
         scope {
@@ -383,6 +398,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
             let asking = fork {
                 std.tasks.for_n_unordered(if config.ready() { 4 } else { 0 }, 4, { _ =>
                     while (try questions.recv()).ok() is .Some(job) {
+                        if !state.with({ mut run => run.app.assistant.awaits(job) }) { continue }
                         let reply = config.send(job)
                         state.with { mut run => run.app.assistant.deliver(job, move reply) }
                     }

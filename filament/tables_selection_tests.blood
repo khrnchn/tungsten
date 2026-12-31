@@ -1,0 +1,104 @@
+namespace filament
+
+// What the browser would send back from this part of a page.
+priv fn posted(html: str, name: str) -> str { html.split("name=\"$name\" value=\"")[1].split("\"")[0].clone() }
+
+test "across pages rechecks filters, permissions, applicable rows, members and revisions" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = release_fixture()?
+        app.panel.resources[0].scope_key = ""
+        app.panel.resources[0].actions[3].admins_only = false
+        app.panel.resources[0].policy = .Some(policy().allow("Editor",[.List,.View,.Run("finish")])
+            .only("Editor","team",.Is("Open")).when("Editor",.Run("finish"),"state",.Is("Active")))
+        assert app.panel.valid()
+        let editor = panel_actor("Editor")
+        let ask = "/admin/jobs/bulk/ask/finish"
+        let run = "/admin/jobs/bulk/action/finish"
+        let view = "page=1&per_page=2&q=i"
+        assert panel_body(served(mut app,editor,"/admin/jobs",false,panel_values("per_page=2"))).contains("Select all 4")
+        let params = panel_values("row_4=1")
+        params.insert("view",view.clone())
+        // The right number of other records is refused, and so is a list with an unknown option.
+        for ids in ["1,2,3", "1,2"] {
+            params.insert("@all",selection_stamp(ids.split(",")))
+            assert served(mut app,editor,ask,true,params).status == 409
+        }
+        params.insert("@all",selection_stamp(["1","3"]))
+        params.insert("view","$view&filter_team=Private")
+        assert served(mut app,editor,ask,true,params).status == 400
+        params.insert("view",view.clone())
+        let review = served(mut app,editor,ask,true,params)
+        assert review.status == 200
+        let html = panel_body(review)
+        assert html.contains("1 job") && !html.contains("Hidden job") && !html.contains("name=\"row_")
+        let confirm: Map<str,str> = []
+        confirm.insert("@all",params.get("@all")?)
+        confirm.insert("@confirm","forged")
+        confirm.insert("@scope",view.clone())
+        assert served(mut app,editor,run,true,confirm).status == 409
+        confirm.insert("@confirm",posted(html,"@confirm"))
+        assert served(mut app,panel_actor("Viewer"),run,true,confirm).status == 403
+        assert served(mut app,Session { id: 2, csrf: "another", ..editor.clone() },run,true,confirm).status == 409
+        let _ = app.schema.save("jobs",1,1,rows(app,"jobs")?[0].values)?
+        assert served(mut app,editor,run,true,confirm).status == 409
+        confirm.insert("@confirm",posted(panel_body(served(mut app,editor,ask,true,params)),"@confirm"))
+        assert served(mut app,editor,run,true,confirm).status == 303
+        let saved = rows(app,"jobs")?
+        assert saved[0].values.get("state")? == "Done"
+        assert saved[1].revision == 1 && saved[2].revision == 1 && saved[3].revision == 1
+        assert served(mut app,editor,run,true,confirm).status == 422
+    }
+}
+
+test "select all notices a record that joined the list after it was shown" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = relation_fixture()?
+        let admin = panel_actor("Administrator")
+        let list = panel_body(served(mut app,admin,"/admin/cards",false,panel_values("q=Card")))
+        let params: Map<str,str> = []
+        params.insert("@all",posted(list,"@all"))
+        params.insert("view",posted(list,"view").replace("&amp;","&"))
+        assert list.contains("Select all 13") && served(mut app,admin,"/admin/cards/bulk",true,params).status == 200
+        // One record leaves and another joins, so the number stays the same.
+        app.schema.trash("cards",[rows(app,"cards")?[0].clone()])?
+        let _ = app.schema.save("cards",0,0,panel_values("title=Card+99&checker=2&team=Open"))?
+        assert served(mut app,admin,"/admin/cards/bulk",true,params).status == 409
+        assert rows(app,"cards")?.len() == 14
+    }
+}
+
+test "across pages confirms scoped export, detach and deletion without posting row IDs" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = relation_fixture()?
+        let editor = panel_actor("Editor")
+        let admin = panel_actor("Administrator")
+        let view = "page=1&per_page=2&q=Card"
+        let ids: Vec<str> = []
+        for id in 1..=12 { ids.push("$id") }
+        let params: Map<str,str> = []
+        params.insert("@all",selection_stamp(ids))
+        params.insert("view",view.clone())
+        let confirm = params.clone()
+        confirm.insert("@scope",view.clone())
+        for path in ["/admin/cards/bulk/export","/admin/people/1/detach/cards.owner"] {
+            let html = panel_body(served(mut app,editor,path,true,params))
+            assert html.contains("12 matching records?")
+            confirm.insert("@confirm",posted(html,"@confirm"))
+            let result = served(mut app,editor,path,true,confirm)
+            if path.ends_with("export") {
+                let csv = panel_body(result)
+                assert csv.contains("Card 11") && csv.contains("Card 22") && !csv.contains("Private card")
+            } else { assert result.status == 303 }
+        }
+        assert (rows(app,"cards")?[0].values.get("owner") ?? "").is_empty()
+        assert served(mut app,admin,"/admin/cards/bulk",true,params).status == 409
+        // An administrator also sees the private card.
+        ids.push("14")
+        params.insert("@all",selection_stamp(ids))
+        let html = panel_body(served(mut app,admin,"/admin/cards/bulk",true,params))
+        confirm.insert("@all",selection_stamp(ids))
+        confirm.insert("@confirm",posted(html,"@confirm"))
+        assert served(mut app,admin,"/admin/cards/bulk/delete",true,confirm).status == 303
+        assert rows(app,"cards")?.len() == 1
+    }
+}

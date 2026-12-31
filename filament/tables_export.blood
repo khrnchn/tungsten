@@ -22,10 +22,10 @@ priv fn table_csv_field(mut out: std.bytes.Bytes, text: str) {
 
 /// Export every matching record in the same order as the table. Use only
 /// configured columns and untruncated values. The caller controls export access.
-pub fn table_csv(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> str
+pub fn table_csv(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>, tabs: Vec<TableTab> = []) -> str
     needs { sql.Db } fails { marrow.Error } {
     if cols.is_empty() { return "" }
-    let matches = table_matches(query, cols, table_state(cols, fields, params)).get()?
+    let matches = table_matches(query, cols, fields, table_state(cols, fields, params, tabs)).get()?
     let out = std.bytes.Bytes.new()
     for i in 0..cols.len() {
         if i > 0 { out.push_byte(',') }
@@ -50,7 +50,9 @@ priv fn csv_download(app: Application, r: Resource, s: Session, params: Map<str,
         for row in selected { ids.push("${row.id}") }
         query = query.any_of("id", ids)
     }
-    http.Response.text(200, table_csv(query, r.columns, schema(app, r, s)?, params)?)
+    let data = if selected.is_empty() { table_params(r,params) } else { params.clone() }
+    let tabs: Vec<TableTab> = if selected.is_empty() { r.tabs.clone() } else { [] }
+    http.Response.text(200, table_csv(query, r.columns, schema(app, r, s)?, data, tabs)?)
         .with_content_type("text/csv; charset=utf-8")
         .with_header("Content-Disposition", "attachment; filename=\"${r.slug}.csv\"")
 }

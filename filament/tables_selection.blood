@@ -1,0 +1,57 @@
+namespace filament
+
+/// Stands for exactly these records. A list posts it back when someone selects
+/// all of them, so a record that joined or left since then is noticed.
+priv fn selection_stamp(ids: Vec<str>) -> str {
+    let known = ids.clone()
+    known.sort()
+    "${known.len()}:${digest(std.text.join(known, ","))}"
+}
+
+/// Turn "select all" into the matching records that this person may act on.
+/// The first request adds what the confirmation page posts back. The second one
+/// resolves the same list again and refuses if any record changed in between.
+/// Only the list state is posted, so the form stays small for any number of rows.
+priv fn across_pages(app: Application, r: Resource, s: Session, query: marrow.Query, cols: Vec<Column>, tabs: Vec<TableTab>,
+    target: str, ability: Ability, confirmed: bool, mut params: Map<str,str>, allowed: marrow.Record -> bool)
+    -> Option<http.Response> needs { sql.Db } fails { marrow.Error } {
+    let view = params.get(if confirmed { "@scope" } else { "view" }) ?? ""
+    let .Some(state) = params_of(view) else { return .Some(http.Response.status(400)) }
+    let fields = schema(app,r,s)?
+    let page = table_state(cols, fields, state, tabs)
+    // An unknown option would be ignored and widen the selection.
+    if view != table_url("", page, page.page, page.sort, page.descending)[1..] { return .Some(http.Response.status(400)) }
+    let matches = table_matches(query, cols, fields, page).get()?
+    let ids: Vec<str> = []
+    for row in matches { ids.push("${row.id}") }
+    if matches.is_empty() || params.lookup("@all") != .Some(selection_stamp(ids)) {
+        return .Some(problem(app.panel,s,409,"The matching records changed. Select them again."))
+    }
+    for key in params.keys_view().to_vec() {
+        if key.starts_with("row_") { let _ = params.remove(key) }
+    }
+    let snapshot = "${s.account.id}:${s.csrf}:$target:$view\n"
+    let count: u64 = 0
+    for row in matches {
+        if !r.can(s,ability,row) || !allowed(row) { continue }
+        params.insert("row_${row.id}", "${row.revision}")
+        snapshot.push("${row.id}:${row.revision}\n")
+        count += 1
+    }
+    if count == 0 { return .Some(problem(app.panel,s,422,"This action does not apply to any matching records.")) }
+    let stamp = digest(snapshot)
+    if !confirmed {
+        params.insert("@scope", view.clone())
+        params.insert("@confirm", stamp)
+    } else if params.lookup("@confirm") != .Some(stamp) {
+        return .Some(problem(app.panel,s,409,"The selection changed. Review it again before confirming."))
+    }
+    .None
+}
+
+priv fn selection_inputs(params: Map<str,str>) -> str {
+    if !params.contains("@all") { return "" }
+    let out = ""
+    for name in ["@scope", "@all", "@confirm"] { out.push(hidden(name, params.get(name) ?? "")) }
+    out
+}

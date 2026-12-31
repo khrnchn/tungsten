@@ -188,7 +188,11 @@ test "tries run out for one email, known or not, and come back after a minute" {
         assert attempt(a, " ANA@example.com", OWNER_PASSWORD, 1010)? is .Wait(50)
         for _ in 0..5 { assert attempt(a, "nobody@example.com", "wrong", 1010)? is .Refused }
         assert attempt(a, "nobody@example.com", "wrong", 1010)? is .Wait(60)
-        // Success gave its try back, so ten of twelve are gone for the whole panel.
+        // Success gave its try back, so ten are gone for the whole panel. Leave it two more.
+        let .Some(shared) = a.schema.query("panel_attempts").filter("subject", "panel").first()? else { fail marrow.Error.Conflict }
+        assert number_in(shared, "tries") == 10
+        shared.values.insert("tries", "${PANEL_TRIES - 2}")
+        let _ = a.schema.save("panel_attempts", shared.id, shared.revision, shared.values)?
         for i in 0..2 { assert attempt(a, "guess$i@example.com", "wrong", 1010)? is .Refused }
         assert attempt(a, "other@example.com", "wrong", 1010)? is .Wait(50)
         let _ = enter(a, "ana@example.com", 1060)?

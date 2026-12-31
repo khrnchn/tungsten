@@ -12,6 +12,15 @@ pub struct Resource {
     pub icon: str = "list"
     pub parents: Map<str,str> = []
     pub actions: Vec<Action> = []
+    pub tabs: Vec<TableTab> = []
+    /// A dedicated, read-only number field for manual order.
+    pub order_column: str = ""
+    pub remember_table: bool = false
+    pub default_sort: str = ""
+    pub default_descending: bool = false
+    pub default_filters: Map<str,str> = []
+    pub edit_on_click: bool = false
+    pub group_actions: bool = false
     /// Who may do what. Without one, the four options below and scope_key decide.
     pub policy: Option<Policy> = .None
     pub admins_only: bool = false
@@ -54,6 +63,8 @@ pub struct Application {
     pub accounts: Accounts
     /// Off unless its config holds a key.
     pub assistant: Assistant = Assistant {}
+    // The last state of each list that asks for it, by session.
+    priv table_views: Map<u64,Map<str,str>> = []
     // Messages from the current request. The server empties this after every request.
     priv outbox: Vec<Notification> = []
     // Resources that the current request wrote to. The server empties this too.
@@ -142,6 +153,20 @@ pub fn Panel.valid(panel: Panel) -> bool {
             }
             if ranged || (!names.contains(c.name) && !marrow.system_column(c.name)) { return false }
         }
+        if !r.order_column.is_empty() {
+            if !r.fields.any({ f => f.name == r.order_column && f.kind == "number" && f.saved && f.locked && !f.distinct && f.lower.is_none() && f.upper.is_none() }) { return false }
+            if !r.columns.any({ c => c.name == r.order_column && c.can_sort }) { return false }
+        }
+        if !r.default_sort.is_empty() && !r.columns.any({ c => c.name == r.default_sort && c.can_sort }) { return false }
+        for key in r.default_filters.keys_view() {
+            if !r.columns.any({ c => c.can_filter && c.name == key.split(".")[0] }) { return false }
+        }
+        let tabs: Set<str> = Set.new()
+        for tab in r.tabs {
+            if !identifier(tab.name) || !tabs.insert(tab.name.clone()) || tab.label.is_empty() { return false }
+            if !tab.symbol.is_empty() && icon_shape(tab.symbol).is_empty() { return false }
+            if !tab.column.is_empty() && !r.columns.any({ c => c.name == tab.column && c.can_filter }) { return false }
+        }
         if !r.scope_key.is_empty() && !names.contains(r.scope_key) { return false }
         if !names.contains(r.title) || !fields_valid(r.fields) { return false }
         if !r.rules().valid(r) { return false }
@@ -217,6 +242,7 @@ priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field>
     let fields = r.fields.clone()
     for f in mut fields {
         let .Some(slug) = r.parents.lookup(f.name) else { continue }
+        f.linked = true
         f.choices.clear()
         f.choice_labels.clear()
         let .Some(parent) = app.panel.resource(slug) else { continue }
@@ -240,7 +266,7 @@ priv fn labelled(query: marrow.Query, fields: Vec<Field>, rows: Vec<marrow.Recor
     }
     for f in fields {
         let related = query.links(f.name)
-        if !related && f.choice_labels.is_empty() { continue }
+        if !related && !f.linked && f.choice_labels.is_empty() { continue }
         let labels: Map<str,str> = []
         for i in 0..f.choices.len() { labels.insert(f.choices[i].clone(), f.option_label(i)) }
         for row in mut data {
@@ -248,9 +274,14 @@ priv fn labelled(query: marrow.Query, fields: Vec<Field>, rows: Vec<marrow.Recor
             if related { row.values.insert(f.name.clone(), "—") }
             if f.multi() && !value.is_empty() {
                 let named: Vec<str> = []
-                for item in list_of(value) { named.push(labels.get(item) ?? item.clone()) }
-                row.values.insert(f.name.clone(), std.json.encode(named))
-                row.values.insert("@${f.name}", value)
+                let stored: Vec<str> = []
+                for item in list_of(value) {
+                    if f.linked && !labels.contains(item) { continue }
+                    named.push(labels.get(item) ?? item.clone())
+                    stored.push(item.clone())
+                }
+                row.values.insert(f.name.clone(), if named.is_empty() { "" } else { std.json.encode(named) })
+                row.values.insert("@${f.name}", if stored.is_empty() { "" } else { std.json.encode(stored) })
             } else if labels.lookup(value) is .Some(label) {
                 row.values.insert(f.name.clone(), label)
                 row.values.insert("@${f.name}", value)

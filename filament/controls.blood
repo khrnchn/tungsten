@@ -87,15 +87,32 @@ dialog.fi-modal-slide-over .fi-modal-window{animation:fi-slide .3s}@keyframes fi
 @container(width<32rem){.chart-wide{display:none}.chart-many span{writing-mode:vertical-rl;max-height:7.5rem;margin:auto;margin-top:0;flex:none}.chart-many{justify-content:space-around;gap:0}}
 
 /* Tables. */
+[data-position]{scroll-margin-top:6rem}
+[data-position]:target,[data-drop]{outline:2px solid var(--primary-500);outline-offset:-2px}
+[data-position] .fi-ta-actions{justify-content:flex-start}
+:root:not(.js) [data-reorder] :is(.fi-ta-reorder-handle,.fi-ta-reorder-indicator span){display:none}
+/* Browsers do not start a drag from a touch. */
+@media(pointer:coarse){[data-reorder] :is(.fi-ta-reorder-handle,.fi-ta-reorder-indicator span){display:none}}
+.fi-ta-records:has([data-collapse]:not([open]))>tr[data-record]{display:none}
+[data-collapse]:not([open]) .fi-icon-btn{rotate:180deg}
+[data-record]{cursor:pointer}
+[data-table]>.fi-tabs{width:fit-content;margin-bottom:1.5rem}
+[data-record-menu] [popover]{position:fixed;margin:auto;inset:0;max-height:80dvh;color:inherit}
+@supports(position-area:bottom){[data-record-menu] [popover]{margin:.25rem 0;inset:auto;position-area:bottom span-left;justify-self:end;position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline}}
+[data-record-menu] .fi-disabled[title]{pointer-events:auto}
+.js [data-across]{display:none}
+[data-across] label{cursor:pointer;gap:.5rem}
 [data-table]:focus{outline:0}
-.fi-resource-relation-manager{scroll-margin-top:5.5rem}.fi-resource-relation-manager+.fi-resource-relation-manager{margin-top:2rem}
-[data-table]:not(:has([data-row]:checked)) [data-bulk],[data-bulk]:empty{display:none}
+.fi-resource-relation-manager{scroll-margin-top:5.5rem}
+[data-table]:not(:has([data-row]:checked,[name="@all"]:checked)) [data-bulk],[data-bulk]:empty{display:none}
 :root:not(.js) .fi-ta-row:has([data-row]:checked){background:var(--gray-50)}
 :root.dark:not(.js) .fi-ta-row:has([data-row]:checked){background:#ffffff0d}
 :root:not(.js) .fi-ta-row:has([data-row]:checked)>.fi-ta-cell:first-child{box-shadow:inset 2px 0 0 var(--primary-600)}
 .fi-ta-header-toolbar .fi-dropdown{position:relative}
 .fi-ta-header-toolbar .fi-dropdown>.fi-dropdown-panel{top:calc(100% + .75rem);inset-inline-end:-.5rem}
-.fi-ta-header-toolbar .fi-dropdown-trigger{list-style:none}
+.fi-ta-header-toolbar .fi-dropdown-trigger{list-style:none;cursor:pointer}
+.fi-ta-header-toolbar [data-bulk] .fi-dropdown-panel{inset-inline:0 auto}
+@media(max-width:39.99rem){.fi-ta-header-toolbar [data-bulk] .fi-dropdown-panel{inset-inline:1rem auto}[data-bulk] summary span{position:absolute;width:1px;height:1px;overflow:hidden}}
 @media(max-width:39.99rem){.fi-ta-header-toolbar{position:relative}.fi-ta-header-toolbar .fi-dropdown{position:static}.fi-ta-header-toolbar .fi-dropdown>.fi-dropdown-panel{top:calc(100% - .25rem);inset-inline:auto 1rem;max-width:calc(100% - 2rem)}.fi-ta-header-toolbar .fi-ta-grouping-settings .fi-dropdown-panel{inset-inline:1rem auto}
 :root:not(.js) .fi-ta-header-toolbar .fi-ta-grouping-settings>.fi-ta-grouping-settings-fields{display:flex}}
 .fi-pagination .fi-pagination-records-per-page-select:not(.fi-compact){display:inline}

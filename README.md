@@ -86,7 +86,7 @@ Do not put this on the internet. It listens on your own machine only, and sign-i
 
 ## Development
 
-`make check` runs the typecheck, lint and tests. Some tests use fixtures copied from Filament's own conformance suite.
+`make check` runs the typecheck, lint, project rules and tests. The rules are in [`rules.sh`](rules.sh), and each one says how to fix what it finds. Some tests use fixtures copied from Filament's own conformance suite.
 
 The earlier TypeScript version of this repo is in the git history, up to commit `7e394a1`.
 

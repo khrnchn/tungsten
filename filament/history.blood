@@ -1,0 +1,282 @@
+namespace filament
+
+/// Put every resource's history_excludes into force. Call after load_store and
+/// before the first record is saved. An empty result means success. Otherwise
+/// show the message to the operator and do not start.
+pub fn protect_history(mut store: Store, panel: Panel) -> str needs { std.sys.Fs } {
+    for r in panel.resources {
+        // Exclusions already in the file stay in force if the option is removed.
+        if r.history_excludes.is_empty() { continue }
+        exclude_from_history(mut store, r.slug, r.history_excludes) catch {
+            StoreError.Conflict => {
+                if rows(store, r.slug).is_empty() && trashed_rows(store, r.slug).is_empty() {
+                    return "The data file is in use by another process. Close it and start again."
+                }
+                let stored = std.text.join(excluded_fields(store, r.slug), ", ")
+                let kept = if stored.is_empty() { "no fields" } else { stored }
+                return "Resource \"${r.slug}\" already has records with a different history_excludes list. The data file excludes: $kept. The panel excludes: ${std.text.join(r.history_excludes, ", ")}. Use the list from the data file, or start with a new data file."
+            },
+            StoreError.Invalid => return "Resource \"${r.slug}\" has an invalid history_excludes list. Name each field once.",
+            StoreError.Io | StoreError.Corrupt => return "The history settings for \"${r.slug}\" could not be saved. Check that the data file is writable.",
+        }
+    }
+    ""
+}
+
+// Passwords, hidden inputs and unsaved fields never reach these pages, not even by name.
+priv fn in_history(f: Field) -> bool {
+    f.saved && f.kind != "password" && f.kind != "hidden"
+}
+
+priv fn history_value(r: Resource, f: Field, values: Map<str,str>) -> str {
+    let value = field_value(f, values, false)
+    if value.is_empty() { return "<span class=\"muted\">Empty</span>" }
+    // Never present the stored identifier of a choice this user cannot see.
+    if (f.kind == "select" || f.kind == "radio" || r.parents.contains(f.name)) && !f.choices.contains(value) {
+        return "<span class=\"muted\">Unavailable</span>"
+    }
+    entry_text(f, value)
+}
+
+priv fn history_origin(origin: Origin) -> str {
+    let who = if origin.actor.is_empty() { "Unknown user" } else { esc(origin.actor) }
+    if origin.at.is_empty() { return "$who, time not recorded" }
+    "$who, <time datetime=\"${esc(origin.at)}\">${esc(origin.at[0..10].clone())} ${esc(origin.at[11..16].clone())} UTC</time>"
+}
+
+priv fn history_css() -> str {
+    r#"<style>
+.fh-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px 16px;flex-wrap:wrap}.fh-head h2{margin:0 0 2px}.fh-head+.fh-row,.fh-head+.fh-note{margin-top:16px}
+.fh-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1.5fr);gap:6px 20px;padding:12px 0;border-top:1px solid var(--line)}
+.fh-row>*{min-width:0;overflow-wrap:anywhere}.fh-row>div>small{display:block;color:var(--muted)}.fh-row>div>div{white-space:pre-wrap}
+.fh-row>label{display:flex;gap:9px;align-items:flex-start;font-weight:600}.fh-row input,.fh-item input{width:1.1rem;height:1.1rem;margin:.2rem 0 0;flex:none;accent-color:var(--accent)}
+.fh-row .notice{grid-column:1/-1;margin:0;padding:9px 13px;box-shadow:none}.fh-note{color:var(--muted);padding-top:12px;border-top:1px solid var(--line)}
+.fh-item{padding:14px 0;border-top:1px solid var(--line)}input+.fh-item{border-top:0;padding-top:0}.fh-item>label{display:flex;gap:10px;font-weight:600}.fh-item>p,.fh-item>details{margin:4px 0 0 1.75rem}.fh-item summary{cursor:pointer;color:var(--accent);margin-bottom:10px}
+@media(max-width:590px){.fh-row{grid-template-columns:minmax(0,1fr)}.fh-item>details{margin-left:0}}
+</style>"#
+}
+
+priv fn history(mut app: Application, r: Resource, s: Session, row: Record, step: str, post: bool, params: Map<str,str>)
+    -> http.Response needs { std.sys.Fs } {
+    if s.role != "Administrator" { return denied(app.panel,s) }
+    if step.is_empty() {
+        if post { return http.Response.status(405) }
+        return history_page(app,r,s,row,params)
+    }
+    let change = std.num.parse_u64(step) ?? 0
+    if step != "$change" || change < 2 || change > row.revision { return problem(app.panel,s,404,"There is no such change to undo.") }
+    if !r.writable(s) { return denied(app.panel,s) }
+    if !post { return undo_page(app,r,s,row,change,.None,[]) }
+    if revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
+
+    let fields = schema(app,r,s)
+    let offered = undo_fields(app,r,fields,row,change) catch { e => return failed_write(app.panel,s,e) }
+    let selected: Vec<str> = []
+    for item in offered {
+        if (params.get("field_${item.name}") ?? "") == "1" { selected.push(item.name.clone()) }
+    }
+    if selected.is_empty() { return undo_page(app,r,s,row,change,.Some(selected),["Select at least one field to undo."]) }
+    let proposed = recovery_values(app.store,r.slug,row.id,change,selected) catch { e => return failed_write(app.panel,s,e) }
+    let errors: Vec<str> = []
+    let state = form_state(fields,proposed,false)
+    for f in fields {
+        // Saving skips fields that do not apply, so an undo must not claim to restore one.
+        if selected.contains(f.name) && !state.contains(f.name) {
+            errors.push("${f.label} does not apply with the other values of this record.")
+        }
+    }
+    let invalid = validate(fields,proposed)
+    for key in invalid.keys_view() { errors.push(invalid.get(key) ?? "") }
+    if !errors.is_empty() { return undo_page(app,r,s,row,change,.Some(selected),errors) }
+    write_row(mut app,r,s,row,proposed,"undone")
+}
+
+priv fn history_page(app: Application, r: Resource, s: Session, row: Record, params: Map<str,str>) -> http.Response {
+    let fields = schema(app,r,s)
+    let versions = record_history(app.store,r.slug,row.id)
+    let origins = record_origins(app.store,r.slug,row.id)
+    let path = "${r.base()}/${row.id}"
+    let body = history_css()
+    let last = std.num.clamp(std.num.parse_u64(params.get("upto") ?? "") ?? versions.len(), 1, versions.len())
+    let first = if last > 20 { last - 19 } else { 1 }
+    for step in 0..=(last - first) {
+        let n = last - step
+        let before: Map<str,str> = if n > 1 { versions[n - 2].values.clone() } else { [] }
+        let after = versions[n - 1].values
+        let withheld = withheld_changes(app.store,r.slug,row.id,n)
+        let changes = ""
+        let undoable = false
+        for f in fields {
+            if !in_history(f) { continue }
+            if withheld.contains(f.name) {
+                changes.push("<div class=\"fh-row\"><strong>${esc(f.label)}</strong><div class=\"muted\">Changed. The values were not kept.</div></div>")
+                continue
+            }
+            if field_value(f,before,false) == field_value(f,after,false) { continue }
+            if !f.locked { undoable = true }
+            changes.push("<div class=\"fh-row\"><strong>${esc(f.label)}</strong><div><small>Before</small><div>${history_value(r,f,before)}</div></div><div><small>After</small><div>${history_value(r,f,after)}</div></div></div>")
+        }
+        let origin = origins[n - 1]
+        let title = match origin.event {
+            "trashed" => "Moved to the trash",
+            "restored" => "Restored from the trash",
+            _ => if n == 1 { "Created" } else { "Changed" },
+        }
+        if changes.is_empty() && origin.event.is_empty() { changes = "<p class=\"fh-note\">No visible fields changed.</p>" }
+        let undo = if n > 1 && undoable && r.writable(s) { "<a class=\"btn\" href=\"$path/history/$n\" aria-label=\"Undo this change from revision $n\">Undo this change</a>" } else { "" }
+        body.push("<section class=\"card\"><div class=\"fh-head\"><div><h2>$title</h2><p class=\"muted\">Revision $n, by ${history_origin(origin)}</p></div>$undo</div>$changes</section>")
+    }
+    let pages = ""
+    if last < versions.len() { pages.push("<a class=\"btn\" href=\"$path/history?upto=${std.num.min(last + 20, versions.len())}\">Newer changes</a>") }
+    if first > 1 { pages.push("<a class=\"btn\" href=\"$path/history?upto=${first - 1}\">Older changes</a>") }
+    body.push("<div class=\"controls\">$pages</div>")
+    let back = "<a class=\"btn\" href=\"$path\">Back to record</a>"
+    page(200, shell(app.panel, s, r.slug, "History of ${record_title(r,row)}", back, body))
+}
+
+// What undoing the whole change would alter on the record as it stands today.
+priv fn undo_fields(app: Application, r: Resource, fields: Vec<Field>, row: Record, change: u64) -> Vec<RecoveryField>
+    fails { StoreError } {
+    let keys: Vec<str> = []
+    for f in fields {
+        if in_history(f) && !f.locked { keys.push(f.name.clone()) }
+    }
+    if keys.is_empty() { return [] }
+    let result = recovery_preview(app.store,r.slug,row.id,change,keys)?
+    if result.is_empty() { return result }
+    let proposed = recovery_values(app.store,r.slug,row.id,change,keys)?
+    let state = form_state(fields,proposed,false)
+    result.retain { item =>
+        let changes = false
+        for f in fields {
+            if f.name == item.name { changes = field_value(f,proposed,false) != field_value(f,row.values,false) }
+        }
+        changes && state.contains(item.name)
+    }
+    result
+}
+
+// A missing selection is a first visit. Later edits then start unselected, so
+// replacing one always takes a deliberate choice.
+priv fn undo_page(app: Application, r: Resource, s: Session, row: Record, change: u64,
+    selected: Option<Vec<str>>, errors: Vec<str>) -> http.Response {
+    let fields = schema(app,r,s)
+    let offered = undo_fields(app,r,fields,row,change) catch { e => return failed_write(app.panel,s,e) }
+    let versions = record_history(app.store,r.slug,row.id)
+    let before = versions[change - 2].values
+    let after = versions[change - 1].values
+    let withheld = withheld_changes(app.store,r.slug,row.id,change)
+    let path = "${r.base()}/${row.id}"
+    let rows_html = ""
+    let lost: Vec<str> = []
+    let skipped: Vec<str> = []
+    for f in fields {
+        if !in_history(f) { continue }
+        if withheld.contains(f.name) {
+            lost.push(f.label.clone())
+            continue
+        }
+        let found = offered.find_index { item => item.name == f.name }
+        let .Some(i) = found else {
+            if field_value(f,before,false) != field_value(f,after,false) { skipped.push(f.label.clone()) }
+            continue
+        }
+        let conflict = offered[i].conflict
+        let on = if selected is .Some(names) { names.contains(f.name) } else { !conflict }
+        let checked = if on { " checked" } else { "" }
+        let warning = if conflict { "<p class=\"notice bad\"><strong>Conflict.</strong> This field was edited again later. Select it only if you want to replace that newer value.</p>" } else { "" }
+        rows_html.push("<div class=\"fh-row\"><label><input type=\"checkbox\" name=\"field_${esc(f.name)}\" value=\"1\"$checked>${esc(f.label)}</label><div><small>Now</small><div>${history_value(r,f,row.values)}</div></div><div><small>After undo</small><div>${history_value(r,f,before)}</div></div>$warning</div>")
+    }
+    let body = history_css()
+    for error in errors { body.push("<div class=\"notice bad\" role=\"alert\">${esc(error)}</div>") }
+    let notes = ""
+    if !lost.is_empty() { notes.push("<p class=\"fh-note\">These values were not kept and can no longer be restored: ${esc(std.text.join(lost, ", "))}.</p>") }
+    if !skipped.is_empty() { notes.push("<p class=\"fh-note\">Also changed, but not part of this undo because the field is read only, no longer applies or already has its earlier value: ${esc(std.text.join(skipped, ", "))}.</p>") }
+    if rows_html.is_empty() {
+        body.push("<section class=\"card\"><h2>Nothing to undo</h2>$notes<div class=\"controls\"><a class=\"btn\" href=\"$path/history\">Back to history</a></div></section>")
+    } else {
+        body.push("<form class=\"card\" method=\"post\" action=\"$path/history/$change\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}<div class=\"fh-head\"><div><h2>Review before you confirm</h2><p class=\"muted\">Only the selected fields change. Everything else on the record stays as it is now, and the undo is added to the history.</p></div></div>$rows_html$notes<div class=\"controls\"><button class=\"btn primary\">Confirm undo</button><a class=\"btn\" href=\"$path/history\">Cancel</a></div></form>")
+    }
+    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, "Undo revision $change", "", body))
+}
+
+priv fn trash_link(app: Application, r: Resource, s: Session) -> str {
+    let count = trashed_rows(app.store,r.slug).len()
+    if !r.deletable(s) || (!r.soft_delete && count == 0) { return "" }
+    "<a class=\"btn\" href=\"${r.base()}/trash\">Trash ($count)</a>"
+}
+
+priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bool, params: Map<str,str>)
+    -> http.Response needs { std.sys.Fs } {
+    if !r.deletable(s) { return denied(app.panel,s) }
+    let items = trashed_rows(app.store,r.slug)
+    // Records trashed before the option was turned off must stay reachable.
+    if !r.soft_delete && items.is_empty() { return problem(app.panel,s,404,"This resource has no trash.") }
+    items.retain { row => r.visible(s,row) }
+    if step.is_empty() && !post { return trash_page(app,r,s,items,params) }
+    if !post || (step != "restore" && step != "delete" && step != "purge") { return http.Response.status(404) }
+
+    let selected: Vec<Record> = []
+    for key in params.keys_view() {
+        if key == "csrf" { continue }
+        if !key.starts_with("row_") { return http.Response.status(400) }
+        let version = params.get(key) ?? ""
+        let index = items.find_index { row => key == "row_${row.id}" && version == "${row.revision}" }
+        let .Some(i) = index else { return failed_write(app.panel,s,.Conflict) }
+        selected.push(items[i].clone())
+    }
+    if selected.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
+    if step == "restore" {
+        for row in selected {
+            for key in r.parents.keys_view() {
+                let value = row.values.get(key) ?? ""
+                if value.is_empty() { continue }
+                if find_record(app.store, r.parents.get(key) ?? "", std.num.parse_u64(value) ?? 0).is_none() {
+                    return problem(app.panel,s,409,"${record_title(r,row)} is linked to a record that is not available. Restore the linked record first.")
+                }
+            }
+        }
+        restore_records(mut app.store,r.slug,selected,s.role,s.now) catch { e => return failed_write(app.panel,s,e) }
+        return redirect("${r.base()}?done=restored")
+    }
+    if referenced(app,r,selected,true) {
+        return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first, including any in the trash.")
+    }
+    if step == "purge" {
+        delete_records(mut app.store,r.slug,selected) catch { e => return failed_write(app.panel,s,e) }
+        return redirect("${r.base()}/trash?done=purged")
+    }
+    let out = "<form class=\"card\" method=\"post\" action=\"${r.base()}/trash/purge\">${hidden("csrf",s.csrf)}<h2>Delete these records permanently?</h2><p>This also erases their history and cannot be undone.</p>"
+    for row in selected {
+        out.push(hidden("row_${row.id}","${row.revision}"))
+        out.push("<div class=\"item\">${esc(record_title(r,row))}</div>")
+    }
+    out.push("<div class=\"controls\"><button class=\"btn red\">Delete permanently</button><a class=\"btn\" href=\"${r.base()}/trash\">Cancel</a></div></form>")
+    page(200, shell(app.panel, s, r.slug, "Delete permanently", "", out))
+}
+
+priv fn trash_page(app: Application, r: Resource, s: Session, items: Vec<Record>, params: Map<str,str>) -> http.Response {
+    let body = notice(params)
+    let back = "<a class=\"btn\" href=\"${r.base()}\">Back to ${esc(r.plural)}</a>"
+    if items.is_empty() {
+        body.push("<p class=\"card\">The trash is empty.</p>")
+        return page(200, shell(app.panel, s, r.slug, "Trash", back, body))
+    }
+    let fields = schema(app,r,s)
+    body.push(history_css())
+    body.push("<form class=\"card\" method=\"post\" action=\"${r.base()}/trash/restore\">${hidden("csrf",s.csrf)}")
+    // A form may carry at most 256 values.
+    let pages = 1 + (items.len() - 1) / 50
+    let current = std.num.clamp(std.num.parse_u64(params.get("page") ?? "") ?? 1, 1, pages)
+    for i in ((current - 1) * 50)..std.num.min(current * 50, items.len()) {
+        let row = items[items.len() - 1 - i]
+        let origin = record_origins(app.store,r.slug,row.id)[row.revision - 1]
+        body.push("<div class=\"fh-item\"><label><input type=\"checkbox\" name=\"row_${row.id}\" value=\"${row.revision}\">${esc(record_title(r,row))}</label><p class=\"muted\">Deleted by ${history_origin(origin)}</p><details><summary>Show details</summary>${infolist(fields,row.values)}</details></div>")
+    }
+    body.push("<div class=\"controls\"><button class=\"btn primary\">Restore selected</button><button class=\"btn red\" formaction=\"${r.base()}/trash/delete\">Delete permanently</button></div></form>")
+    let links = ""
+    if current > 1 { links.push("<a class=\"btn\" href=\"${r.base()}/trash?page=${current - 1}\">Previous</a>") }
+    if current < pages { links.push("<a class=\"btn\" href=\"${r.base()}/trash?page=${current + 1}\">Next</a>") }
+    body.push("<div class=\"controls\">$links</div>")
+    page(200, shell(app.panel, s, r.slug, "Trash", back, body))
+}

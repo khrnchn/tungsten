@@ -235,3 +235,74 @@ test "store batch edits and inserts across resources publish together or stay en
         assert record_history(reopened, "people", 1)[1].values.get("title")? == "Ali"
     }
 }
+
+test "store loads files written before origins and the trash existed" {
+    provide { std.sys.MemFs } {
+        let old = r#"{"format":1,"resources":[{"slug":"posts","next_id":2,"records":[[{"id":1,"revision":1,"values":{}},{"id":1,"revision":2,"values":{"title":"Old"},"withheld":["code"]}]],"excluded":["code"]}]}"#
+        std.sys.write_text("panel.json", old)?
+        let store = load_store("panel.json")?
+        assert rows(store, "posts")[0].values.get("title")? == "Old"
+        let origin = record_origins(store, "posts", 1)[1]
+        assert origin.actor.is_empty() && origin.at.is_empty() && origin.event.is_empty()
+        // Ordinary saves without an origin keep producing the original layout.
+        let _ = save_record(mut store, "posts", 0, 0, sample_values("New"))?
+        let data = std.sys.Fs.read_text("panel.json")?
+        assert !data.contains("actor") && !data.contains("event") && !data.contains("\"at\"")
+    }
+}
+
+test "store trash adds revisions, keeps excluded values private and survives a reload" {
+    provide { std.sys.MemFs } {
+        let store = load_store("panel.json")?
+        exclude_from_history(mut store, "posts", ["title"])?
+        let row = save_record(mut store, "posts", 0, 0, sample_values("Private"), "Editor", "2027-01-01T08:00:00Z")?
+        assert (try restore_records(mut store, "posts", [row.clone()])).err() == .Some(.Conflict)
+        assert (try trash_records(mut store, "posts", [row.clone()], "Ali", "yesterday")).err() == .Some(.Invalid)
+        trash_records(mut store, "posts", [row.clone()], "Ali", "2027-01-02T08:00:00Z")?
+        store = load_store("panel.json")?
+        assert rows(store, "posts").is_empty() && find_record(store, "posts", 1).is_none()
+        let gone = trashed_rows(store, "posts")[0].clone()
+        assert gone.revision == 2 && gone.values.get("title")? == "Private"
+        assert (try save_record(mut store, "posts", 1, 2, gone.values)).err() == .Some(.Conflict)
+        assert (try trash_records(mut store, "posts", [gone.clone()])).err() == .Some(.Conflict)
+        restore_records(mut store, "posts", [gone.clone()])?
+        store = load_store("panel.json")?
+        assert rows(store, "posts")[0].revision == 3 && rows(store, "posts")[0].values.get("title")? == "Private"
+        assert (try save_record(mut store, "posts", 1, 1, row.values)).err() == .Some(.Conflict)
+        assert (try delete_records(mut store, "posts", [gone.clone()])).err() == .Some(.Conflict)
+        let origins = record_origins(store, "posts", 1)
+        assert origins[0].actor == "Editor" && origins[1].event == "trashed" && origins[1].at == "2027-01-02T08:00:00Z"
+        assert origins[2].event == "restored" && origins[2].actor.is_empty()
+        for old in record_history(store, "posts", 1) { assert !old.values.contains("title") }
+        assert withheld_changes(store, "posts", 1, 2).is_empty()
+    }
+}
+
+test "store rejects impossible trash sequences and malformed times" {
+    provide { std.sys.MemFs } {
+        for tail in [
+            r#""values":{},"event":"trashed"}"#,
+            r#""values":{},"event":"restored"}"#,
+            r#""values":{},"event":"other"}"#,
+            r#""values":{},"at":"2027-01-01"}"#,
+            r#""values":{},"at":"2027-13-01T08:00:00Z"}"#,
+            r#""values":{}},{"id":1,"revision":2,"values":{},"event":"trashed"},{"id":1,"revision":3,"values":{}}"#,
+        ] {
+            std.sys.write_text("broken.json", "{\"format\":1,\"resources\":[{\"slug\":\"posts\",\"next_id\":2,\"records\":[[{\"id\":1,\"revision\":1,$tail]]}]}")?
+            assert (try load_store("broken.json")).err() == .Some(.Corrupt)
+        }
+    }
+}
+
+test "store exclusion lists ignore order and may change until a record exists" {
+    provide { std.sys.MemFs } {
+        let store = load_store("panel.json")?
+        exclude_from_history(mut store, "posts", ["title"])?
+        exclude_from_history(mut store, "posts", ["title", "code"])?
+        assert excluded_fields(store, "posts") == ["title", "code"]
+        let row = save_record(mut store, "posts", 0, 0, sample_values("A"))?
+        exclude_from_history(mut store, "posts", ["code", "title"])?
+        trash_records(mut store, "posts", [row])?
+        assert (try exclude_from_history(mut store, "posts", ["title"])).err() == .Some(.Conflict)
+    }
+}

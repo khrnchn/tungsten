@@ -5,7 +5,10 @@ priv fn notice(params: Map<str,str>) -> str {
         "created" => "Record created.",
         "saved" => "Changes saved.",
         "deleted" => "Selection deleted.",
-        "restored" => "Revision restored.",
+        "undone" => "Change undone.",
+        "trashed" => "Selection moved to the trash.",
+        "restored" => "Selection restored from the trash.",
+        "purged" => "Selection permanently deleted.",
         "action" => "Action completed.",
         _ => return "",
     }
@@ -76,7 +79,7 @@ priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str
     let access = TableAccess { writable: r.writable(s), deletable: r.deletable(s), exportable: true }
     let content = notice(params)
     content.push(render_table(r.columns, display_rows(app, r, s), params, r.base(), s.csrf, access))
-    page(200, shell(app.panel, s, r.slug, r.plural, create_link(r, s, ""), content))
+    page(200, shell(app.panel, s, r.slug, r.plural, "${trash_link(app,r,s)}${create_link(r, s, "")}", content))
 }
 
 priv fn related(app: Application, r: Resource, s: Session, row: Record) -> str {
@@ -103,7 +106,7 @@ priv fn related(app: Application, r: Resource, s: Session, row: Record) -> str {
 
 priv fn detail(app: Application, r: Resource, s: Session, row: Record, params: Map<str,str>) -> http.Response {
     let path = "${r.base()}/${row.id}"
-    let tools = ""
+    let tools = if s.role == "Administrator" { "<a class=\"btn\" href=\"$path/history\">History</a>" } else { "" }
     if r.writable(s) {
         for action in r.actions {
             if action.admins_only && s.role != "Administrator" { continue }
@@ -116,15 +119,6 @@ priv fn detail(app: Application, r: Resource, s: Session, row: Record, params: M
     let body = notice(params)
     body.push("<section class=\"card\">${infolist(schema(app,r,s),row.values)}</section>")
     body.push(related(app, r, s, row))
-    if s.role == "Administrator" && row.revision > 1 {
-        body.push("<section class=\"card\"><h2>Revision history</h2>")
-        for i in 0..row.revision {
-            let v = row.revision - i
-            let label = if i == 0 { "Current" } else { "View" }
-            body.push("<div class=\"item\"><span>Revision $v</span><a href=\"$path/history/$v\">$label</a></div>")
-        }
-        body.push("</section>")
-    }
     page(200, shell(app.panel, s, r.slug, record_title(r,row), tools, body))
 }
 
@@ -140,17 +134,4 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: Record, input:
     html.push(render_fields(schema(app, r, s), input, errors))
     html.push("<div class=\"controls\"><button class=\"btn primary\">$submit</button><a class=\"btn\" href=\"$cancel\">Cancel</a></div></form>")
     page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, heading, "", html))
-}
-
-priv fn history_page(app: Application, r: Resource, s: Session, row: Record, version: u64) -> http.Response {
-    let versions = record_history(app.store, r.slug, row.id)
-    if version == 0 || version > versions.len() { return http.Response.status(404) }
-    let old = versions[version - 1]
-    let url = "${r.base()}/${row.id}"
-    let back = "<a class=\"btn\" href=\"$url\">Back to record</a>"
-    let body = "<section class=\"card\">${infolist(schema(app,r,s),old.values)}</section>"
-    if version < row.revision && r.writable(s) {
-        body.push("<form class=\"card\" method=\"post\" action=\"$url/history/$version\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}<p>Restore the editable fields from this revision? This will create a new revision.</p><div class=\"controls\"><button class=\"btn primary\">Restore revision</button></div></form>")
-    }
-    page(200, shell(app.panel, s, r.slug, "Revision $version", back, body))
 }

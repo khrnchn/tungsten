@@ -24,6 +24,8 @@ priv struct Session {
     role: str
     csrf: str
     expires: u64
+    // When this request arrived, in whole UTC seconds. Empty if unknown.
+    now: str = ""
 }
 
 priv struct LoginState {
@@ -128,7 +130,9 @@ priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Re
     }
     if path == "/" { return redirect("/admin") }
     if !path.starts_with("/admin/") && path != "/admin" { return http.Response.status(404) }
-    dispatch(mut app, session, path, post, params)
+    let clock = std.time.Timestamp { ns: std.time.wall_ns() / 1000000000 * 1000000000 }
+    let current = Session { now: std.time.format_rfc3339(clock), ..session }
+    dispatch(mut app, current, path, post, params)
 }
 
 priv struct Runtime {
@@ -158,6 +162,8 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>): http.App needs { std.sys
 pub fn serve(move app: Application, move keys: Keys, port: u16)
     needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll }
     fails { std.sys.IoError, http.RouteConflict } {
+    let blocked = protect_history(mut app.store, app.panel)
+    if !blocked.is_empty() { fail std.sys.io(.Invalid, blocked) }
     let login = LoginState { keys: move keys, port }
     let state = std.sync.Mutex.new(Runtime { login: move login, app: move app })
     defer { let _ = state.into_inner() }

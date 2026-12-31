@@ -24,8 +24,8 @@ priv struct Snapshot {
     resources: Vec<Collection>
 }
 
-// Records are in increasing ID order. Every live record has its own
-// chronological history. Deleting one erases its history, but never reuses its ID.
+// Records are in increasing ID order. Every record, live or in the trash, has its
+// own chronological history. Purging one erases its history, but never reuses its ID.
 @derive(std.Json)
 priv struct Collection {
     slug: str
@@ -42,10 +42,26 @@ priv struct StoredRevision {
     values: Map<str, str>
     @std.Json(omit_empty)
     withheld: Vec<str> = []
+    // "trashed", "restored" or empty for an ordinary save. A record is in the
+    // trash while its last revision says so.
+    @std.Json(omit_empty)
+    event: str = ""
+    @std.Json(omit_empty)
+    actor: str = ""
+    @std.Json(omit_empty)
+    at: str = ""
 }
 
 priv fn as_record(v: StoredRevision) -> Record {
     Record { id: v.id, revision: v.revision, values: v.values.clone() }
+}
+
+priv fn in_trash(versions: Vec<StoredRevision>) -> bool {
+    versions[versions.len() - 1].event == "trashed"
+}
+
+priv fn valid_time(at: str) -> bool {
+    at.is_empty() || (at.len() == 20 && at.ends_with("Z") && (try std.time.parse_rfc3339(at)).is_ok())
 }
 
 priv fn validate_snapshot(snapshot: Snapshot) fails { StoreError } {
@@ -63,9 +79,14 @@ priv fn validate_snapshot(snapshot: Snapshot) fails { StoreError } {
         for versions in resource.records {
             if versions.is_empty() || versions[0].id <= previous { fail .Corrupt }
             previous = versions[0].id
+            let trashed = false
             for i in 0..versions.len() {
                 let item = versions[i]
-                if item.id != previous || item.revision != i + 1 { fail .Corrupt }
+                if item.id != previous || item.revision != i + 1 || !valid_time(item.at) { fail .Corrupt }
+                // The trash is entered from a live record and left only by a restore.
+                if trashed != (item.event == "restored") || (i == 0 && item.event == "trashed") { fail .Corrupt }
+                trashed = item.event == "trashed"
+                if !trashed && item.event != "restored" && !item.event.is_empty() { fail .Corrupt }
                 for key in item.withheld {
                     if !excluded.contains(key) { fail .Corrupt }
                 }
@@ -137,12 +158,17 @@ priv fn publish(mut store: Store, move next: Snapshot) needs { std.sys.Fs } fail
     store.sync_pending = pending
 }
 
-pub fn rows(store: Store, slug: str) -> Vec<Record> {
+/// Live records only. See trashed_rows for the rest.
+pub fn rows(store: Store, slug: str) -> Vec<Record> { records_in(store, slug, false) }
+
+pub fn trashed_rows(store: Store, slug: str) -> Vec<Record> { records_in(store, slug, true) }
+
+priv fn records_in(store: Store, slug: str, trash: bool) -> Vec<Record> {
     let result: Vec<Record> = []
     for resource in store.snapshot.resources {
         if resource.slug == slug {
             for versions in resource.records {
-                result.push(as_record(versions[versions.len() - 1]))
+                if in_trash(versions) == trash { result.push(as_record(versions[versions.len() - 1])) }
             }
             break
         }
@@ -150,11 +176,14 @@ pub fn rows(store: Store, slug: str) -> Vec<Record> {
     result
 }
 
+/// A live record. One in the trash is reported as missing.
 pub fn find_record(store: Store, slug: str, id: u64) -> Option<Record> {
     for resource in store.snapshot.resources {
         if resource.slug == slug {
             for versions in resource.records {
-                if versions[0].id == id { return .Some(as_record(versions[versions.len() - 1])) }
+                if versions[0].id == id && !in_trash(versions) {
+                    return .Some(as_record(versions[versions.len() - 1]))
+                }
             }
         }
     }
@@ -182,7 +211,30 @@ pub fn record_history(store: Store, slug: str, id: u64) -> Vec<Record> {
     []
 }
 
-/// Set once before the first record is created. Excluded fields remain on
+/// How a revision came about. An empty actor or time was never recorded and
+/// must be presented as unknown.
+pub struct Origin {
+    pub event: str
+    pub actor: str
+    pub at: str
+}
+
+/// One entry for each row of record_history, in the same order.
+pub fn record_origins(store: Store, slug: str, id: u64) -> Vec<Origin> {
+    let result: Vec<Origin> = []
+    for resource in store.snapshot.resources {
+        if resource.slug != slug { continue }
+        for versions in resource.records {
+            if versions[0].id != id { continue }
+            for v in versions {
+                result.push(Origin { event: v.event.clone(), actor: v.actor.clone(), at: v.at.clone() })
+            }
+        }
+    }
+    result
+}
+
+/// Set before the first record is created. Excluded fields remain on
 /// the current row, but history retains only the names of changed fields.
 pub fn exclude_from_history(mut store: Store, slug: str, keys: Vec<str>)
     needs { std.sys.Fs } fails { StoreError } {
@@ -191,15 +243,24 @@ pub fn exclude_from_history(mut store: Store, slug: str, keys: Vec<str>)
     for key in keys {
         if key.is_empty() || !seen.insert(key.clone()) { fail .Invalid }
     }
-    for resource in store.snapshot.resources {
-        if resource.slug == slug {
-            if resource.excluded == keys { return }
-            fail .Conflict
-        }
-    }
     let next = store.snapshot.clone()
-    next.resources.push(Collection { slug: slug.clone(), next_id: 1, records: [], excluded: keys.clone() })
+    let index = next.resources.find_index { resource => resource.slug == slug }
+    if index is .Some(i) {
+        let stored = next.resources[i].excluded
+        if stored.len() == keys.len() && (stored.all { key => seen.contains(key) }) { return }
+        if !next.resources[i].records.is_empty() { fail .Conflict }
+        next.resources[i].excluded = keys.clone()
+    } else {
+        next.resources.push(Collection { slug: slug.clone(), next_id: 1, records: [], excluded: keys.clone() })
+    }
     publish(mut store, move next)?
+}
+
+pub fn excluded_fields(store: Store, slug: str) -> Vec<str> {
+    for resource in store.snapshot.resources {
+        if resource.slug == slug { return resource.excluded.clone() }
+    }
+    []
 }
 
 pub fn withheld_changes(store: Store, slug: str, id: u64, change: u64) -> Vec<str> {
@@ -217,9 +278,10 @@ pub fn withheld_changes(store: Store, slug: str, id: u64, change: u64) -> Vec<st
 
 /// Creates with (0, 0) or replaces the complete values of a specific revision.
 /// Validate and authorize values before handing them to the store.
-pub fn save_record(mut store: Store, slug: str, id: u64, revision: u64, values: Map<str, str>) -> Record
+pub fn save_record(mut store: Store, slug: str, id: u64, revision: u64, values: Map<str, str>,
+    actor: str = "", at: str = "") -> Record
     needs { std.sys.Fs } fails { StoreError } {
-    let item = Write { slug: slug.clone(), id, revision, values: values.clone() }
+    let item = Write { slug: slug.clone(), id, revision, values: values.clone(), actor: actor.clone(), at: at.clone() }
     let saved = save_records(mut store, [item])?
     saved[0].clone()
 }
@@ -229,6 +291,10 @@ pub struct Write {
     pub id: u64 = 0
     pub revision: u64 = 0
     pub values: Map<str, str>
+    /// Who made the change and when, in whole UTC seconds such as
+    /// 2027-01-01T08:00:00Z. Leave either empty if it is unknown.
+    pub actor: str = ""
+    pub at: str = ""
 }
 
 /// All-or-nothing creates and updates. Result rows follow input order.
@@ -241,7 +307,7 @@ pub fn save_records(mut store: Store, batch: Vec<Write>) -> Vec<Record>
     let seen: Set<str> = Set.new()
     let result: Vec<Record> = []
     for row in batch {
-        if row.slug.trim().is_empty() || (row.id == 0) != (row.revision == 0) { fail .Invalid }
+        if row.slug.trim().is_empty() || (row.id == 0) != (row.revision == 0) || !valid_time(row.at) { fail .Invalid }
         let index = next.resources.find_index { resource => resource.slug == row.slug } ?? next.resources.len()
         if row.id != 0 {
             // New collections are only appended. Check the original ID frontier
@@ -254,31 +320,39 @@ pub fn save_records(mut store: Store, batch: Vec<Write>) -> Vec<Record>
         if index == next.resources.len() {
             next.resources.push(Collection { slug: row.slug.clone(), next_id: 1, records: [] })
         }
-        result.push(put_record(mut next.resources[index], row.id, row.revision, row.values)?)
+        result.push(put_record(mut next.resources[index], row)?)
     }
     publish(mut store, move next)?
     result
 }
 
-priv fn put_record(mut resource: Collection, id: u64, revision: u64, values: Map<str, str>) -> Record
-    fails { StoreError } {
+priv fn put_record(mut resource: Collection, row: Write) -> Record fails { StoreError } {
+    let id = row.id
+    let revision = row.revision
+    let values = row.values
     if id == 0 {
         if resource.next_id == std.u64.MAX { fail .Invalid }
         let withheld = resource.excluded.filter { key => values.contains(key) }
-        let created = StoredRevision { id: resource.next_id, revision: 1, values: values.clone(), withheld }
+        let created = StoredRevision {
+            id: resource.next_id, revision: 1, values: values.clone(), withheld,
+            actor: row.actor.clone(), at: row.at.clone(),
+        }
         resource.next_id += 1
         resource.records.push([created.clone()])
         return as_record(created)
     }
     for versions in mut resource.records {
         if versions[0].id == id {
-            if versions.len() != revision { fail .Conflict }
+            if versions.len() != revision || in_trash(versions) { fail .Conflict }
             let withheld: Vec<str> = []
             for key in resource.excluded {
                 let old = versions[revision - 1].values.remove(key)
                 if old != values.lookup(key) { withheld.push(key.clone()) }
             }
-            let updated = StoredRevision { id, revision: revision + 1, values: values.clone(), withheld }
+            let updated = StoredRevision {
+                id, revision: revision + 1, values: values.clone(), withheld,
+                actor: row.actor.clone(), at: row.at.clone(),
+            }
             versions.push(updated.clone())
             return as_record(updated)
         }
@@ -286,10 +360,29 @@ priv fn put_record(mut resource: Collection, id: u64, revision: u64, values: Map
     fail .Conflict
 }
 
-/// Checks every (id, revision) pair before publishing any deletes. The caller
-/// authorizes each selected row. Selection values are never written.
+/// Erases records and their history, whether live or in the trash. This and the
+/// two functions below check every (id, revision) pair before publishing any
+/// change. The caller authorizes each selected row. Selection values are never written.
 pub fn delete_records(mut store: Store, slug: str, selection: Vec<Record>)
     needs { std.sys.Fs } fails { StoreError } {
+    change_records(mut store, slug, selection, "", "", "")?
+}
+
+/// Moves live records to the trash. This adds a revision, so a form opened
+/// earlier conflicts even after the record is restored.
+pub fn trash_records(mut store: Store, slug: str, selection: Vec<Record>, actor: str = "", at: str = "")
+    needs { std.sys.Fs } fails { StoreError } {
+    change_records(mut store, slug, selection, "trashed", actor, at)?
+}
+
+pub fn restore_records(mut store: Store, slug: str, selection: Vec<Record>, actor: str = "", at: str = "")
+    needs { std.sys.Fs } fails { StoreError } {
+    change_records(mut store, slug, selection, "restored", actor, at)?
+}
+
+priv fn change_records(mut store: Store, slug: str, selection: Vec<Record>, event: str, actor: str, at: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    if !valid_time(at) { fail .Invalid }
     if slug.trim().is_empty() || selection.is_empty() { fail .Invalid }
     let expected: Map<u64, u64> = Map.new()
     for item in selection {
@@ -299,14 +392,26 @@ pub fn delete_records(mut store: Store, slug: str, selection: Vec<Record>)
     let next = store.snapshot.clone()
     let .Some(index) = next.resources.find_index { resource => resource.slug == slug } else { fail .Conflict }
     let found: u64 = 0
-    for versions in next.resources[index].records {
-        if expected.lookup(versions[0].id) is .Some(revision) {
-            if versions.len() != revision { fail .Conflict }
-            found += 1
-        }
+    let excluded = next.resources[index].excluded.clone()
+    for versions in mut next.resources[index].records {
+        let .Some(revision) = expected.lookup(versions[0].id) else { continue }
+        if versions.len() != revision { fail .Conflict }
+        found += 1
+        if event.is_empty() { continue }
+        if in_trash(versions) != (event == "restored") { fail .Conflict }
+        let marker = versions[revision - 1].clone()
+        marker.revision = revision + 1
+        marker.withheld.clear()
+        marker.event = event.clone()
+        marker.actor = actor.clone()
+        marker.at = at.clone()
+        for key in excluded { let _ = versions[revision - 1].values.remove(key) }
+        versions.push(move marker)
     }
     if found != selection.len() { fail .Conflict }
-    next.resources[index].records.retain { versions => !expected.contains(versions[0].id) }
+    if event.is_empty() {
+        next.resources[index].records.retain { versions => !expected.contains(versions[0].id) }
+    }
     publish(mut store, move next)?
 }
 

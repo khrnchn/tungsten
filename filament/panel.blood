@@ -15,6 +15,10 @@ pub struct Resource {
     pub admins_only: bool = false
     pub read_only: bool = false
     pub allow_delete: bool = true
+    /// Deleting moves records to a trash that administrators can restore from.
+    pub soft_delete: bool = false
+    /// Fields whose old values are never kept. See protect_history.
+    pub history_excludes: Vec<str> = []
     pub scope_key: str = ""
     pub scope_value: str = ""
 }
@@ -68,6 +72,10 @@ pub fn Panel.valid(panel: Panel) -> bool {
         for key in r.parents.keys_view() {
             let slug = r.parents.get(key) ?? ""
             if !names.contains(key) || panel.resource(slug).is_none() || slug == r.slug { return false }
+        }
+        let excluded: Set<str> = Set.new()
+        for key in r.history_excludes {
+            if !names.contains(key) || !excluded.insert(key.clone()) { return false }
         }
         let actions: Set<str> = Set.new()
         for a in r.actions {
@@ -142,13 +150,18 @@ priv fn display_rows(app: Application, r: Resource, session: Session) -> Vec<Rec
 }
 
 // Restrict deletion even if the referring resource is not visible to the actor.
-priv fn referenced(app: Application, r: Resource, selected: Vec<Record>) -> bool {
+// Permanent deletion must also count links from the trash, since those can be restored.
+priv fn referenced(app: Application, r: Resource, selected: Vec<Record>, include_trash: bool = false) -> bool {
     let ids: Set<str> = Set.new()
     for row in selected { let _ = ids.insert("${row.id}") }
     for child in app.panel.resources {
         for key in child.parents.keys_view() {
             if (child.parents.get(key) ?? "") != r.slug { continue }
             for row in rows(app.store, child.slug) {
+                if ids.contains(row.values.get(key) ?? "") { return true }
+            }
+            if !include_trash { continue }
+            for row in trashed_rows(app.store, child.slug) {
                 if ids.contains(row.values.get(key) ?? "") { return true }
             }
         }

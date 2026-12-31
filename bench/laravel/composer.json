@@ -1,0 +1,14 @@
+{
+    "name": "tungsten/bench-laravel",
+    "description": "Eloquent and PDO contenders for the Tungsten ORM benchmark",
+    "license": "MIT",
+    "require": {
+        "php": "^8.5",
+        "illuminate/database": "13.50.0"
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "classmap-authoritative": true,
+        "platform": { "php": "8.5.14" }
+    }
+}

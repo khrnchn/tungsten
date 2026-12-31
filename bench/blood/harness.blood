@@ -1,0 +1,143 @@
+/// Timing, parameters and output shared by the Blood contenders.
+namespace bench.harness
+
+pub const ABOUT: str = "Blood 0.0.28, sql.sqlite, bsqlite"
+
+/// The parameter sequence every contender shares.
+@derive(Copy)
+pub struct Rng { state: i64 = 1 }
+
+pub fn Rng.next(mut r: Rng) -> i64 {
+    r.state = r.state * 48271 % 2147483647
+    r.state
+}
+
+/// The two random numbers of one operation, and the arguments each workload derives from them.
+@derive(Copy)
+pub struct Draw { a: i64, b: i64 }
+
+pub fn Rng.draw(mut r: Rng) -> Draw {
+    let a = r.next()
+    Draw { a, b: r.next() }
+}
+
+pub fn Draw.id(d: Draw) -> i64 { 1 + d.a % 20000 }
+pub fn Draw.low(d: Draw) -> i64 { 5 + d.a % 40 }
+pub fn Draw.high(d: Draw) -> i64 { d.low() + 40 }
+pub fn Draw.offset(d: Draw) -> i64 { d.b % 40 * 25 }
+pub fn Draw.eager_after(d: Draw) -> i64 { d.a % 19975 }
+pub fn Draw.read_after(d: Draw) -> i64 { d.a % 19000 }
+pub fn Draw.price(d: Draw) -> f64 { (500 + d.b % 9500).to_f64() / 100.0 }
+
+pub struct NewBook {
+    title: str
+    author_id: i64
+    price: f64
+    in_print: bool
+    published: str
+}
+
+pub fn Draw.book(d: Draw) -> NewBook {
+    NewBook {
+        title: "New book ${d.a}",
+        author_id: 1 + d.a % 1000,
+        price: d.price(),
+        in_print: d.b % 2 == 0,
+        published: "2024-01-15",
+    }
+}
+
+pub fn Draw.books(d: Draw) -> Vec<NewBook> {
+    let books = Vec.with_capacity<NewBook>(1000)
+    for i in 0i64..1000 { books.push(Draw { a: d.a + i, b: d.b + i }.book()) }
+    books
+}
+
+/// Nanosecond samples and the checksum of one "workload:warmup:ops" step.
+pub struct Step {
+    workload: str
+    warmup: u64
+    ops: u64
+    sum: i64 = 0
+    ns: Vec<u64> = []
+}
+
+pub fn Step.parse(text: str) -> Step fails { std.Malformed, std.Overflow, NotFound } {
+    let parts = text.split(":")
+    Step {
+        workload: parts.get(0)?,
+        warmup: std.num.parse_u64(parts.get(1)?)?,
+        ops: std.num.parse_u64(parts.get(2)?)?,
+    }
+}
+
+/// Run `op` for every warmup and timed operation. `prepare` builds the arguments off the clock.
+pub fn Step.time<A>(
+    mut step: Step,
+    prepare: Draw -> A from { prepare },
+    op: A -> i64 from { op } fails E,
+) fails { E } {
+    let rng = Rng {}
+    step.ns.reserve(step.ops)
+    for i in 0..step.warmup + step.ops {
+        let args = prepare(rng.draw())
+        let start = std.perf.now_ns()
+        step.sum += op(args)?
+        let end = std.perf.now_ns()
+        if i >= step.warmup { step.ns.push(end - start) }
+    }
+}
+
+pub fn Step.json(step: Step) -> str {
+    let out = "{\"workload\":\"${step.workload}\",\"sum\":${step.sum},\"ns\":["
+    for i in 0..step.ns.len() {
+        if i > 0 { out.push(",") }
+        std.text.push_u64(mut out, step.ns[i])
+    }
+    out.push("]}\n")
+    out
+}
+
+/// The current time in the format the database uses.
+pub fn now() -> str needs { std.sys.Clock } {
+    std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%F %T")
+}
+
+/// Rows written by this run carry the current time, so they all print as "now".
+pub fn stamp(timestamp: str) -> str {
+    if timestamp.len() == 19 && timestamp > "2026" { "now" } else { timestamp.clone() }
+}
+
+/// A price in whole cents, for the transcript.
+pub fn cents(price: f64) -> i64 { std.f64.round(price * 100.0).to_i64() }
+
+/// Print the results of a fixed list of operations, for comparison with the other contenders.
+/// `run` returns the lines of one workload and `find` the line of one book.
+pub fn transcript(
+    run: (str, Draw) -> Vec<str> from { run } fails E,
+    find: i64 -> str from { find } fails E,
+) needs { std.sys.Stdio } fails { E, std.sys.IoError, std.Malformed, std.Overflow, NotFound } {
+    let out = ""
+    let rng = Rng {}
+    let draw = Draw { a: 0, b: 0 }
+    for _ in 0..5 {
+        draw = rng.draw()
+        for workload in ["find", "page", "count", "eager", "update"] {
+            push_lines(mut out, workload, run(workload, draw)?)
+        }
+        push_lines(mut out, "updated", [find(draw.id())?])
+        let id = run("insert", draw)?
+        push_lines(mut out, "insert", id)
+        push_lines(mut out, "inserted", [find(std.num.parse_i64(id.get(0)?)?)?])
+    }
+    push_lines(mut out, "read", run("read", draw)?)
+    let id = run("insert_many", draw)?
+    push_lines(mut out, "insert_many", id)
+    push_lines(mut out, "inserted", [find(std.num.parse_i64(id.get(0)?)?)?])
+    push_lines(mut out, "count", run("count", draw)?)
+    std.sys.Stdio.write_out(out)?
+}
+
+fn push_lines(mut out: str, label: str, lines: Vec<str>) {
+    for line in lines { out.push("$label|$line\n") }
+}

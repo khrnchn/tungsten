@@ -1,0 +1,163 @@
+/// Hand-written SQL on `sql.sqlite`, the floor for any Blood ORM.
+namespace bench.raw
+
+/// SQLite stores a whole-number `numeric` as an integer, which `sql` does not decode as `f64`.
+@derive(Copy)
+pub struct Price { amount: f64 }
+
+impl sql.FromVal for Price {
+    fn from_val(v: sql.Val) -> Price fails { sql.Error } {
+        match v {
+            .Real(x) => Price { amount: x },
+            .Int(x) => Price { amount: x.to_f64() },
+            _ => fail sql.Error.Decode,
+        }
+    }
+}
+
+@derive(sql.Row)
+pub struct Book {
+    id: i64
+    title: str
+    author_id: i64
+    price: Price
+    in_print: bool
+    published: str
+    created_at: str
+    updated_at: str
+}
+
+@derive(sql.Row)
+pub struct BookWithAuthor {
+    id: i64
+    title: str
+    author_id: i64
+    price: Price
+    in_print: bool
+    published: str
+    created_at: str
+    updated_at: str
+    author_name: str
+    author_country: str
+    author_created_at: str
+    author_updated_at: str
+}
+
+@derive(Copy, sql.Row)
+pub struct NewId { id: i64 }
+
+fn find(id: i64) -> Book needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM books WHERE id = $id".query_one<Book>()?
+}
+
+fn page(low: i64, high: i64, offset: i64) -> Vec<Book> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM books WHERE in_print = 1 AND price BETWEEN $low AND $high ORDER BY title LIMIT 25 OFFSET $offset"
+        .query_as<Book>()?
+}
+
+fn count(low: i64, high: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM books WHERE in_print = 1 AND price BETWEEN $low AND $high".scalar<i64>()?
+}
+
+/// The limit is inside the subquery because bsqlite sorts the whole table for a plain ordered join.
+fn eager(after: i64) -> Vec<BookWithAuthor> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT books.*, authors.name AS author_name, authors.country AS author_country,
+            authors.created_at AS author_created_at, authors.updated_at AS author_updated_at
+        FROM (SELECT * FROM books WHERE id > $after ORDER BY id LIMIT 25) AS books
+        JOIN authors ON authors.id = books.author_id ORDER BY books.id
+    """.query_as<BookWithAuthor>()?
+}
+
+fn read(after: i64) -> Vec<Book> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM books WHERE id > $after ORDER BY id LIMIT 1000".query_as<Book>()?
+}
+
+fn update(id: i64, price: f64) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = bench.harness.now()
+    sql"UPDATE books SET price = $price, updated_at = $now WHERE id = $id".exec()?
+}
+
+fn insert(book: bench.harness.NewBook) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = bench.harness.now()
+    sql"""
+        INSERT INTO books (title, author_id, price, in_print, published, created_at, updated_at)
+        VALUES (${book.title}, ${book.author_id}, ${book.price}, ${book.in_print}, ${book.published}, $now, $now)
+        RETURNING id
+    """.returning_one<NewId>()?.id
+}
+
+fn insert_many(books: [bench.harness.NewBook]) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx { mut tx: sql.Tx =>
+        let id = 0
+        provide { sql.InTx(tx.id()) } {
+            for book in books { id = insert(book)? }
+        }
+        id
+    }?
+}
+
+fn bench(mut step: bench.harness.Step) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    match step.workload {
+        "find" => step.time({ d => d.id() }, { id => find(id)?.id })?,
+        "page" => step.time({ d => d }, { d => last(page(d.low(), d.high(), d.offset())?) })?,
+        "count" => step.time({ d => d }, { d => count(d.low(), d.high())? })?,
+        "eager" => step.time({ d => d.eager_after() }, { after => {
+            let books = eager(after)?
+            books.len().to_i64() + books[books.len() - 1].id
+        } })?,
+        "read" => step.time({ d => d.read_after() }, { after => last(read(after)?) })?,
+        "update" => step.time({ d => d }, { d => update(d.id(), d.price())? })?,
+        "insert" => step.time({ d => d.book() }, { book => insert(book)? })?,
+        "insert_many" => step.time({ d => d.books() }, { books => insert_many(books)? })?,
+        _ => fail sql.Error.Usage,
+    }
+}
+
+fn last(books: Vec<Book>) -> i64 { books.len().to_i64() + books[books.len() - 1].id }
+
+fn Book.cells(b: Book) -> str {
+    let in_print: i64 = if b.in_print { 1 } else { 0 }
+    let created = bench.harness.stamp(b.created_at)
+    let updated = bench.harness.stamp(b.updated_at)
+    "${b.id}|${b.title}|${b.author_id}|${bench.harness.cents(b.price.amount)}|$in_print|${b.published}|$created|$updated"
+}
+
+fn BookWithAuthor.cells(b: BookWithAuthor) -> str {
+    let BookWithAuthor { id, title, author_id, price, in_print, published, created_at, updated_at, .. } = b.clone()
+    let book = Book { id, title, author_id, price, in_print, published, created_at, updated_at }
+    "${book.cells()}|${b.author_id}|${b.author_name}|${b.author_country}|${b.author_created_at}|${b.author_updated_at}"
+}
+
+fn lines(workload: str, d: bench.harness.Draw) -> Vec<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    match workload {
+        "find" => [find(d.id())?.cells()],
+        "page" => page(d.low(), d.high(), d.offset())?.map { b => b.cells() },
+        "count" => ["${count(d.low(), d.high())?}"],
+        "eager" => eager(d.eager_after())?.map { b => b.cells() },
+        "read" => read(d.read_after())?.map { b => b.cells() },
+        "update" => ["${update(d.id(), d.price())?}"],
+        "insert" => ["${insert(d.book())?}"],
+        "insert_many" => ["${insert_many(d.books())?}"],
+        _ => fail sql.Error.Usage,
+    }
+}
+
+pub fn main() fails { sql.Error, std.sys.IoError, std.Malformed, std.Overflow, NotFound } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        provide { sql.sqlite.Open(args[1], .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("cache_size = -16000")?
+            if args[0] == "bench" {
+                std.sys.Stdio.write_out("{\"about\":\"${bench.harness.ABOUT}\"}\n")?
+                for i in 2..args.len() {
+                    let step = bench.harness.Step.parse(args[i])?
+                    bench(mut step)?
+                    std.sys.Stdio.write_out(step.json())?
+                }
+            } else {
+                bench.harness.transcript({ workload, d => lines(workload, d)? }, { id => find(id)?.cells() })?
+            }
+        }
+    }
+}

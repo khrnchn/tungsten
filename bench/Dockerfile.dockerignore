@@ -1,0 +1,10 @@
+*
+!workspace.blood
+!package.lock
+!bench
+!filament
+!marrow
+bench/out
+**/.blood
+**/node_modules
+**/vendor

@@ -1,0 +1,11 @@
+[
+    { "id": "eloquent", "name": "Eloquent", "command": ["php", "/bench/laravel/eloquent.php"] },
+    { "id": "drizzle-node", "name": "Drizzle, Node", "command": ["node", "/bench/drizzle/drizzle.ts"] },
+    { "id": "drizzle-node-prepared", "name": "Drizzle prepared, Node", "command": ["node", "/bench/drizzle/drizzle-prepared.ts"] },
+    { "id": "drizzle-bun", "name": "Drizzle, Bun", "command": ["bun", "/bench/drizzle/drizzle.ts"] },
+    { "id": "drizzle-bun-prepared", "name": "Drizzle prepared, Bun", "command": ["bun", "/bench/drizzle/drizzle-prepared.ts"] },
+    { "id": "sql-php", "name": "Raw SQL, PDO", "command": ["php", "/bench/laravel/pdo.php"] },
+    { "id": "sql-node", "name": "Raw SQL, better-sqlite3", "command": ["node", "/bench/drizzle/raw.ts"] },
+    { "id": "sql-bun", "name": "Raw SQL, bun:sqlite", "command": ["bun", "/bench/drizzle/raw.ts"] },
+    { "id": "sql-blood", "name": "Raw SQL, Blood", "command": ["/bench/blood/raw"] }
+]

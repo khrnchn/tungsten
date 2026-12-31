@@ -1,0 +1,160 @@
+namespace filament
+
+/// A link may be cleared or set from the parent only if the child may exist without it.
+priv fn optional_link(child: Resource, key: str) -> bool {
+    for f in child.fields {
+        if f.name == key { return !f.mandatory && !f.locked && f.saved && !f.multi() }
+    }
+    false
+}
+
+/// Move a table rendered for `base` onto another page. Its list state is read
+/// back from parameters that start with `prefix`, and `others` keeps the state
+/// of the remaining tables on that page. Links to records are not changed.
+// Escaped cell text cannot contain a quote, so these markers only match real attributes.
+priv fn embed_table(html: str, base: str, path: str, anchor: str, prefix: str, others: Map<str,str>) -> str {
+    let out = ""
+    let links = html.split("href=\"$base")
+    for i in 0..links.len() {
+        let part = links[i]
+        if i == 0 {
+            out.push(part)
+            continue
+        }
+        let end = part.find("\"") ?? 0
+        let own = part[0..end].clone()
+        if !own.is_empty() && !own.starts_with("?") {
+            out.push("href=\"$base$part")
+            continue
+        }
+        let url = "$path?"
+        for key in others.keys_view() {
+            std.url.push_query(mut url, key, others.get(key) ?? "")
+            url.push("&")
+        }
+        if !own.is_empty() {
+            let query = own[1..].clone().replace("&amp;", "&")
+            let state = params_of(query) ?? []
+            for key in state.keys_view() {
+                std.url.push_query(mut url, "$prefix$key", state.get(key) ?? "")
+                url.push("&")
+            }
+        }
+        out.push("href=\"${esc(url[0..url.len() - 1].clone())}$anchor${part[end..]}")
+    }
+    let filters = out.split("method=\"get\" action=\"$base\"")
+    let result = filters[0].clone()
+    for i in 1..filters.len() {
+        let end = filters[i].find("</form>") ?? 0
+        result.push("method=\"get\" action=\"$path$anchor\"")
+        let controls = filters[i][0..end].clone()
+        result.push(controls.replace(" name=\"", " name=\"$prefix"))
+        for key in others.keys_view() { result.push(hidden(key, others.get(key) ?? "")) }
+        result.push(filters[i][end..])
+    }
+    result
+}
+
+/// One table for each relationship that points at this record.
+priv fn related(app: Application, r: Resource, s: Session, row: Record, params: Map<str,str>) -> str {
+    let prefixes: Vec<str> = []
+    for child in app.panel.resources {
+        for key in child.parents.keys_view() {
+            if child.allowed(s) && child.parents.lookup(key) == .Some(r.slug.clone()) { prefixes.push("${child.slug}.$key.") }
+        }
+    }
+    let path = "${r.base()}/${row.id}"
+    let out = ""
+    for child in app.panel.resources {
+        if !child.allowed(s) { continue }
+        for key in child.parents.keys_view() {
+            if child.parents.lookup(key) != .Some(r.slug.clone()) { continue }
+            let relation = "${child.slug}.$key"
+            let prefix = "$relation."
+            let own: Map<str,str> = []
+            let others: Map<str,str> = []
+            for name in params.keys_view() {
+                let value = params.get(name) ?? ""
+                if name.starts_with(prefix) {
+                    own.insert(name[prefix.len()..].clone(), value)
+                } else {
+                    for known in prefixes {
+                        if name.starts_with(known) { others.insert(name.clone(), value.clone()) }
+                    }
+                }
+            }
+            // Compare stored identifiers. Displayed rows hold parent titles instead.
+            let linked: Set<u64> = Set.new()
+            for item in visible_rows(app, child, s) {
+                let value = item.values.get(key) ?? ""
+                if value == "${row.id}" || list_of(value).contains("${row.id}") { let _ = linked.insert(item.id) }
+            }
+            let items = display_rows(app, child, s)
+            items.retain { item => linked.contains(item.id) }
+            let title = child.plural.clone()
+            for f in child.fields {
+                if f.name == key && child.parents.len() > 1 { title.push(" (${f.label})") }
+            }
+            let tools = ""
+            let access = TableAccess { writable: child.writable(s) }
+            if child.writable(s) && optional_link(child, key) {
+                access.bulk = "<div class=\"ft-acts\"><button formaction=\"$path/detach/$relation\">Detach selected</button></div>"
+                tools.push("<a class=\"btn\" href=\"$path/attach/$relation\">Attach</a>")
+            }
+            tools.push(create_link(child, s, "?$key=${row.id}"))
+            let columns = child.columns.filter { c => c.name != key }
+            // An inline edit would leave this page for the full list.
+            for c in mut columns { c.can_edit = false }
+            let table = render_table(columns, items, own, child.base(), s.csrf, access, schema(app, child, s))
+            out.push("<section class=\"relation\" id=\"$relation\"><div class=\"head\"><h2>${esc(title)}</h2><div class=\"controls\">$tools</div></div>")
+            out.push(embed_table(table, child.base(), path, "#$relation", prefix, others))
+            out.push("</section>")
+        }
+    }
+    out
+}
+
+/// GET lists records without a parent. POST links or unlinks the selected ones.
+/// Only the child changes, so this needs write access to it and not to the parent.
+priv fn link_page(mut app: Application, r: Resource, s: Session, row: Record, relation: str, attach: bool,
+    params: Map<str,str>, post: bool) -> http.Response needs { std.sys.Fs } {
+    let names = relation.split(".")
+    if names.len() != 2 { return http.Response.status(404) }
+    let key = names[1]
+    let .Some(child) = app.panel.resource(names[0]) else { return http.Response.status(404) }
+    if child.parents.lookup(key) != .Some(r.slug.clone()) { return http.Response.status(404) }
+    if !child.writable(s) || !optional_link(child, key) { return denied(app.panel, s) }
+    let parent = "${r.base()}/${row.id}"
+    let path = "$parent/${if attach { "attach" } else { "detach" }}/$relation"
+    if !post {
+        if !attach { return http.Response.status(405) }
+        let free: Set<u64> = Set.new()
+        for item in visible_rows(app, child, s) {
+            if (item.values.get(key) ?? "").is_empty() { let _ = free.insert(item.id) }
+        }
+        let items = display_rows(app, child, s)
+        items.retain { item => free.contains(item.id) }
+        let bulk = "<div class=\"ft-acts\"><button formaction=\"$path\">Attach selected</button></div>"
+        let columns = child.columns.filter { c => c.name != key }
+        // An inline edit would leave this page for the full list.
+        for c in mut columns { c.can_edit = false }
+        let table = render_table(columns, items, params, child.base(), s.csrf, TableAccess { bulk }, schema(app, child, s))
+        let back = "<a class=\"btn\" href=\"$parent\">Back to record</a>"
+        let title = "Attach ${child.plural} to ${record_title(r, row)}"
+        return page(200, shell(app.panel, s, r.slug, title, back, embed_table(table, child.base(), path, "", "", [])))
+    }
+    let current = if attach { "" } else { "${row.id}" }
+    let changes: Map<str,str> = []
+    changes.insert(key.clone(), if attach { "${row.id}" } else { "" })
+    let batch = plan_batch(app, child, s, params, changes, [], { item =>
+        if (item.values.get(key) ?? "") == current { "" }
+        else if attach { "It is already attached to a record." }
+        else { "It is not attached to this record." }
+    })
+    if !batch.refused.is_empty() {
+        return refused_batch(app, r, s, batch, if attach { "Attach selection" } else { "Detach selection" }, path, parent)
+    }
+    if batch.writes.is_empty() { return problem(app.panel, s, 422, "Select at least one record.") }
+    let _ = save_records(mut app.store, batch.writes) catch { e => return failed_write(app.panel, s, e) }
+    redirect("$parent?done=${if attach { "attached" } else { "detached" }}")
+}

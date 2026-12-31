@@ -1,10 +1,11 @@
 namespace filament
 
-@derive(Copy)
 pub struct TableAccess {
     pub writable: bool = false
     pub deletable: bool = false
     pub exportable: bool = false
+    // Trusted submit buttons for the selected rows. Each sets its own formaction.
+    pub bulk: str = ""
 }
 
 priv fn table_param(mut url: str, key: str, value: str) {
@@ -202,7 +203,7 @@ pub fn render_table(
     cols: Vec<Column>, rows: Vec<Record>, params: Map<str,str>, base: str,
     csrf: str, access: TableAccess, fields: Vec<Field> = [],
 ) -> str {
-    let selectable = access.deletable || access.exportable
+    let selectable = access.deletable || access.exportable || !access.bulk.is_empty()
     let page = select_table(cols, rows, params)
     let html = "<section class=\"ft-table\" aria-label=\"Records\">"
     html.push(table_controls(cols, rows, fields, page, base, access.exportable))
@@ -246,7 +247,7 @@ pub fn render_table(
     }
     html.push("</tbody></table></div>")
     if selectable {
-        html.push("<div class=\"ft-selected\">")
+        html.push("<div class=\"ft-selected\">${access.bulk}")
         if access.exportable { html.push("<button type=\"submit\" formaction=\"${esc(base)}/bulk/export\">Export selected</button>") }
         if access.deletable { html.push("<button class=\"ft-delete\" type=\"submit\">Delete selected</button>") }
         html.push("</div></form>")

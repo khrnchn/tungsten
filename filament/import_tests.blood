@@ -1,0 +1,129 @@
+namespace filament
+
+priv fn import_fixture() -> Application needs { std.sys.Fs } fails { StoreError } {
+    let clients = Resource {
+        slug: "clients", title: "name", singular: "client", plural: "clients",
+        fields: [field("name", "Name", "text").required(), field("team", "Team", "text")],
+        columns: [column("name", "Name")], scope_key: "team", scope_value: "Open",
+    }
+    let jobs = Resource {
+        slug: "jobs", title: "name", singular: "job", plural: "jobs", importable: true,
+        fields: [
+            field("name", "Job name", "text").required(),
+            field("client", "Client", "select").required(),
+            field("state", "State", "select").options(["a", "b"]).option_labels(["Active", "Blocked"]).default_value("a"),
+            field("paid", "Paid", "toggle"),
+            field("fee", "Fee", "number"),
+            field("stamp", "Stamp", "text").readonly(),
+            field("key", "Key", "password"),
+        ],
+        columns: [column("name", "Job"), column("client", "Client"), column("fee", "Fee")],
+        parents: panel_values("client=clients"),
+    }
+    let store = load_store("import.json")?
+    let _ = save_records(mut store, [
+        Write { slug: "clients", values: panel_values("name=Teras&team=Open") },
+        Write { slug: "clients", values: panel_values("name=Twin&team=Open") },
+        Write { slug: "clients", values: panel_values("name=Twin&team=Open") },
+        Write { slug: "clients", values: panel_values("name=Hidden&team=Private") },
+    ])?
+    Application { panel: Panel { brand: "Import", resources: [clients, jobs] }, store }
+}
+
+priv fn csv_input(text: str) -> Map<str,str> {
+    let input: Map<str,str> = []
+    input.insert("csv", text.clone())
+    input
+}
+
+test "import maps headers, previews and saves every row" {
+    provide { std.sys.MemFs } {
+        let app = import_fixture()?
+        let editor = panel_actor("Editor")
+        let path = "/admin/jobs/import"
+        assert dispatch(mut app, editor, "/admin/clients/import", false, []).status == 404
+        assert dispatch(mut app, panel_actor("Viewer"), path, false, []).status == 403
+        assert dispatch(mut app, editor, "$path/run", false, []).status == 405
+        assert panel_body(dispatch(mut app, editor, "/admin/jobs", false, [])).contains("href=\"$path\"")
+        assert panel_body(dispatch(mut app, editor, path, false, [])).contains("name=\"csv\"")
+        let input = csv_input(" JOB NAME ,client,State,Paid,Fee,Stamp,Notes\r\n\"Maps, \"\"new\"\"\",Teras,Blocked,Yes,'-5,Forged,x\r\n<b>,Teras,,no,7,,\r\n")
+        let preview = dispatch(mut app, editor, path, true, input)
+        let html = panel_body(preview)
+        assert preview.status == 200 && html.contains("Import 2 jobs") && html.contains("&lt;b&gt;") && !html.contains("<b>")
+        assert html.contains("name=\"map.6\"") && !html.contains("value=\"stamp\"") && !html.contains("value=\"key\"")
+        assert rows(app.store, "jobs").is_empty()
+        assert panel_body(dispatch(mut app, editor, path, true, panel_values("csv=Name%0Ax&edit=1"))).contains("<textarea")
+        assert dispatch(mut app, panel_actor("Viewer"), "$path/run", true, input).status == 403
+        assert dispatch(mut app, editor, "$path/run", true, input).status == 303
+        let saved = rows(load_store("import.json")?, "jobs")
+        assert saved.len() == 2 && saved[0].values.get("name")? == "Maps, \"new\""
+        assert saved[0].values.get("client")? == "1" && saved[0].values.get("state")? == "b"
+        assert saved[0].values.get("paid")? == "1" && saved[0].values.get("fee")? == "-5" && !saved[0].values.contains("stamp")
+        assert saved[1].values.get("state")? == "" && saved[1].values.get("paid")? == "0"
+        // An exported table can be imported again.
+        let copy = panel_body(dispatch(mut app, editor, "/admin/jobs/export", false, []))
+        assert dispatch(mut app, editor, "$path/run", true, csv_input(copy)).status == 303
+        let copied = rows(app.store, "jobs")
+        assert copied.len() == 4 && copied[3].values.get("fee")? == "-5" && copied[3].values.get("state")? == "a"
+    }
+}
+
+test "import reports each bad row and saves nothing" {
+    provide { std.sys.MemFs } {
+        let app = import_fixture()?
+        let editor = panel_actor("Editor")
+        let run = "/admin/jobs/import/run"
+        let bad = dispatch(mut app, editor, run, true,
+            csv_input("name,client,fee,state\nGood,Teras,1,a\n,Teras,x,z\n\nTwo,Twin,1,a\nThree,Hidden,1,a\nFour,1,1,a\nFive,Teras\n"))
+        let html = panel_body(bad)
+        assert bad.status == 422 && !html.contains("formaction=\"$run\"")
+        assert html.contains("Row 3, Job name: Job name is required.") && html.contains("Row 3, Fee: Enter a whole number.")
+        assert html.contains("Row 3, State: Choose one") && html.contains("Row 5, Client: More than one record is titled “Twin”.")
+        assert html.contains("Row 6, Client: No record is titled “Hidden”.") && html.contains("Row 7, Client: No record is titled “1”.")
+        assert html.contains("Row 8: Expected 4 cells but found 2.") && !html.contains("Row 2,")
+        let twice = csv_input("name,client,extra\nA,Teras,B\n")
+        for slot in ["map.0", "map.2"] { twice.insert(slot.clone(), "name") }
+        twice.insert("map.1", "client")
+        assert panel_body(dispatch(mut app, editor, run, true, twice)).contains("Another column already fills this field.")
+        twice.insert("map.2", "stamp")
+        assert panel_body(dispatch(mut app, editor, run, true, twice)).contains("Choose one of the available fields.")
+        assert panel_body(dispatch(mut app, editor, run, true, csv_input("name\n\"open"))).contains("never closed")
+        assert panel_body(dispatch(mut app, editor, run, true, csv_input("name,client\n"))).contains("no rows below")
+        assert panel_body(dispatch(mut app, editor, run, true, csv_input("foo\nbar"))).contains("No column matches")
+        let many = "name,client\n"
+        for _ in 0..501 { many.push("A,Teras\n") }
+        assert panel_body(dispatch(mut app, editor, run, true, csv_input(many))).contains("at most 500 rows")
+        let large = "name,client\n"
+        while large.len() <= 40000 { large.push("A long enough name to reach the limit,Teras\n") }
+        assert panel_body(dispatch(mut app, editor, run, true, csv_input(large))).contains("at most 40 KB")
+        assert rows(app.store, "jobs").is_empty()
+    }
+}
+
+test "import resolves lists and refuses fields it cannot fill" {
+    provide { std.sys.MemFs } {
+        let app = import_fixture()?
+        app.panel.resources[1].fields = [
+            field("name", "Name", "text").required(),
+            field("client", "Clients", "select").multiple(),
+            field("size", "Sizes", "checkboxes").options(["s", "l"]).option_labels(["Small", "Large"]),
+            field("tags", "Tags", "tags"),
+            field("again", "Again", "text").same_as("name").unsaved(),
+            field("steps", "Steps", "repeater").schema([field("what", "What", "text")]),
+        ]
+        assert app.panel.valid()
+        let editor = Session { now: "2027-01-01T08:00:00Z", ..panel_actor("Editor") }
+        let good = csv_input("Name,Clients,Sizes,Tags,Steps\nA,Teras,\"Large, s\",\"x, y, x\",Dig\nB,,,\"[\"\"p\"\",\"\"q,r\"\"]\",\n")
+        let html = panel_body(dispatch(mut app, editor, "/admin/jobs/import", true, good))
+        assert html.contains("cannot be filled by an import") && html.contains("Import 2 jobs")
+        assert dispatch(mut app, editor, "/admin/jobs/import/run", true, good).status == 303
+        let saved = rows(app.store, "jobs")
+        assert saved[0].values.get("client")? == "[\"1\"]" && saved[0].values.get("size")? == "[\"l\",\"s\"]"
+        assert saved[0].values.get("tags")? == "[\"x\",\"y\"]" && saved[1].values.get("tags")? == "[\"p\",\"q,r\"]"
+        assert !saved[0].values.contains("again") && saved[0].values.get("steps")? == ""
+        assert record_origins(app.store, "jobs", 1)[0].actor == "Editor"
+        let bad = panel_body(dispatch(mut app, editor, "/admin/jobs/import/run", true, csv_input("Name,Clients,Sizes\nC,\"Teras, Twin, Nobody\",Huge\n")))
+        assert bad.contains("titled “Twin”") && bad.contains("titled “Nobody”") && bad.contains("Row 2, Sizes: Choose from")
+        assert rows(app.store, "jobs").len() == 2
+    }
+}

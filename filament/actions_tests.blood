@@ -166,3 +166,178 @@ test "panel actions check access and revision again on submit" {
         assert rows(app.store, "posts")[0].values.get("state")? == "Draft"
     }
 }
+
+priv fn release_fixture() -> Application needs { std.sys.Fs } fails { StoreError } {
+    let jobs = Resource {
+        slug: "jobs", title: "name", singular: "job", plural: "jobs",
+        fields: [
+            field("name", "Name", "text").required(),
+            field("team", "Team", "select").required().options(["Open", "Private"]),
+            field("state", "State", "select").required().options(["Active", "On hold", "Done"]).default_value("Active"),
+            field("reason", "Hold reason", "text").visible_when("state", "On hold").required().limit(20),
+            field("stamp", "Stamp", "text").readonly(),
+            field("secret", "Secret", "password"),
+            field("tag", "Tag", "text"),
+        ],
+        columns: [column("name", "Name").searchable()],
+        actions: [
+            action("hold", "Put on hold").set("state", "On hold").only_when("state", "Active").bulk()
+                .confirm("Work stops <now>.").destructive()
+                .ask(field("reason", "Why?", "text").required())
+                .ask(field("typed", "Type yes", "select").required().options(["yes"]).unsaved()),
+            action("finish", "Finish").set("state", "Done").set("stamp", "Checked").bulk(),
+            action("hide", "Hide").set("team", "Private").bulk(),
+            action("audit", "Audit").set("tag", "audited").bulk().admin_only(),
+            action("single", "Single").set("tag", "one"),
+        ],
+        scope_key: "team", scope_value: "Open", replicable: true, replicate_except: ["tag"],
+    }
+    let store = load_store("jobs.json")?
+    let _ = save_records(mut store, [
+        Write { slug: "jobs", values: panel_values("name=First&team=Open&state=Active&stamp=Old&secret=hunter2&tag=red") },
+        Write { slug: "jobs", values: panel_values("name=Second&team=Open&state=Active") },
+        Write { slug: "jobs", values: panel_values("name=Third&team=Open&state=Done") },
+        Write { slug: "jobs", values: panel_values("name=Hidden+job&team=Private&state=Active") },
+        Write { slug: "jobs", values: panel_values("name=&team=Open&state=Active") },
+    ])?
+    Application { panel: Panel { brand: "Jobs", resources: [jobs] }, store }
+}
+
+test "actions ask for input, set several fields and recheck their condition" {
+    provide { std.sys.MemFs } {
+        let app = release_fixture()?
+        assert app.panel.valid()
+        let editor = panel_actor("Editor")
+        let detail = panel_body(dispatch(mut app, editor, "/admin/jobs/1", false, []))
+        assert detail.contains("class=\"btn red\" href=\"/admin/jobs/1/action/hold\"") && !detail.contains("action/audit")
+        assert !panel_body(dispatch(mut app, editor, "/admin/jobs/3", false, [])).contains("action/hold")
+        let hold = "/admin/jobs/1/action/hold"
+        let ask = panel_body(dispatch(mut app, editor, hold, false, []))
+        assert ask.contains("Work stops &lt;now&gt;.") && ask.contains("name=\"reason\"") && ask.contains("class=\"btn red\"")
+        let empty = dispatch(mut app, editor, hold, true, panel_values("revision=1"))
+        assert empty.status == 422 && panel_body(empty).contains("Why? is required.")
+        assert dispatch(mut app, editor, hold, true, panel_values("revision=1&reason=Rain")).status == 422
+        // The resource limits this field more tightly than the action does.
+        let long = dispatch(mut app, editor, hold, true, panel_values("revision=1&typed=yes&reason=A+reason+with+too+many+characters"))
+        assert long.status == 422 && panel_body(long).contains("Use at most 20 characters.")
+        assert rows(app.store, "jobs")[0].revision == 1
+        let input = panel_values("revision=1&typed=yes&reason=Rain&state=Done&name=Forged")
+        assert dispatch(mut app, editor, hold, true, input).status == 303
+        let row = rows(app.store, "jobs")[0]
+        assert row.values.get("state")? == "On hold" && row.values.get("reason")? == "Rain"
+        assert row.values.get("name")? == "First" && !row.values.contains("typed")
+        assert dispatch(mut app, editor, hold, true, panel_values("revision=2&typed=yes&reason=Rain")).status == 409
+        assert dispatch(mut app, editor, "/admin/jobs/1/action/finish", true, panel_values("revision=2&stamp=Forged")).status == 303
+        assert rows(app.store, "jobs")[0].values.get("stamp")? == "Checked"
+        assert dispatch(mut app, editor, "/admin/jobs/1/edit", true, panel_values("revision=3&name=First&team=Open&state=Done&stamp=Forged")).status == 303
+        assert rows(app.store, "jobs")[0].values.get("stamp")? == "Checked"
+    }
+}
+
+test "bulk actions check every row and save all or nothing" {
+    provide { std.sys.MemFs } {
+        let app = release_fixture()?
+        let editor = Session { now: "2027-01-01T08:00:00Z", ..panel_actor("Editor") }
+        let list = panel_body(dispatch(mut app, editor, "/admin/jobs", false, []))
+        assert list.contains("formaction=\"/admin/jobs/bulk/ask/hold\"") && list.contains("name=\"row_1\"")
+        assert !list.contains("Delete selected") && !list.contains("ask/audit") && !list.contains("ask/single")
+        assert !panel_body(dispatch(mut app, panel_actor("Viewer"), "/admin/jobs", false, [])).contains("bulk/ask")
+        let ask = "/admin/jobs/bulk/ask/hold"
+        let run = "/admin/jobs/bulk/action/hold"
+        assert dispatch(mut app, panel_actor("Viewer"), ask, true, panel_values("row_1=1")).status == 403
+        assert dispatch(mut app, editor, "/admin/jobs/bulk/action/audit", true, panel_values("row_1=1")).status == 403
+        assert dispatch(mut app, editor, "/admin/jobs/bulk/action/single", true, panel_values("row_1=1")).status == 404
+        assert dispatch(mut app, editor, ask, true, []).status == 422
+        let preview = dispatch(mut app, editor, ask, true, panel_values("row_1=1&row_2=1"))
+        assert preview.status == 200 && panel_body(preview).contains("2 jobs") && panel_body(preview).contains("name=\"row_2\"")
+
+        let mixed = dispatch(mut app, editor, run, true, panel_values("row_1=1&row_2=9&row_3=1&row_4=1&row_5=1&row_77=1&reason=Rain&typed=yes"))
+        let report = panel_body(mixed)
+        assert mixed.status == 409 && report.contains("5 of 6 selected records")
+        assert report.contains("changed after you selected") && report.contains("does not apply to its current state")
+        assert report.contains("Name: Name is required.") && report.contains("no longer available")
+        assert !report.contains("Hidden job") && report.contains("Continue with the other 1")
+        for row in rows(app.store, "jobs") { assert row.revision == 1 }
+
+        let missing = dispatch(mut app, editor, run, true, panel_values("row_1=1&row_2=1&typed=yes"))
+        assert missing.status == 422 && panel_body(missing).contains("Why? is required.")
+        let done = dispatch(mut app, editor, run, true, panel_values("row_1=1&row_2=1&typed=yes&reason=Rain&name=Forged"))
+        assert done.status == 303
+        let saved = rows(load_store("jobs.json")?, "jobs")
+        for i in 0..2 {
+            assert saved[i].revision == 2 && saved[i].values.get("state")? == "On hold"
+            let origin = record_origins(app.store, "jobs", saved[i].id)[1]
+            assert origin.actor == "Editor" && origin.at == "2027-01-01T08:00:00Z"
+            assert saved[i].values.get("reason")? == "Rain" && saved[i].values.get("name")? != "Forged"
+        }
+        let hide = dispatch(mut app, editor, "/admin/jobs/bulk/action/hide", true, panel_values("row_3=1"))
+        assert hide.status == 409 && panel_body(hide).contains("Your account cannot make this change.")
+        assert dispatch(mut app, panel_actor("Administrator"), "/admin/jobs/bulk/action/hide", true, panel_values("row_3=1")).status == 303
+    }
+}
+
+test "replicating prefills only fields the user could fill in" {
+    provide { std.sys.MemFs } {
+        let app = release_fixture()?
+        let editor = panel_actor("Editor")
+        let form = dispatch(mut app, editor, "/admin/jobs/1/replicate", false, [])
+        let html = panel_body(form)
+        assert form.status == 200 && html.contains("action=\"/admin/jobs/create\"") && html.contains("value=\"First\"")
+        assert !html.contains("value=\"Old\"") && !html.contains("hunter2") && !html.contains("value=\"red\"")
+        let copied = replica(app, app.panel.resources[0], editor, rows(app.store, "jobs")[0])
+        assert copied.contains("name") && !copied.contains("secret") && !copied.contains("stamp") && !copied.contains("tag")
+        assert dispatch(mut app, panel_actor("Viewer"), "/admin/jobs/1/replicate", false, []).status == 403
+        assert dispatch(mut app, editor, "/admin/jobs/4/replicate", false, []).status == 404
+        assert rows(app.store, "jobs").len() == 5
+    }
+}
+
+test "panel validation rejects actions that cannot work" {
+    let names: Set<str> = Set.new()
+    for name in ["state", "reason"] { let _ = names.insert(name.clone()) }
+    assert valid_action(action("a", "A").set("state", "x").ask(field("reason", "Reason", "text")), names)
+    assert !valid_action(action("a", "A"), names)
+    assert !valid_action(action("a", "A").set("other", "x"), names)
+    assert !valid_action(action("a", "A").set("state", "x").only_when("other", "x"), names)
+    assert !valid_action(action("a", "A").set("state", "x").ask(field("state", "State", "text")), names)
+    assert !valid_action(action("a", "A").ask(field("extra", "Extra", "text")), names)
+    assert valid_action(action("a", "A").ask(field("extra", "Extra", "text").unsaved()), names)
+    assert !valid_action(action("a", "A").ask(field("row_1", "Row", "text").unsaved()), names)
+}
+
+test "actions ask for structured input" {
+    provide { std.sys.MemFs } {
+        let steps = field("steps", "Steps", "repeater").schema([field("what", "What", "text").required()])
+        let tags = field("tags", "Tags", "tags")
+        let tasks = Resource {
+            slug: "tasks", title: "name", singular: "task", plural: "Tasks",
+            fields: [field("name", "Name", "text"), tags.clone(), steps.clone()], columns: [column("name", "Name")],
+            actions: [action("plan", "Plan").ask(tags).ask(steps).bulk()],
+        }
+        let store = load_store("tasks.json")?
+        let _ = save_records(mut store, [
+            Write { slug: "tasks", values: panel_values("name=One") }, Write { slug: "tasks", values: panel_values("name=Two") },
+        ])?
+        let app = Application { panel: Panel { brand: "Tasks", resources: [tasks] }, store }
+        assert app.panel.valid()
+        let editor = panel_actor("Editor")
+        for path in ["/admin/tasks/1/action/plan", "/admin/tasks/bulk/ask/plan", "/admin/tasks/bulk/action/plan"] {
+            let added = dispatch(mut app, editor, path, true, panel_values("revision=1&row_1=1&tags=red&%40rows=add+steps+0"))
+            assert added.status == 200 && panel_body(added).contains("name=\"steps.0.what\"") && panel_body(added).contains("value=\"red\"")
+            assert rows(app.store, "tasks")[0].revision == 1
+        }
+        let blank = panel_values("revision=1&row_1=1&steps.0=1&steps.0.what=")
+        assert dispatch(mut app, editor, "/admin/tasks/1/action/plan", true, blank).status == 422
+        assert dispatch(mut app, editor, "/admin/tasks/bulk/action/plan", true, blank).status == 422
+        let input = panel_values("row_1=1&row_2=1&tags=red%2C+blue&steps.0=1&steps.0.what=Dig")
+        assert dispatch(mut app, editor, "/admin/tasks/bulk/action/plan", true, input).status == 303
+        for row in rows(app.store, "tasks") {
+            assert row.values.get("tags")? == "[\"red\",\"blue\"]" && row.values.get("steps")? == "[{\"what\":\"Dig\"}]"
+        }
+        // A broken value inside a stored row must also stop a batch.
+        let broken = Write { slug: "tasks", id: 1, revision: 2, values: panel_values("name=One&steps=%5B%7B%22what%22%3A%22%22%7D%5D") }
+        let _ = save_records(mut app.store, [broken])?
+        let batch = plan_batch(app, app.panel.resources[0], editor, panel_values("row_1=3"), panel_values("name=New"), [], { _ => "" })
+        assert batch.writes.is_empty() && batch.refused[0].reason == "Steps: What is required."
+    }
+}

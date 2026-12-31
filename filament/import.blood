@@ -1,0 +1,237 @@
+namespace filament
+
+const IMPORT_ROWS: u64 = 500
+const IMPORT_COLUMNS: u64 = 64
+// The server accepts 128 KB of form data. Encoding can triple the text, and the
+// preview sends it back, so this leaves room for the column choices.
+const IMPORT_BYTES: u64 = 40000
+
+priv struct Import {
+    problem: str = ""
+    // One select per CSV column, named map.0, map.1 and so on.
+    mapping: Vec<Field> = []
+    chosen: Map<str,str> = []
+    mapping_errors: Map<str,str> = []
+    // IDs are row numbers as a spreadsheet shows them, with the header as row 1.
+    records: Vec<Record> = []
+    errors: Vec<str> = []
+}
+
+// Undo the apostrophe that the CSV export puts before text a spreadsheet could run.
+priv fn csv_text(raw: str) -> str {
+    let text = raw.trim()
+    if text.starts_with("'") && table_formula(text[1..]) { text[1..].clone() } else { text }
+}
+
+/// Read, map and check the whole file. Nothing is saved here, and the caller
+/// may save only if there is no problem and no error.
+priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,str>) -> Import {
+    let result = Import {}
+    let source = params.get("csv") ?? ""
+    if source.trim().is_empty() { return Import { problem: "Paste a header line and at least one row.", ..result } }
+    if source.len() > IMPORT_BYTES { return Import { problem: "Paste at most 40 KB at a time.", ..result } }
+
+    // Cells copied from a spreadsheet arrive separated by tabs.
+    let header = source.trim().split("\n")[0]
+    let options = if header.contains("\t") && !header.contains(",") { csv.Options.tsv() } else { csv.Options.rfc4180() }
+    let bytes = std.bytes.of_str(source)
+    let lines: Vec<Vec<str>> = []
+    let cursor = csv.Cursor.new(csv.bom_len(bytes), 1)
+    let cells = csv.OwnedRecord.new()
+    loop {
+        let next = csv.Cursor.next_record(mut cursor, bytes, options, mut cells) catch {
+            csv.Error.UnclosedQuote { line, .. } => return Import { problem: "The quote on line $line is never closed.", ..result },
+            csv.Error.BareQuote { line, .. } | csv.Error.TrailingAfterQuote { line, .. } =>
+                return Import { problem: "Line $line has a quote in the wrong place.", ..result },
+            csv.Error.FieldTooLarge { .. } | csv.Error.TooManyFields { .. } =>
+                return Import { problem: "The text is not valid CSV.", ..result },
+        }
+        if next.is_none() { break }
+        let line: Vec<str> = []
+        for i in 0..cells.len() { line.push(std.text.from_utf8_slice(cells.field(i)) ?? "") }
+        lines.push(move line)
+        if lines.len() > IMPORT_ROWS + 1 { return Import { problem: "Import at most $IMPORT_ROWS rows at a time.", ..result } }
+    }
+    if lines.is_empty() { return Import { problem: "Paste a header line and at least one row.", ..result } }
+    let columns = lines[0].len()
+    if columns > IMPORT_COLUMNS { return Import { problem: "Import at most $IMPORT_COLUMNS columns at a time.", ..result } }
+
+    let fields = schema(app, r, s)
+    // No column can answer a confirmation, so these are not checked either.
+    fields.retain { f => f.saved }
+    let names: Vec<str> = []
+    let labels: Vec<str> = []
+    let refused: Vec<str> = []
+    for f in fields {
+        if f.locked || f.kind == "password" || !f.children.is_empty() {
+            refused.push(std.text.lower(f.name))
+            refused.push(std.text.lower(f.label))
+            continue
+        }
+        names.push(f.name.clone())
+        labels.push(f.label.clone())
+    }
+    let taken: Set<str> = Set.new()
+    for i in 0..columns {
+        let heading = csv_text(lines[0][i])
+        let slot = "map.$i"
+        let pick = params.get(slot) ?? ""
+        if !params.contains(slot) {
+            let wanted = std.text.lower(heading)
+            let found: u64 = 0
+            for j in 0..names.len() {
+                // An exported file is headed by the table's column labels.
+                let column = r.columns.find_index { c => c.name == names[j] && std.text.lower(c.label) == wanted }
+                if std.text.lower(names[j]) == wanted || std.text.lower(labels[j]) == wanted || column.is_some() {
+                    pick = names[j].clone()
+                    found += 1
+                }
+            }
+            if found > 1 { pick = "" }
+        }
+        if !pick.is_empty() && !names.contains(pick) {
+            result.mapping_errors.insert(slot.clone(), "Choose one of the available fields.")
+        } else if !pick.is_empty() && !taken.insert(pick.clone()) {
+            result.mapping_errors.insert(slot.clone(), "Another column already fills this field.")
+        }
+        let title = if heading.is_empty() { "Column ${i + 1}" } else { heading }
+        let hint = if refused.contains(std.text.lower(heading)) { "This field cannot be filled by an import." } else { "" }
+        result.mapping.push(field(slot, title, "select").options(names).option_labels(labels).placeholder("Skip this column").hint(hint))
+        result.chosen.insert(slot, pick)
+    }
+    if !result.mapping_errors.is_empty() { return result }
+    if taken.len() == 0 { return Import { problem: "No column matches a field. Choose at least one below.", ..result } }
+
+    for n in 1..lines.len() {
+        let line = lines[n]
+        if line.len() == 1 && line[0].trim().is_empty() { continue }
+        let number = n + 1
+        let before = result.errors.len()
+        if line.len() != columns {
+            result.errors.push("Row $number: Expected $columns cells but found ${line.len()}.")
+            continue
+        }
+        let input: Map<str,str> = []
+        for f in fields {
+            if !f.locked && !f.initial.is_empty() { input.insert(f.name.clone(), f.initial.clone()) }
+        }
+        let unresolved: Set<str> = Set.new()
+        for i in 0..columns {
+            let key = result.chosen.get("map.$i") ?? ""
+            for f in fields {
+                if f.name != key { continue }
+                let value = csv_text(line[i])
+                let folded = std.text.lower(value)
+                if (f.kind == "toggle" || f.kind == "checkbox") && (folded == "yes" || folded == "no") {
+                    value = if folded == "yes" { "1" } else { "0" }
+                }
+                let related = r.parents.contains(key)
+                let several = f.multi() || f.kind == "tags"
+                let items: Vec<str> = if several { value.split(",") } else { [value.clone()] }
+                // Accept the stored form too, which exports use for some columns.
+                if several && !list_of(value).is_empty() { items = list_of(value) }
+                let resolved: Vec<str> = []
+                for item in items {
+                    let text = item.trim()
+                    if text.is_empty() { continue }
+                    let matches: Vec<str> = []
+                    if !related && f.choices.contains(text) {
+                        matches.push(text.clone())
+                    } else {
+                        for j in 0..f.choices.len() {
+                            if f.option_label(j) == text { matches.push(f.choices[j].clone()) }
+                        }
+                    }
+                    if related && matches.len() != 1 {
+                        let reason = if matches.is_empty() { "No record is titled" } else { "More than one record is titled" }
+                        result.errors.push("Row $number, ${f.label}: $reason “$text”.")
+                        let _ = unresolved.insert(key.clone())
+                    }
+                    // Validation rejects text that names no option or several.
+                    let stored = if matches.len() == 1 { matches[0].clone() } else { text }
+                    if !several || !resolved.contains(stored) { resolved.push(stored) }
+                }
+                value = if resolved.is_empty() { "" } else if several { std.json.encode(resolved) } else { resolved[0].clone() }
+                input.insert(key.clone(), value)
+            }
+        }
+        let errors = validate(fields, input)
+        for f in fields {
+            if unresolved.contains(f.name) { continue }
+            for key in errors.keys_view() {
+                if key.split(".")[0] == f.name { result.errors.push("Row $number, ${f.label}: ${errors.get(key) ?? ""}") }
+            }
+        }
+        let record = Record { id: number, revision: 0, values: clean(fields, input) }
+        if result.errors.len() == before && !r.visible(s, record) {
+            result.errors.push("Row $number: Your account cannot create this record.")
+        }
+        result.records.push(move record)
+    }
+    if result.records.is_empty() && result.errors.is_empty() { result.problem = "There are no rows below the header." }
+    result
+}
+
+priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<str,str>, post: bool, run: bool)
+    -> http.Response needs { std.sys.Fs } {
+    if !r.importable { return http.Response.status(404) }
+    if !r.writable(s) { return denied(app.panel, s) }
+    if run && !post { return http.Response.status(405) }
+    let base = "${r.base()}/import"
+    let plan = if post { read_import(app, r, s, params) } else { Import {} }
+    let failed = !plan.problem.is_empty() || !plan.mapping_errors.is_empty() || !plan.errors.is_empty()
+    if run && !failed {
+        let batch: Vec<Write> = []
+        for row in plan.records { batch.push(Write { slug: r.slug.clone(), values: row.values.clone(), actor: s.role.clone(), at: s.now.clone() }) }
+        let _ = save_records(mut app.store, batch) catch { e => return failed_write(app.panel, s, e) }
+        return redirect("${r.base()}?done=imported")
+    }
+    let out = "<form class=\"import\" novalidate method=\"post\" action=\"$base\">${hidden("csrf",s.csrf)}"
+    if !plan.problem.is_empty() { out.push("<p class=\"notice bad\" role=\"alert\">${esc(plan.problem)}</p>") }
+    let source = params.get("csv") ?? ""
+    if !post || plan.mapping.is_empty() || params.contains("edit") {
+        let shown: Map<str,str> = []
+        if post { shown.insert("csv", source) }
+        let box = field("csv", "CSV", "textarea").hint("The first line names the columns. Up to $IMPORT_ROWS rows or 40 KB. Relationships are matched by title.")
+        out.push("<div class=\"card\">${render_fields([box], shown, [])}<div class=\"controls\"><button class=\"btn primary\">Preview</button><a class=\"btn\" href=\"${r.base()}\">Cancel</a></div></div></form>")
+        let status: u16 = if post && !params.contains("edit") { 422 } else { 200 }
+        return page(status, shell(app.panel, s, r.slug, "Import ${r.plural}", "", out))
+    }
+
+    let count = plan.records.len()
+    out.push("<div class=\"card\"><h2>Match columns</h2>${hidden("csv",source)}${render_fields(plan.mapping, plan.chosen, plan.mapping_errors)}<div class=\"controls\">")
+    if !failed {
+        out.push("<button class=\"btn primary\" formaction=\"$base/run\">Import $count ${esc(if count == 1 { r.singular.clone() } else { r.plural.clone() })}</button>")
+    }
+    out.push("<button class=\"btn\">Update preview</button><button class=\"btn\" name=\"edit\" value=\"1\">Edit CSV</button><a class=\"btn\" href=\"${r.base()}\">Cancel</a></div></div></form>")
+    if !plan.errors.is_empty() {
+        out.push("<div class=\"card\" role=\"alert\"><h2>Fix these rows first</h2><p class=\"muted\">Nothing is imported until every row is valid.</p>")
+        for i in 0..std.num.min(plan.errors.len(), 100) { out.push("<div class=\"item\">${esc(plan.errors[i])}</div>") }
+        if plan.errors.len() > 100 { out.push("<div class=\"item\">And ${plan.errors.len() - 100} more.</div>") }
+        out.push("</div>")
+    }
+    if count > 0 {
+        let fields = schema(app, r, s)
+        fields.retain { f =>
+            let used = for slot in plan.chosen.keys_view() {
+                if (plan.chosen.get(slot) ?? "") == f.name { break true }
+            } else { false }
+            used
+        }
+        out.push("<section class=\"ft-table\" aria-label=\"Preview\"><div class=\"ft-scroll\"><table><thead><tr><th scope=\"col\">Row</th>")
+        for f in fields { out.push("<th scope=\"col\">${esc(f.label)}</th>") }
+        out.push("</tr></thead><tbody>")
+        for i in 0..std.num.min(count, 20) {
+            let row = plan.records[i]
+            out.push("<tr><td class=\"ft-cell ft-line\" data-label=\"Row\">${row.id}</td>")
+            for f in fields {
+                out.push("<td class=\"ft-cell\" data-label=\"${esc(f.label)}\"><div>${entry_text(f, row.values.get(f.name) ?? "")}</div></td>")
+            }
+            out.push("</tr>")
+        }
+        out.push("</tbody></table></div>")
+        if count > 20 { out.push("<div class=\"ft-page\">Showing 20 of $count rows</div>") }
+        out.push("</section>")
+    }
+    page(if failed { 422 } else { 200 }, shell(app.panel, s, r.slug, "Import ${r.plural}", "", out))
+}

@@ -21,14 +21,10 @@ pub struct Resource {
     pub history_excludes: Vec<str> = []
     pub scope_key: str = ""
     pub scope_value: str = ""
-}
-
-pub struct Action {
-    pub name: str
-    pub label: str
-    pub key: str
-    pub value: str
-    pub admins_only: bool = false
+    pub importable: bool = false
+    pub replicable: bool = false
+    // Fields a copy starts without. Locked fields and passwords are never copied.
+    pub replicate_except: Vec<str> = []
 }
 
 pub struct Panel {
@@ -79,7 +75,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
         }
         let actions: Set<str> = Set.new()
         for a in r.actions {
-            if !identifier(a.name) || !actions.insert(a.name.clone()) || !names.contains(a.key) { return false }
+            if !identifier(a.name) || !actions.insert(a.name.clone()) || !valid_action(a, names) { return false }
         }
     }
     !panel.resources.is_empty()

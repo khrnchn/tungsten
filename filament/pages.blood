@@ -10,6 +10,9 @@ priv fn notice(params: Map<str,str>) -> str {
         "restored" => "Selection restored from the trash.",
         "purged" => "Selection permanently deleted.",
         "action" => "Action completed.",
+        "imported" => "Records imported.",
+        "attached" => "Selection attached.",
+        "detached" => "Selection detached.",
         _ => return "",
     }
     "<div class=\"notice\" role=\"status\">$msg</div>"
@@ -76,32 +79,15 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>) -> http.
 }
 
 priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str>) -> http.Response {
-    let access = TableAccess { writable: r.writable(s), deletable: r.deletable(s), exportable: true }
+    let access = TableAccess {
+        writable: r.writable(s), deletable: r.deletable(s), exportable: true, bulk: bulk_buttons(r, s),
+    }
     let content = notice(params)
     content.push(render_table(r.columns, display_rows(app, r, s), params, r.base(), s.csrf, access, schema(app, r, s)))
-    page(200, shell(app.panel, s, r.slug, r.plural, "${trash_link(app,r,s)}${create_link(r, s, "")}", content))
-}
-
-priv fn related(app: Application, r: Resource, s: Session, row: Record) -> str {
-    let out = ""
-    for child in app.panel.resources {
-        if !child.allowed(s) { continue }
-        for key in child.parents.keys_view() {
-            if (child.parents.get(key) ?? "") != r.slug { continue }
-            let items = ""
-            for item in visible_rows(app, child, s) {
-                if (item.values.get(key) ?? "") == "${row.id}" {
-                    items.push("<div class=\"item\"><a href=\"${child.base()}/${item.id}\">${esc(record_title(child,item))}</a>")
-                    if child.writable(s) { items.push("<a href=\"${child.base()}/${item.id}/edit\">Edit</a>") }
-                    items.push("</div>")
-                }
-            }
-            if items.is_empty() { items.push("<p class=\"muted\">No linked records yet.</p>") }
-            let create = create_link(child, s, "?$key=${row.id}")
-            out.push("<section class=\"card\"><h2>${esc(child.plural)}</h2>$items<div class=\"controls\">$create</div></section>")
-        }
-    }
-    out
+    let tools = trash_link(app, r, s)
+    if r.importable && r.writable(s) { tools.push("<a class=\"btn\" href=\"${r.base()}/import\">Import</a>") }
+    tools.push(create_link(r, s, ""))
+    page(200, shell(app.panel, s, r.slug, r.plural, tools, content))
 }
 
 priv fn detail(app: Application, r: Resource, s: Session, row: Record, params: Map<str,str>) -> http.Response {
@@ -110,15 +96,17 @@ priv fn detail(app: Application, r: Resource, s: Session, row: Record, params: M
     if r.writable(s) {
         for action in r.actions {
             if action.admins_only && s.role != "Administrator" { continue }
-            if row.values.lookup(action.key) == .Some(action.value.clone()) { continue }
-            tools.push("<a class=\"btn\" href=\"$path/action/${action.name}\">${esc(action.label)}</a>")
+            if !applies(action, row) { continue }
+            let tone = if action.danger { "btn red" } else { "btn" }
+            tools.push("<a class=\"$tone\" href=\"$path/action/${action.name}\">${esc(action.label)}</a>")
         }
+        if r.replicable { tools.push("<a class=\"btn\" href=\"$path/replicate\">Replicate</a>") }
         if r.deletable(s) { tools.push("<a class=\"btn red\" href=\"$path/delete\">Delete</a>") }
         tools.push("<a class=\"btn primary\" href=\"$path/edit\">Edit</a>")
     }
     let body = notice(params)
     body.push("<section class=\"card\">${infolist(schema(app,r,s),row.values)}</section>")
-    body.push(related(app, r, s, row))
+    body.push(related(app, r, s, row, params))
     page(200, shell(app.panel, s, r.slug, record_title(r,row), tools, body))
 }
 

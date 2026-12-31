@@ -1,5 +1,80 @@
 namespace filament
 
+/// A one-step change offered on a record, and on a table selection after
+/// `bulk()`. `key` and `value` are shorthand for a single `set`.
+pub struct Action {
+    pub name: str
+    pub label: str
+    pub key: str = ""
+    pub value: str = ""
+    pub admins_only: bool = false
+    pub sets: Map<str,str> = []
+    pub inputs: Vec<Field> = []
+    pub prompt: str = ""
+    pub danger: bool = false
+    pub when_key: str = ""
+    pub when_value: str = ""
+    pub for_selection: bool = false
+}
+
+pub fn action(name: str, label: str) -> Action { Action { name: name.clone(), label: label.clone() } }
+
+/// Set a fixed value. This works on fields that forms show as read only.
+pub fn Action.set(move a: Action, key: str, value: str) -> Action {
+    a.sets.insert(key.clone(), value.clone())
+    a
+}
+
+/// Ask for a value before running. It is saved to the resource field of the same name.
+pub fn Action.ask(move a: Action, move f: Field) -> Action {
+    a.inputs.push(move f)
+    a
+}
+
+pub fn Action.confirm(move a: Action, text: str) -> Action { Action { prompt: text.clone(), ..a } }
+pub fn Action.destructive(move a: Action) -> Action { Action { danger: true, ..a } }
+pub fn Action.admin_only(move a: Action) -> Action { Action { admins_only: true, ..a } }
+pub fn Action.bulk(move a: Action) -> Action { Action { for_selection: true, ..a } }
+
+/// Offer the action only while the record holds this value.
+pub fn Action.only_when(move a: Action, key: str, value: str) -> Action {
+    a.when_key = key.clone()
+    Action { when_value: value.clone(), ..a }
+}
+
+pub fn Action.changes(a: Action) -> Map<str,str> {
+    let changes = a.sets.clone()
+    if !a.key.is_empty() { changes.insert(a.key.clone(), a.value.clone()) }
+    changes
+}
+
+priv fn applies(a: Action, row: Record) -> bool {
+    if !a.when_key.is_empty() && row.values.lookup(a.when_key) != .Some(a.when_value.clone()) { return false }
+    if !a.inputs.is_empty() { return true }
+    let changes = a.changes()
+    for key in changes.keys_view() {
+        if row.values.lookup(key) != changes.lookup(key) { return true }
+    }
+    false
+}
+
+priv fn valid_action(a: Action, names: Set<str>) -> bool {
+    let changes = a.changes()
+    if changes.is_empty() && a.inputs.is_empty() { return false }
+    for key in changes.keys_view() {
+        if !names.contains(key) { return false }
+    }
+    if !fields_valid(a.inputs) { return false }
+    let asked: Set<str> = Set.new()
+    for f in a.inputs {
+        if !identifier(f.name) || !asked.insert(f.name.clone()) || changes.contains(f.name) { return false }
+        // These names carry the token, revision and selection of the same form.
+        if f.name == "csrf" || f.name == "revision" || f.name.starts_with("row_") { return false }
+        if f.saved && !names.contains(f.name) { return false }
+    }
+    a.when_key.is_empty() || names.contains(a.when_key)
+}
+
 priv fn revision(params: Map<str,str>) -> u64 {
     std.num.parse_u64(params.get("revision") ?? "") ?? std.u64.MAX
 }
@@ -91,22 +166,243 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
     redirect("${r.base()}?done=deleted")
 }
 
-priv fn run_action(mut app: Application, r: Resource, s: Session, row: Record, key: str, post: bool)
+priv fn permitted(a: Action, s: Session) -> bool { !a.admins_only || s.role == "Administrator" }
+
+/// Buttons that submit the table's selected rows to a confirmation page.
+priv fn bulk_buttons(r: Resource, s: Session) -> str {
+    if !r.writable(s) { return "" }
+    let out = ""
+    for a in r.actions {
+        if !a.for_selection || !permitted(a, s) { continue }
+        let tone = if a.danger { " class=\"red\"" } else { "" }
+        out.push("<button$tone formaction=\"${r.base()}/bulk/ask/${a.name}\">${esc(a.label)}</button>")
+    }
+    if out.is_empty() { "" } else { "<div class=\"ft-acts\">$out</div>" }
+}
+
+priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, selection: Vec<Record>, bulk: bool,
+    input: Map<str,str>, errors: Map<str,str>) -> http.Response {
+    let cancel = if bulk { r.base() } else { "${r.base()}/${selection[0].id}" }
+    let target = if bulk { "$cancel/bulk/action/${a.name}" } else { "$cancel/action/${a.name}" }
+    let out = "<form class=\"card\" novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}"
+    if bulk {
+        let noun = if selection.len() == 1 { r.singular.clone() } else { r.plural.clone() }
+        out.push("<h2>${selection.len()} ${esc(noun)}</h2>")
+    } else {
+        out.push("${hidden("revision","${selection[0].revision}")}<h2>${esc(record_title(r,selection[0]))}</h2>")
+    }
+    if !a.prompt.is_empty() {
+        out.push("<p>${esc(a.prompt)}</p>")
+    } else {
+        let changes = a.changes()
+        for f in r.fields {
+            let .Some(value) = changes.lookup(f.name) else { continue }
+            let shown = if value.is_empty() { "empty" } else { value }
+            out.push("<p>Set ${esc(f.label)} to <strong>${esc(shown)}</strong>.</p>")
+        }
+    }
+    if bulk {
+        for row in selection {
+            out.push("<div class=\"item\">${hidden("row_${row.id}","${row.revision}")}${esc(record_title(r,row))}</div>")
+        }
+    }
+    if !a.inputs.is_empty() {
+        out.push("<div class=\"ask\">${render_fields(action_inputs(app,r,s,a),input,errors)}</div>")
+    } else {
+        for key in errors.keys_view() { out.push("<p class=\"notice bad\" role=\"alert\">${esc(errors.get(key) ?? "")}</p>") }
+    }
+    let tone = if a.danger { "btn red" } else { "btn primary" }
+    out.push("<div class=\"controls\"><button class=\"$tone\">${esc(a.label)}</button><a class=\"btn\" href=\"$cancel\">Cancel</a></div></form>")
+    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, a.label, "", out))
+}
+
+priv fn action_inputs(app: Application, r: Resource, s: Session, a: Action) -> Vec<Field> {
+    let asked = r.clone()
+    asked.fields = a.inputs.clone()
+    schema(app, asked, s)
+}
+
+// An action is trusted configuration, so it may set a field that forms lock.
+priv fn unlocked(r: Resource, changes: Map<str,str>) -> Resource {
+    let open = r.clone()
+    for f in mut open.fields {
+        if changes.contains(f.name) { f.locked = false }
+    }
+    open
+}
+
+priv fn run_action(mut app: Application, r: Resource, s: Session, row: Record, key: str, post: bool, params: Map<str,str>)
     -> http.Response needs { std.sys.Fs } {
     if !r.writable(s) { return denied(app.panel,s) }
     for a in r.actions {
         if a.name != key { continue }
-        if a.admins_only && s.role != "Administrator" { return denied(app.panel,s) }
-        let path = "${r.base()}/${row.id}"
-        if !post {
-            let confirm = "<form class=\"card\" method=\"post\" action=\"$path/action/$key\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}<h2>${esc(record_title(r,row))}</h2><p>Set ${esc(a.key)} to <strong>${esc(a.value)}</strong>?</p><div class=\"controls\"><button class=\"btn primary\">${esc(a.label)}</button><a class=\"btn\" href=\"$path\">Cancel</a></div></form>"
-            return page(200,shell(app.panel,s,r.slug,a.label,"",confirm))
+        if !permitted(a, s) { return denied(app.panel,s) }
+        if !applies(a, row) { return problem(app.panel,s,409,"This action does not apply to the record's current state.") }
+        if !post { return confirm_action(app,r,s,a,[row.clone()],false,row.values,[]) }
+        let inputs = action_inputs(app,r,s,a)
+        let submitted = form_input(inputs,params,"")
+        if params.lookup("@rows") is .Some(command) {
+            return confirm_action(app,r,s,a,[row.clone()],false,change_rows(inputs,submitted,command),[])
         }
+        let errors = validate(inputs,submitted)
+        if !errors.is_empty() { return confirm_action(app,r,s,a,[row.clone()],false,submitted,errors) }
+        let changes = a.changes()
+        let answers = clean(inputs,submitted)
+        for name in answers.keys_view() { changes.insert(name.clone(),answers.get(name) ?? "") }
+        let open = unlocked(r,changes)
         let input = row.values.clone()
-        input.insert(a.key.clone(),a.value.clone())
-        return write_row(mut app,r,s,row,input,"action")
+        for name in changes.keys_view() { input.insert(name.clone(),changes.get(name) ?? "") }
+        let fields = schema(app,open,s)
+        fields.retain { f => f.saved }
+        let conflicts = validate(fields,input)
+        if !conflicts.is_empty() { return confirm_action(app,r,s,a,[row.clone()],false,submitted,conflicts) }
+        return write_row(mut app,open,s,row,input,"action")
     }
     http.Response.status(404)
+}
+
+priv struct Refusal {
+    label: str
+    reason: str
+}
+
+priv struct Batch {
+    records: Vec<Record> = []
+    writes: Vec<Write> = []
+    refused: Vec<Refusal> = []
+}
+
+/// Check one set of changes against every selected record without saving.
+/// Errors on `pending` fields are left out: the next page asks for them.
+/// `rule` returns a reason to refuse a record, or an empty string.
+priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str,str>, changes: Map<str,str>,
+    pending: Vec<str>, rule: Record -> str) -> Batch {
+    let batch = Batch {}
+    let fields = schema(app, unlocked(r, changes), s)
+    // Stored values never include unsaved fields, so they cannot be checked here.
+    fields.retain { f => f.saved }
+    for key in params.keys_view() {
+        if !key.starts_with("row_") { continue }
+        let id = std.num.parse_u64(key[4..]) ?? 0
+        let found = if key == "row_$id" { find_record(app.store, r.slug, id) } else { Option<Record>.None }
+        let .Some(row) = found else {
+            batch.refused.push(Refusal { label: "Selected record", reason: "It is no longer available." })
+            continue
+        }
+        if !r.visible(s, row) {
+            batch.refused.push(Refusal { label: "Selected record", reason: "It is no longer available." })
+            continue
+        }
+        let reason = rule(row)
+        if params.lookup(key) != .Some("${row.revision}") { reason = "It changed after you selected it." }
+        let input = row.values.clone()
+        for name in changes.keys_view() { input.insert(name.clone(), changes.get(name) ?? "") }
+        if reason.is_empty() {
+            let errors = validate(fields, input)
+            for name in errors.keys_view() {
+                // Errors inside a repeater are keyed as name.0.child.
+                let owner = name.split(".")[0]
+                if !reason.is_empty() || pending.contains(owner) { continue }
+                for f in fields {
+                    if f.name == owner { reason = "${f.label}: ${errors.get(name) ?? ""}" }
+                }
+            }
+        }
+        let updated = row.clone()
+        let values = clean(fields, input)
+        for name in values.keys_view() { updated.values.insert(name.clone(), values.get(name) ?? "") }
+        if reason.is_empty() {
+            for name in changes.keys_view() {
+                if !values.contains(name) { reason = "The change is not possible in its current state." }
+            }
+            if !r.visible(s, updated) { reason = "Your account cannot make this change." }
+        }
+        if !reason.is_empty() {
+            batch.refused.push(Refusal { label: record_title(r, row), reason })
+            continue
+        }
+        batch.writes.push(Write { slug: r.slug.clone(), id, revision: row.revision, values: updated.values.clone(), actor: s.role.clone(), at: s.now.clone() })
+        batch.records.push(row.clone())
+    }
+    batch
+}
+
+/// Name every refused record. `target` rechecks the remaining ones when the user goes on without them.
+priv fn refused_batch(app: Application, r: Resource, s: Session, batch: Batch, title: str, target: str, back: str) -> http.Response {
+    let total = batch.refused.len() + batch.records.len()
+    let out = "<div role=\"alert\" class=\"notice bad\">Nothing was changed. ${batch.refused.len()} of $total selected records cannot be included.</div><form class=\"card\" method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}"
+    for item in batch.refused {
+        out.push("<div class=\"item\"><strong>${esc(item.label)}</strong><span>${esc(item.reason)}</span></div>")
+    }
+    for row in batch.records { out.push(hidden("row_${row.id}", "${row.revision}")) }
+    out.push("<div class=\"controls\">")
+    if !batch.records.is_empty() {
+        out.push("<button class=\"btn primary\">Continue with the other ${batch.records.len()}</button>")
+    }
+    out.push("<a class=\"btn\" href=\"$back\">Cancel</a></div></form>")
+    page(409, shell(app.panel, s, r.slug, title, "", out))
+}
+
+priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, params: Map<str,str>, confirmed: bool)
+    -> http.Response needs { std.sys.Fs } {
+    if !r.writable(s) { return denied(app.panel,s) }
+    let .Some(index) = r.actions.find_index({ a => a.name == name && a.for_selection }) else { return http.Response.status(404) }
+    let a = r.actions[index]
+    if !permitted(a, s) { return denied(app.panel,s) }
+    let changes = a.changes()
+    let inputs = action_inputs(app,r,s,a)
+    let input: Map<str,str> = []
+    let errors: Map<str,str> = []
+    let pending: Vec<str> = []
+    let command = params.get("@rows") ?? ""
+    if !command.is_empty() {
+        input = change_rows(inputs,form_input(inputs,params,""),command)
+    } else if confirmed {
+        input = form_input(inputs,params,"")
+        errors = validate(inputs,input)
+    }
+    // Adding or moving a row inside an input only redraws the page.
+    let ready = confirmed && command.is_empty() && errors.is_empty()
+    if ready {
+        let answers = clean(inputs,input)
+        for key in answers.keys_view() { changes.insert(key.clone(),answers.get(key) ?? "") }
+    } else {
+        for f in inputs { pending.push(f.name.clone()) }
+    }
+    let batch = plan_batch(app,r,s,params,changes,pending, { row =>
+        if applies(a,row) { "" } else { "This action does not apply to its current state." }
+    })
+    if !batch.refused.is_empty() {
+        return refused_batch(app,r,s,batch,a.label,"${r.base()}/bulk/ask/$name",r.base())
+    }
+    if batch.records.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
+    if !ready { return confirm_action(app,r,s,a,batch.records,true,input,errors) }
+    let _ = save_records(mut app.store,batch.writes) catch { e => return failed_write(app.panel,s,e) }
+    redirect("${r.base()}?done=action")
+}
+
+/// Values for a create form that starts as a copy. Only fields this user could
+/// fill in are kept, so locked, inactive and unsaved values stay behind.
+priv fn replica(app: Application, r: Resource, s: Session, row: Record) -> Map<str,str> {
+    let fields = schema(app,r,s)
+    let values = clean(fields,row.values)
+    for f in fields {
+        let value = values.get(f.name) ?? ""
+        let chosen: Vec<str> = if f.multi() { list_of(value) } else { [value] }
+        let missing = r.parents.contains(f.name) && chosen.any({ id => !f.choices.contains(id) })
+        if f.kind == "password" || missing || r.replicate_except.contains(f.name) { let _ = values.remove(f.name) }
+    }
+    values
+}
+
+priv fn action_css() -> str {
+    r#"
+.ft-acts{display:flex;flex-wrap:wrap;gap:.6rem}.ft-table .ft-acts button{color:var(--ink);border-color:var(--line)}.ft-table .ft-acts button.red{color:var(--danger)}
+.ask{margin-top:20px}.relation{margin-bottom:28px;scroll-margin-top:85px}.relation>.head{margin-bottom:12px}
+#fi-csv{min-height:15rem;font-family:ui-monospace,Menlo,monospace;font-size:.85rem;white-space:pre;overflow:auto}
+.import{margin-bottom:20px}.ft-table .ft-line{color:var(--muted)}.card p+.item{margin-top:16px}
+@media(max-width:700px){.import~.ft-table thead tr{display:none}}
+"#
 }
 
 priv fn dispatch(mut app: Application, s: Session, path: str, post: bool, params: Map<str,str>)
@@ -136,9 +432,13 @@ priv fn dispatch(mut app: Application, s: Session, path: str, post: bool, params
         }
         return write_row(mut app,r,s,row,params,"created")
     }
+    if key == "import" && parts.len() <= 5 { return import_page(mut app,r,s,params,post,parts.len() == 5) }
     if key == "bulk" && post {
         if parts.len() == 4 { return bulk(mut app,r,s,params,"confirm") }
         if parts.len() == 5 && (parts[4] == "delete" || parts[4] == "export") { return bulk(mut app,r,s,params,parts[4]) }
+        if parts.len() == 6 && (parts[4] == "ask" || parts[4] == "action") {
+            return bulk_action(mut app,r,s,parts[5],params,parts[4] == "action")
+        }
         return http.Response.status(404)
     }
     if key == "trash" && parts.len() < 6 { return trash(mut app,r,s,parts.get_cloned(4) ?? "",post,params) }
@@ -148,12 +448,18 @@ priv fn dispatch(mut app: Application, s: Session, path: str, post: bool, params
     if !r.visible(s,row) { return problem(app.panel,s,404,"Record unavailable.") }
     if parts.len() == 4 && !post { return detail(app,r,s,row,params) }
     if parts.len() > 4 && parts[4] == "history" { return history(mut app,r,s,row,parts.get_cloned(5) ?? "",post,params) }
+    if parts.len() == 6 && (parts[4] == "attach" || parts[4] == "detach") {
+        return link_page(mut app,r,s,row,parts[5],parts[4] == "attach",params,post)
+    }
     if !r.writable(s) && (post || parts.len() == 5) { return denied(app.panel,s) }
     if post && revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
     if parts.len() == 5 {
         if parts[4] == "edit" {
             if !post { return edit_page(app,r,s,row,row.values,[]) }
             return write_row(mut app,r,s,row,params,"saved")
+        }
+        if parts[4] == "replicate" && !post && r.replicable {
+            return edit_page(app,r,s,Record { id: 0, revision: 0, values: [] },replica(app,r,s,row),[])
         }
         if parts[4] == "delete" && !post {
             if !r.deletable(s) { return denied(app.panel,s) }
@@ -162,7 +468,7 @@ priv fn dispatch(mut app: Application, s: Session, path: str, post: bool, params
     }
     if parts.len() == 6 {
         if parts[4] == "cell" && post { return save_cell(mut app,r,s,row,parts[5],params) }
-        if parts[4] == "action" { return run_action(mut app,r,s,row,parts[5],post) }
+        if parts[4] == "action" { return run_action(mut app,r,s,row,parts[5],post,params) }
     }
     http.Response.status(404)
 }

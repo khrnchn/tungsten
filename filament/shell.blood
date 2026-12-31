@@ -60,6 +60,7 @@ priv fn document(title: str, body: str) -> str {
     page.push(form_css())
     page.push(table_css())
     page.push(widget_css())
+    page.push(action_css())
     page.push("</style></head><body>$body</body></html>")
     page
 }

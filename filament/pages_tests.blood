@@ -10,3 +10,30 @@ test "global search skips resources without a searchable column and searches wit
         assert panel_body(served(mut app, admin, "/admin/search", false, panel_values("q=%22"))).contains("No search results found.")
     }
 }
+
+test "a limited account gets the value it must use, and a message for any other" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        app.panel.resources[1].policy = .Some(policy()
+            .allow("Editor", [.List, .View, .Create, .Edit]).only("Editor", "team", .Is("Open")).only("Editor", "owner", .Me)
+            .when("Editor", .Edit, "state", .Not("Published")))
+        app.panel.resources[1].scope_key = ""
+        app.panel.resources[1].actions = []
+        assert app.panel.valid()
+        let editor = panel_actor("Editor")
+        let create = "/admin/posts/create"
+        assert panel_body(served(mut app, editor, create, false, [])).contains("value=\"Open\" selected>Open<")
+        // The owner is read only, so nothing but the server can fill it in.
+        assert served(mut app, editor, create, true, panel_values("title=Added&board=1&team=&state=Draft&owner=9")).status == 303
+        assert rows(app, "posts")?[3].values.get("team")? == "Open" && rows(app, "posts")?[3].values.get("owner")? == "2"
+        let edit = "/admin/posts/4/edit"
+        let refused = served(mut app, editor, edit, true, panel_values("revision=1&title=Typed&board=1&team=Private&state=Published"))
+        let html = panel_body(refused)
+        assert refused.status == 422 && html.contains("value=\"Typed\"")
+        assert html.contains("id=\"fi-team-error\"") && html.contains("Your account can only save “Open” here.")
+        assert html.contains("id=\"fi-state-error\"") && html.contains("Your account cannot save this value.")
+        assert rows(app, "posts")?[3].revision == 1
+        assert served(mut app, editor, edit, true, panel_values("revision=1&title=Typed&board=1&team=&state=Draft")).status == 303
+        assert rows(app, "posts")?[3].values.get("team")? == "Open"
+    }
+}

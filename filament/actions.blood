@@ -109,6 +109,13 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     if submitted && params.lookup("@rows") is .Some(command) {
         return edit_page(app, r, s, row, change_rows(fields, input, command), [])?
     }
+    if submitted {
+        // Where only one value is allowed, a blank stands for it.
+        let needed = r.rules().unmet(s.account, ability, marrow.Record { id: 0, revision: 0, values: [] })
+        for f in fields {
+            if field_value(f, input, false).is_empty() && needed.lookup(f.name) is .Some(value) { input.insert(f.name.clone(), value) }
+        }
+    }
     let errors = validate(fields, input)
     for f in fields {
         let value = field_value(f, input, false)
@@ -127,7 +134,18 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         updated.values.insert(key.clone(), changes.get(key) ?? "")
     }
     // An action may leave the state that its own rule asks for.
-    if !r.can(s, if event == "action" { Ability.View } else { ability }, updated) { return denied(app.panel, s) }
+    if !r.can(s, if event == "action" { Ability.View } else { ability }, updated) {
+        let unmet = r.rules().unmet(s.account, ability, updated)
+        for f in fields {
+            let .Some(value) = unmet.lookup(f.name) else { continue }
+            if !submitted || !changes.contains(f.name) { continue }
+            let label = value.clone()
+            for i in 0..f.choices.len() { if f.choices[i] == value { label = f.option_label(i) } }
+            let known = !value.is_empty() && (f.choices.is_empty() || f.choices.contains(value))
+            errors.insert(f.name.clone(), if known { "Your account can only save “$label” here." } else { "Your account cannot save this value." })
+        }
+        return if errors.is_empty() { denied(app.panel, s) } else { edit_page(app, r, s, row, input, errors)? }
+    }
     let saved = app.schema.save(r.slug, row.id, row.revision, updated.values, s.account.email, s.now) catch {
         e => return failed_write(app.panel, s, e),
     }
@@ -508,8 +526,9 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     if key == "create" && parts.len() == 4 {
         if !r.offers(s, .Create) { return denied(app.panel,s) }
         let row = marrow.Record { id: 0, revision: 0, values: [] }
+        row.values = r.rules().unmet(s.account, .Create, row)
         if !post {
-            let defaults: Map<str,str> = []
+            let defaults = row.values.clone()
             for field_name in r.parents.keys_view() {
                 if params.lookup(field_name) is .Some(id) { defaults.insert(field_name.clone(),id.clone()) }
             }

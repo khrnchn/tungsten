@@ -462,3 +462,57 @@ test "a conversation ends with its session" {
         }
     }
 }
+
+test "questions are limited for an account, not for a conversation or a session" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = assistant_app()?
+        let a = awake()
+        let handed: u64 = 0
+        for i in 0u64..60 {
+            let s = asker("Viewer", 1 + i % 3)
+            let _ = sent(mut a, mut app, s, "do=ask&text=Hi")
+            while a.next_job() is .Some(_) { handed += 1 }
+            let _ = sent(mut a, mut app, s, if i % 2 == 0 { "do=clear" } else { "do=stop" })
+        }
+        assert handed == QUESTIONS
+        let refused = sent(mut a, mut app, asker("Viewer", 9), "do=ask&text=One+more")
+        assert refused.status == 429 && panel_body(refused).contains("Too many questions. Please try again in 600 seconds.")
+        assert panel_body(refused).contains("One more</textarea>") && a.next_job().is_none()
+        // The filters of a list draw on the same number, and other accounts have their own.
+        let r = app.panel.resources[1].clone()
+        assert sentence_page(mut a, app, r, asker("Viewer"), true, panel_values("text=drafts"))?.status == 429
+        assert sent(mut a, mut app, asker("Editor", 20), "do=ask&text=Hi").status == 303
+        let later = Session { now: "2027-01-01T08:10:00Z", ..asker("Viewer", 9) }
+        assert sent(mut a, mut app, later, "do=ask&text=Hi").status == 303
+    }
+}
+
+test "requests that nobody waits for are never sent, and the queue has an end" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = assistant_app()?
+        let a = awake()
+        let s = asker("Viewer")
+        let r = app.panel.resources[1].clone()
+        for ending in ["do=stop", "do=clear"] {
+            let _ = sent(mut a, mut app, s, "do=ask&text=Hi")
+            let .Some(job) = a.next_job() else { fail NotFound {} }
+            assert a.awaits(job)
+            let _ = sent(mut a, mut app, s, ending)
+            assert !a.awaits(job)
+        }
+        let _ = sentence_page(mut a, app, r, s, true, panel_values("text=drafts"))?
+        let .Some(first) = a.next_job() else { fail NotFound {} }
+        let _ = sentence_page(mut a, app, r, s, true, panel_values("text=published"))?
+        assert !a.awaits(first) && a.awaits(a.jobs[0])
+        a.sentences.clear()
+        assert a.next_job().is_none()
+        for i in 0..WAITING_JOBS {
+            assert sent(mut a, mut app, Session { id: 100 + i, account: Account { id: 100 + i, ..s.account.clone() }, ..s.clone() }, "do=ask&text=Hi").status == 303
+        }
+        let full = sent(mut a, mut app, s, "do=ask&text=Hi")
+        assert full.status == 429 && panel_body(full).contains("The assistant is busy.") && a.jobs.len() == WAITING_JOBS
+        assert sentence_page(mut a, app, r, s, true, panel_values("text=drafts"))?.status == 429
+        let _ = a.next_job()
+        assert sent(mut a, mut app, s, "do=ask&text=Hi").status == 303
+    }
+}

@@ -275,7 +275,13 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Chann
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         let response = try answer(state, req)
         state.with { mut run =>
-            while run.app.assistant.next_job() is .Some(job) { let _ = questions.try_send(move job) }
+            while run.app.assistant.next_job() is .Some(job) {
+                // The page that waits asks again every second, which gives this job another chance.
+                if questions.try_send(move job) is .Err(.Full { item }) {
+                    run.app.assistant.jobs.insert(0, item) ?? {}
+                    break
+                }
+            }
         }
         .Reply(secured(response.ok() ?? http.Response.status(503)))
     }
@@ -334,7 +340,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
     let sink = jobs.sink()
     defer sink.release()
     let config = state.with { mut run => run.app.assistant.config.clone() }
-    let questions = std.sync.Channel.new<AssistantJob>(0)
+    let questions = std.sync.Channel.new<AssistantJob>(8)
     defer questions.release()
     provide { HandOver(sink), http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
         scope {
@@ -345,6 +351,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
             let asking = fork {
                 std.tasks.for_n_unordered(if config.ready() { 4 } else { 0 }, 4, { _ =>
                     while (try questions.recv()).ok() is .Some(job) {
+                        if !state.with({ mut run => run.app.assistant.awaits(job) }) { continue }
                         let reply = config.send(job)
                         state.with { mut run => run.app.assistant.deliver(job, move reply) }
                     }

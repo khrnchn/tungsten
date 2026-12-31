@@ -183,7 +183,7 @@ priv fn bulk_buttons(r: Resource, s: Session) -> str {
     for a in r.actions {
         if !a.for_selection || !permitted(a, s) { continue }
         let tone = if a.danger { " class=\"red\"" } else { "" }
-        out.push("<button$tone formaction=\"${r.base()}/bulk/ask/${a.name}\">${esc(a.label)}</button>")
+        out.push("<button$tone formaction=\"${r.base()}/bulk/ask/${a.name}\" data-modal>${esc(a.label)}</button>")
     }
     if out.is_empty() { "" } else { "<div class=\"ft-acts\">$out</div>" }
 }

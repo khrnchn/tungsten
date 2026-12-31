@@ -577,7 +577,7 @@ priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> 
     if f.kind == "tags" {
         let tags = list_of(value)
         if !tags.is_empty() { content = std.text.join(tags, ", ") }
-        attrs.push(" placeholder=\"${if f.prompt.is_empty() { "Separate tags with commas" } else { esc(f.prompt) }}\"")
+        attrs.push(" data-tags=\"${f.max_length}\" placeholder=\"${if f.prompt.is_empty() { "Separate tags with commas" } else { esc(f.prompt) }}\"")
     } else {
         if !f.prompt.is_empty() { attrs.push(" placeholder=\"${esc(f.prompt)}\"") }
         if f.max_length > 0 { attrs.push(" maxlength=\"${f.max_length}\"") }

@@ -81,7 +81,8 @@ priv fn tone_name(tone: Tone) -> str {
 }
 
 priv fn flash_html(notes: Vec<Notification>) -> str {
-    let out = ""
+    if notes.is_empty() { return "" }
+    let out = "<div class=\"toasts\">"
     for note in notes {
         let role = if note.tone == .Danger { "alert" } else { "status" }
         let name = tone_name(note.tone)
@@ -89,6 +90,7 @@ priv fn flash_html(notes: Vec<Notification>) -> str {
         if !note.body.is_empty() { out.push(" <span class=\"muted\">${esc(note.body)}</span>") }
         out.push("</div>")
     }
+    out.push("</div>")
     out
 }
 

@@ -1,0 +1,65 @@
+namespace filament
+
+priv fn fetch_as(state: std.sync.Mutex<Runtime>, target: str, known: str) -> http.TestRes needs { std.sys.Clock, sql.Db, std.sys.Random } {
+    provide { PanelServer(state) } { http.call_req(http.TestReq.get(target).host("127.0.0.1:9000").header("If-None-Match", known)) }
+}
+
+test "the script is served once, checked on every use and allowed by the policy" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        let first = fetch_as(state, "/panel.js", "")
+        let tag = (first.header("ETag") ?? "").to_owned()
+        assert first.status == 200 && (first.body_text() ?? "").starts_with("'use strict';")
+        assert first.header("Content-Type") == .Some("text/javascript; charset=utf-8")
+        assert first.header("Cache-Control") == .Some("no-cache") && tag.len() == 66
+        let again = fetch_as(state, "/panel.js", tag)
+        assert again.status == 304 && (again.body_text() ?? "").is_empty()
+        assert fetch_as(state, "/panel.js", "\"older\"").status == 200
+        let page = fetch_as(state, "/login", "")
+        assert (page.body_text() ?? "").contains("<script src=\"/panel.js\"></script>")
+        assert page.header("Cache-Control") == .Some("no-store")
+        let policy = (page.header("Content-Security-Policy") ?? "").to_owned()
+        assert policy.contains("default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline';")
+    }
+}
+
+test "the script builds no HTML from text and runs no text as code" {
+    let source = panel_script()
+    for word in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"] {
+        assert !source.contains(word)
+    }
+}
+
+test "filters sit in one panel that counts the active ones" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let cols: Vec<Column> = [column("title", "Title").individually_searchable(), column("total", "Total").toggleable().sortable()]
+        let params: Map<str,str> = []
+        let plain = render_table(sample(sample_rows())?, cols, params, "/records", "", TableAccess {}, sample_fields())?
+        assert plain.contains("<span data-sync=\"used\"></span>") && plain.contains("name=\"search_title\"")
+        params.insert("search_title", "cook")
+        let used = render_table(sample(sample_rows())?, cols, params, "/records", "", TableAccess {}, sample_fields())?
+        assert used.contains("<b>1<span class=\"ft-sr\"> active</span></b>")
+        assert used.contains(" id=\"ft-form\"") && used.contains("form=\"ft-form\" name=\"per_page\"")
+        assert used.contains("data-column=\"Total\"") && !used.contains("data-column=\"Title\"")
+    }
+}
+
+test "a relation table has its own form for the page size" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = relation_fixture()?
+        let html = panel_body(served(mut app, panel_actor("Editor"), "/admin/people/1", false, []))
+        for prefix in ["cards.owner.", "cards.checker."] {
+            assert html.contains(" id=\"ft-form-$prefix\"") && html.contains("form=\"ft-form-$prefix\" name=\"${prefix}per_page\"")
+        }
+        assert !html.contains("\"ft-form\"")
+    }
+}
+
+test "only steps that ask first are marked for a dialog" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        let html = panel_body(served(mut app, panel_actor("Administrator"), "/admin/posts/1", false, []))
+        assert html.contains("href=\"/admin/posts/1/delete\" data-modal>") && !html.contains("/edit\" data-modal")
+    }
+}

@@ -255,7 +255,7 @@ priv fn trash_page(app: Application, r: Resource, s: Session, trashed: marrow.Qu
         let origin = if versions.is_empty() { "" } else { "<p class=\"muted\">Deleted by ${history_origin(versions[versions.len() - 1])}</p>" }
         body.push("<div class=\"fh-item\"><label><input type=\"checkbox\" name=\"row_${row.id}\" value=\"${row.revision}\">${esc(record_title(r,row))}</label>$origin<details><summary>Show details</summary>${infolist(fields,row.values)}</details></div>")
     }
-    body.push("<div class=\"controls\"><button class=\"btn primary\">Restore selected</button><button class=\"btn red\" formaction=\"${r.base()}/trash/delete\">Delete permanently</button></div></form>")
+    body.push("<div class=\"controls\"><button class=\"btn primary\">Restore selected</button><button class=\"btn red\" formaction=\"${r.base()}/trash/delete\" data-modal>Delete permanently</button></div></form>")
     let links = ""
     if current > 1 { links.push("<a class=\"btn\" href=\"${r.base()}/trash?page=${current - 1}\">Previous</a>") }
     if current < pages { links.push("<a class=\"btn\" href=\"${r.base()}/trash?page=${current + 1}\">Next</a>") }

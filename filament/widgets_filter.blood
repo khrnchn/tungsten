@@ -62,9 +62,9 @@ priv fn filter_html(form: DashboardFilter, f: FilterValues, path: str) -> str {
         }
         out.push("</select></label>")
     }
-    out.push("<div class=\"horizontal\"><button class=\"btn primary\">Apply</button>")
+    out.push("<div class=\"horizontal\"><button class=\"btn primary ft-apply\">Apply</button><span data-sync=\"reset\">")
     if !(f.from.is_empty() && f.until.is_empty() && f.pick.is_empty()) { out.push("<a class=\"btn\" href=\"$path\">Reset</a>") }
-    out.push("</div></form>")
+    out.push("</span></div></form>")
     out
 }
 

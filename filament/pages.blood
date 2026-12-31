@@ -76,10 +76,10 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
             if action.admins_only && s.role != "Administrator" { continue }
             if !applies(action, row) { continue }
             let tone = if action.danger { "btn red" } else { "btn" }
-            tools.push("<a class=\"$tone\" href=\"$path/action/${action.name}\">${esc(action.label)}</a>")
+            tools.push("<a class=\"$tone\" href=\"$path/action/${action.name}\" data-modal>${esc(action.label)}</a>")
         }
         if r.replicable { tools.push("<a class=\"btn\" href=\"$path/replicate\">Replicate</a>") }
-        if r.deletable(s) { tools.push("<a class=\"btn red\" href=\"$path/delete\">Delete</a>") }
+        if r.deletable(s) { tools.push("<a class=\"btn red\" href=\"$path/delete\" data-modal>Delete</a>") }
         tools.push("<a class=\"btn primary\" href=\"$path/edit\">Edit</a>")
     }
     let body = "<section class=\"card\">${infolist(schema(app,r,s)?,row.values)}</section>"

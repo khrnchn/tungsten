@@ -9,7 +9,7 @@
 > [!WARNING]
 > This is an unofficial fan port made for fun. It is not affiliated with or endorsed by the [Filament](https://filamentphp.com) team, and the logo is a bloody edit of theirs. For real work, use [the real thing](https://github.com/filamentphp/filament).
 
-Tungsten ports Filament's admin panels to [Blood](https://blood-lang.org). You describe your resources in Blood and get a native server that renders the whole panel. There is no PHP and no JavaScript. The name comes from the metal in light bulb filaments.
+Tungsten ports Filament's admin panels to [Blood](https://blood-lang.org). You describe your resources in Blood and get a native server that renders the whole panel. There is no PHP and no JavaScript framework: one small script makes menus, dialogs and dates nicer, and everything still works without it. The name comes from the metal in light bulb filaments.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
@@ -39,7 +39,7 @@ Open <http://127.0.0.1:8789/admin> and sign in with the admin key printed in the
 | `FILAMENT_EDITOR_KEY` | Editor key. Editors can create and edit, but not delete |
 | `FILAMENT_VIEWER_KEY` | Viewer key. Viewers can only read |
 | `FILAMENT_PORT` | Port, 8789 by default |
-| `FILAMENT_DATA` | Path of the data file |
+| `FILAMENT_DATA` | Path of the SQLite database |
 | `FILAMENT_SEED` | Set to `0` to start without demo data |
 
 ## A resource
@@ -60,6 +60,14 @@ Resource {
 
 That gives you list, create, edit, view and delete pages. The full example is in [`filament/demo.blood`](filament/demo.blood).
 
+## The database
+
+Records live in SQLite, with one table per resource and one column per field. New fields get their columns on the next start. The ORM is its own package, [Marrow](marrow/README.md):
+
+```blood
+app.schema.query("projects").filter("status", "Active").between("budget", "5000", "").sort("name").limit(10).get()?
+```
+
 ## What works
 
 - **Tables:** search, sort, filters, grouping, totals, inline editing, column types, paging and CSV export
@@ -70,11 +78,11 @@ That gives you list, create, edit, view and delete pages. The full example is in
 - **Panel:** notifications, navigation groups and badges, accent color, light and dark themes, and search across all resources
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
-Not here yet: file uploads, a rich text editor, nested repeaters, user accounts, a real database, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
+Not here yet: file uploads, a rich text editor, nested repeaters, user accounts, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
 
 ## Before you use it
 
-Do not put this on the internet. It listens on your own machine only, sign-in is a shared key per role, and all data lives in one JSON file. Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
+Do not put this on the internet. It listens on your own machine only, and sign-in is a shared key per role. Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
 
 ## Development
 

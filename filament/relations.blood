@@ -52,7 +52,8 @@ priv fn embed_table(html: str, base: str, path: str, anchor: str, prefix: str, o
         for key in others.keys_view() { result.push(hidden(key, others.get(key) ?? "")) }
         result.push(filters[i][end..])
     }
-    result
+    // The page size sits outside the form and names it by ID.
+    result.replace("form=\"ft-form\" name=\"", "form=\"ft-form-$prefix\" name=\"$prefix").replace("\"ft-form\"", "\"ft-form-$prefix\"")
 }
 
 /// One table for each relationship that points at this record.

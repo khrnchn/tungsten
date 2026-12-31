@@ -130,10 +130,10 @@ priv fn table_filter_active(page: TableSelection, c: Column) -> Vec<str> {
 
 priv fn table_filter_select(c: Column, page: TableSelection, active: Vec<str>) -> str {
     let html = "<select name=\"filter_${esc(c.name)}\" aria-label=\"Filter by ${esc(c.label)}\">"
-    html.push(table_option("", "All · ${c.label}", active.is_empty()))
+    html.push(table_option("", "All", active.is_empty()))
     if c.filter_kind == .Ternary {
-        html.push(table_option("1", "${c.label}: Yes", active.contains("1")))
-        html.push(table_option("0", "${c.label}: No", active.contains("0")))
+        html.push(table_option("1", "Yes", active.contains("1")))
+        html.push(table_option("0", "No", active.contains("0")))
     } else {
         for choice in page.options.get(c.name) ?? [] {
             html.push(table_option(choice.value, choice.label, active.contains(choice.value)))
@@ -143,16 +143,26 @@ priv fn table_filter_select(c: Column, page: TableSelection, active: Vec<str>) -
     html
 }
 
-// Controls that need more room than one select share a disclosure.
+// Every filter and column search shares one panel.
 priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection) -> str {
     let body = ""
     let used: u64 = 0
     for c in cols {
-        if !c.can_filter || c.filter_kind == .Select || c.filter_kind == .Ternary { continue }
+        if c.can_target {
+            let text = esc(page.targeted.get(c.name) ?? "")
+            if !text.is_empty() { used += 1 }
+            body.push("<label>${esc(c.label)} contains <input name=\"search_${esc(c.name)}\" type=\"search\" value=\"$text\"></label>")
+        }
+        if !c.can_filter { continue }
         let active = table_filter_active(page, c)
         if !active.is_empty() { used += 1 }
+        if c.filter_kind == .Select || c.filter_kind == .Ternary {
+            body.push("<label>${esc(c.label)} ${table_filter_select(c, page, active)}</label>")
+            continue
+        }
         let key = "filter_${esc(c.name)}"
-        body.push("<fieldset><legend>${esc(c.label)}</legend>")
+        let class = if c.filter_kind == .Multiple { " class=\"ft-multi\"" } else { "" }
+        body.push("<fieldset$class><legend>${esc(c.label)}</legend>")
         if c.filter_kind == .Multiple {
             let choices = page.options.get(c.name) ?? []
             if choices.is_empty() { body.push("<span>No options</span>") }
@@ -170,9 +180,8 @@ priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection) -> str {
         body.push("</fieldset>")
     }
     if body.is_empty() { return "" }
-    let state = if used > 0 { " open" } else { "" }
-    let count = if used > 0 { " ($used)" } else { "" }
-    "<details class=\"ft-options ft-filters\"$state><summary>Filters$count</summary><div>$body</div></details>"
+    let count = if used > 0 { "<b>$used<span class=\"ft-sr\"> active</span></b>" } else { "" }
+    "<details class=\"ft-menu ft-filters\"><summary title=\"Filters\">${icon("filter")}<span class=\"ft-sr\">Filters</span><span data-sync=\"used\">$count</span></summary><div class=\"ft-panel\"><strong>Filters</strong>$body<button class=\"ft-apply\">Apply</button></div></details>"
 }
 
 priv fn table_indicator(text: str, href: str) -> str {

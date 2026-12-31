@@ -12,8 +12,13 @@
 Tungsten ports Filament's admin panels to [Blood](https://blood-lang.org). You describe your resources in Blood and get a native server that renders the whole panel. There is no PHP and no JavaScript. The name comes from the metal in light bulb filaments.
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
+  <img src="docs/dashboard-light.png" alt="The demo dashboard, with a date filter, stats, a line chart and a doughnut chart">
+</picture>
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/projects-dark.png">
-  <img src="docs/projects-light.png" alt="The projects table in the demo panel, with search, filters, status badges and row links">
+  <img src="docs/projects-light.png" alt="The projects table in the demo panel, with inline editing, filters, icons and tags">
 </picture>
 
 ## Try it
@@ -57,13 +62,15 @@ That gives you list, create, edit, view and delete pages. The full example is in
 
 ## What works
 
-- **Tables:** search, sort, filters, grouping, totals, paging and CSV export
-- **Forms:** 16 input types, validation on the server and fields that depend on other fields
-- **Resources:** relationships, custom actions, bulk delete and record scopes per role
-- **Dashboard:** stats, a chart and latest records, plus search across all resources
-- **Safety:** CSRF checks, stale edit detection and revision history
+- **Tables:** search, sort, filters, grouping, totals, inline editing, column types, paging and CSV export
+- **Forms:** tabs, sections, repeaters, tags, multi-selects, markdown, fields that depend on other fields, and validation on the server
+- **Actions:** custom actions that ask for input, bulk actions, replicate and CSV import
+- **Resources:** relation tables with attach and detach, trash and restore, and access per role
+- **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
+- **Panel:** notifications, navigation groups and badges, accent color, light and dark themes, and search across all resources
+- **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
-Not here yet: file uploads, a real database, and most of [Filament's component catalogue](https://filamentphp.com/docs). More is on the way.
+Not here yet: file uploads, a rich text editor, nested repeaters, user accounts, a real database, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
 
 ## Before you use it
 

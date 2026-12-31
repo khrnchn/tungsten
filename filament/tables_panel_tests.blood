@@ -281,17 +281,20 @@ test "relation tabs on view and edit retain parent scope, badges and separate fo
         let editor = panel_actor("Editor")
         for path in ["/admin/people/1","/admin/people/1/edit"] {
             let html = panel_body(served(mut app,editor,path,false,panel_values("cards.owner.page=2")))
-            assert html.contains("aria-label=\"Relations\"") && html.contains("href=\"#cards.owner\"") && html.contains("href=\"#cards.checker\"")
+            assert html.contains("aria-label=\"Relations\"") && html.contains("href=\"$path?relation=cards.owner&amp;") && html.contains("href=\"$path?relation=cards.checker&amp;")
             assert html.contains("fi-badge-label\">12</span>") && html.contains("fi-badge-label\">1</span>")
-            assert html.contains("action=\"$path#cards.owner\"") && html.contains("Showing 11 to 12 of 12 results")
+            assert html.contains("action=\"$path#relations\"") && html.contains("Showing 11 to 12 of 12 results")
             assert html.contains("/admin/people/1/detach/cards.owner") && !html.contains("Private card")
             if path.ends_with("edit") {
                 let form = html[html.find("<form class=\"fi-sc-form\"")?..].clone()
-                assert form.find("</form>")? < form.find("data-relations")?
+                assert form.find("</form>")? < form.find("id=\"relations\"")?
             }
         }
+        app.panel.resources[1].parents = panel_values("owner=people")
+        let single = panel_body(served(mut app,editor,"/admin/people/1",false,[]))
+        assert single.contains("id=\"relations\"") && !single.contains("aria-label=\"Relations\"") && !single.contains("relation=cards")
         app.panel.resources[1].admins_only = true
-        assert !panel_body(served(mut app,editor,"/admin/people/1/edit",false,[])).contains("<div data-relations>")
+        assert !panel_body(served(mut app,editor,"/admin/people/1/edit",false,[])).contains("id=\"relations\"")
     }
 }
 

@@ -832,19 +832,6 @@ addEventListener('popstate', async () => {
 
 // ---------------------------------------------------------------- Tables
 
-function markRelation() {
-  const group = document.querySelector('[data-relations]');
-  if (!group) return;
-  const links = all(group, ':scope > nav a');
-  const active = links.find(link => link.hash === location.hash) || links[0];
-  for (const link of links) {
-    link.classList.toggle('fi-active', link === active);
-    if (link === active) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
-  }
-}
-addEventListener('hashchange', markRelation);
-
 // Only the newest request may change the page.
 let loading = null, loads = 0;
 
@@ -1418,7 +1405,6 @@ function upgrade(scope) {
   all(scope, '[data-grouping]:has(> details[hidden])').forEach(menuOfGroups);
   all(scope, '[data-table]').forEach(countRows);
   all(scope, 'form[data-record-form]').forEach(form => { form.initialValues ??= recordValues(form); });
-  markRelation();
   if (scope.querySelector('[data-toasts]')) toasts([]);
 }
 

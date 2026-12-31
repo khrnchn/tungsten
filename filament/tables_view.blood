@@ -12,6 +12,8 @@ pub struct TableAccess {
     // A titled table shows its own header with these trusted links.
     pub heading: str = ""
     pub tools: str = ""
+    // Trusted tabs above the table.
+    pub tabs: str = ""
     // Offer to describe the records in words. The resource must answer at /ask.
     pub sentence: bool = false
     pub singular: str = "record"
@@ -299,7 +301,7 @@ pub fn render_table(
     }
     let view = table_url("", page, page.page, page.sort, page.descending)[1..].clone()
     let hidden_inputs = "<input name=\"csrf\" type=\"hidden\" value=\"${esc(csrf)}\">${hidden("view", view)}"
-    html.push("</form>")
+    html.push("</form>${access.tabs}")
     if page.tab is .Some(active) {
         html.push("<nav class=\"fi-tabs\" aria-label=\"${esc(access.plural)}\">")
         let state = page.clone()

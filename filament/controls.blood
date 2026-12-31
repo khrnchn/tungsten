@@ -100,9 +100,7 @@ dialog.fi-modal-slide-over .fi-modal-window{animation:fi-slide .3s}@keyframes fi
 .js [data-across]{display:none}
 [data-across] label{cursor:pointer;gap:.5rem}
 [data-table]:focus{outline:0}
-[data-relations]>.fi-tabs{width:fit-content;margin-bottom:1.5rem}
-.fi-resource-relation-manager{scroll-margin-top:10rem}
-[data-relations]:has(>section:target)>section:not(:target),[data-relations]:not(:has(>section:target))>section:not(:first-of-type){display:none}
+.fi-resource-relation-manager{scroll-margin-top:5.5rem}
 [data-table]:not(:has([data-row]:checked,[name="@all"]:checked)) [data-bulk],[data-bulk]:empty{display:none}
 :root:not(.js) .fi-ta-row:has([data-row]:checked){background:var(--gray-50)}
 :root.dark:not(.js) .fi-ta-row:has([data-row]:checked){background:#ffffff0d}

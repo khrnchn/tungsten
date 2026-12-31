@@ -1,9 +1,15 @@
 /// Tungsten. A filament lights up, becomes the logo and opens the admin panel.
 /// Stage coordinates: 960 x 540 points. The pictures come from shots.cjs.
+/// The music runs at 112.5 beats a minute, so a beat is 32 frames and a bar 2133 ms. Cuts and clicks sit on beats.
 namespace bloodshot.tungsten
 
 priv const SHOTS: str = "target/tungsten-shots"
 priv const LENGTH_MS: u64 = 30000
+
+priv const LIT: u64 = 4267
+priv const PANEL_CLICKS: [u64; 4] = [11733, 13333, 17067, 19200]
+priv const LIVE_CLICK: u64 = 22933
+priv const LIVE_CHANGE: u64 = 23467
 
 priv const VOID: ui.Color = ui.Color.srgb(9u8, 7u8, 6u8, 1.0)
 priv const COLD: ui.Color = ui.Color.srgb(58u8, 50u8, 46u8, 1.0)
@@ -40,9 +46,9 @@ priv const LETTERS: [f32; 32] = [
 ]
 
 priv const CAPTIONS: [(str, u64, u64); 4] = [
-    ("The dashboard", 6900, 9900),
-    ("Tabs and groups", 10300, 15300),
-    ("Filters from a sentence", 15700, 21000),
+    ("The dashboard", 6900, 9750),
+    ("Tabs and groups", 10200, 15550),
+    ("Filters from a sentence", 15950, 21000),
     ("Changes appear live", 21500, 25100),
 ]
 
@@ -180,12 +186,12 @@ priv fn cursor(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>,
 
 /// One window that goes from the dashboard to the filtered list.
 priv fn draw_panel_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
-    let shown = glide(t, 6350, 800) * (1.0 - glide(t, 20900, 500))
+    let shown = glide(t, 6367, 700) * (1.0 - glide(t, 21100, 330))
     if shown < 0.004 { return }
     let frame = ui.Rect.new(104.0, 18.0, 752.0, 470.0)
     let full = View2 { x: PAGE_W * 0.5, y: PAGE_H * 0.5 }
 
-    let near = glide(t, 15700, 1200) - glide(t, 19100, 1300)
+    let near = glide(t, 16000, 1200) - glide(t, 19300, 1200)
     // Close up, the page without its bar and menu fills the window.
     let view = View2 {
         zoom: mix(1.0, PAGE_W / (PAGE_W - SIDEBAR), near)
@@ -197,11 +203,11 @@ priv fn draw_panel_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloo
     let size = mix(0.965, 1.0, bloodshot.ease_at(bloodshot.Ease.CubicOut, bloodshot.ramp(t, bloodshot.ms(6300), bloodshot.ms(3200))))
     stage.layer_begin(v, bloodshot.gpu.LayerTransform { ty: 40.0 * (1.0 - glide(t, 6300, 1100)), sx: size, sy: size, anchor_x: 480.0, anchor_y: 253.0, opacity: shown })
     stage.bleed_begin(v)
-    if t < bloodshot.ms(10500) { stage.image_clipped(DASHBOARD, page, frame, 1.0, false) }
+    if t < bloodshot.ms(10600) { stage.image_clipped(DASHBOARD, page, frame, 1.0, false) }
     // Each picture covers the one before it.
     let pictures: [(u32, u64, u64, u64); 6] = [
-        (LIST, 10000, 11900, 220), (ACTIVE, 11450, 13400, 180), (GROUP, 12950, 15900, 220),
-        (LIST, 15450, 17300, 200), (BLANK, 16700, 19200, 160), (ANSWER, 18900, 21600, 260),
+        (LIST, 10133, 12200, 220), (ACTIVE, 11733, 13800, 180), (GROUP, 13333, 16300, 220),
+        (LIST, 15867, 17600, 200), (BLANK, 17067, 19500, 160), (ANSWER, 19200, 21600, 160),
     ]
     for (slot, from, until, fade) in pictures {
         let a = bloodshot.ramp(t, bloodshot.ms(from), bloodshot.ms(fade))
@@ -209,14 +215,14 @@ priv fn draw_panel_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloo
         if slot != GROUP { stage.image_clipped(slot, page, frame, a, false); continue }
         // Only the content scrolls. The bar and the menu stay where they are.
         let tall = ui.Rect.new(page.x, page.y, page.w, TALL_H * s)
-        let scroll = 250.0 * glide(t, 13500, 1800) * s
+        let scroll = 250.0 * glide(t, 13867, 1800) * s
         let content = ui.Rect.new(page.x + SIDEBAR * s, page.y + TOPBAR * s, (PAGE_W - SIDEBAR) * s, (PAGE_H - TOPBAR) * s)
         stage.image_clipped(GROUP, tall, frame, a, false)
         if scroll > 0.0 { stage.image_clipped(GROUP, ui.Rect.new(tall.x, tall.y - scroll, tall.w, tall.h), content, a, false) }
     }
     let typed: u64 = 0
-    while typed < 32 && t >= bloodshot.ms(17000 + typed * 42) { typed += 1 }
-    if typed > 0 && t < bloodshot.ms(19200) {
+    while typed < 32 && t >= bloodshot.ms(17200 + typed * 42) { typed += 1 }
+    if typed > 0 && t < bloodshot.ms(19400) {
         let from = page.x + 388.0 * s
         let to = page.x + LETTERS[typed - 1] * s
         stage.image_clipped(TYPED, page, ui.Rect.new(from, page.y + 272.0 * s, to - from + 0.4, 28.0 * s), 1.0, false)
@@ -225,7 +231,7 @@ priv fn draw_panel_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloo
     finish_window(mut stage, v, frame)
 
     // Where the pointer goes on the page.
-    let stops: [(u64, u64, f32, f32); 4] = [(10600, 750, 735.0, 222.0), (12200, 650, 620.0, 354.0), (15900, 700, 560.0, 292.0), (18000, 700, 1284.0, 290.0)]
+    let stops: [(u64, u64, f32, f32); 4] = [(10850, 750, 735.0, 222.0), (12550, 650, 620.0, 354.0), (16250, 700, 560.0, 292.0), (18350, 700, 1284.0, 290.0)]
     let (x, y): (f32, f32) = (900.0, 620.0)
     for (from, len, to_x, to_y) in stops {
         let u = glide(t, from, len)
@@ -233,18 +239,18 @@ priv fn draw_panel_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloo
         y = mix(y, to_y, u)
     }
     let at = ui.canvas.Pt.new(page.x + x * s, page.y + y * s)
-    let seen = glide(t, 10300, 350) * (1.0 - glide(t, 13500, 300)) + glide(t, 15700, 350) * (1.0 - glide(t, 19300, 350))
-    cursor(mut stage, mut v, "cursor", t, at, [11450, 12950, 16700, 18850], seen)
+    let seen = glide(t, 10500, 350) * (1.0 - glide(t, 13850, 300)) + glide(t, 16000, 350) * (1.0 - glide(t, 19600, 350))
+    cursor(mut stage, mut v, "cursor", t, at, PANEL_CLICKS, seen)
 }
 
 /// Two people look at the same list. One changes a status and the other sees it.
 priv fn draw_live_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
-    let shown = glide(t, 21350, 700) * (1.0 - glide(t, 25200, 600))
+    let shown = glide(t, 21333, 600) * (1.0 - glide(t, 25150, 500))
     if shown < 0.004 { return }
     let s: f32 = 432.0 / 700.0
-    let arrive = 1.0 - glide(t, 21350, 950)
+    let arrive = 1.0 - glide(t, 21333, 950)
     let windows: [(f32, f32, u32, u32, u64); 2] = [
-        (36.0, -1.0, EDITOR_BEFORE, EDITOR_AFTER, 23000), (492.0, 1.0, VIEWER_BEFORE, VIEWER_AFTER, 23500),
+        (36.0, -1.0, EDITOR_BEFORE, EDITOR_AFTER, LIVE_CLICK), (492.0, 1.0, VIEWER_BEFORE, VIEWER_AFTER, LIVE_CHANGE),
     ]
     for (x, side, before, after, change) in windows {
         let frame = ui.Rect.new(x, 24.0, 432.0, 740.0 * s)
@@ -253,7 +259,7 @@ priv fn draw_live_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<blood
         stage.image(after, frame, bloodshot.ramp(t, bloodshot.ms(change), bloodshot.ms(200)))
         finish_window(mut stage, v, frame)
     }
-    let mark = glide(t, 23500, 250) * (1.0 - glide(t, 24500, 500)) * shown
+    let mark = glide(t, LIVE_CHANGE, 250) * (1.0 - glide(t, 24500, 500)) * shown
     if mark > 0.004 {
         stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: mark })
         let row = ui.Rect.new(492.0 + 17.0 * s, 24.0 + 475.5 * s, 666.0 * s, 79.0 * s)
@@ -261,9 +267,9 @@ priv fn draw_live_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<blood
         stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow { threshold: 0.1, knee: 0.1, tint: ORANGE, radius_px: 40.0, intensity: 1.0 }))
         stage.layer_end(v)
     }
-    let go = glide(t, 22000, 850)
+    let go = glide(t, 21950, 850)
     let at = ui.canvas.Pt.new(36.0 + mix(330.0, 480.0, go) * s, 24.0 + mix(660.0, 517.0, go) * s)
-    cursor(mut stage, mut v, "hand", t, at, [22950], glide(t, 21800, 350) * (1.0 - glide(t, 24600, 400)))
+    cursor(mut stage, mut v, "hand", t, at, [LIVE_CLICK], glide(t, 21800, 350) * (1.0 - glide(t, 24600, 400)))
 }
 
 impl bloodshot.Painter for Tungsten {
@@ -276,8 +282,8 @@ impl bloodshot.Painter for Tungsten {
                 vignette: 0.12, grain: 0.008
             }.with_grain_frame(sample.frame, 0))
 
-            let away = 1.0 - glide(t, 5900, 500)
-            let filled = glide(t, 3700, 800)
+            let away = 1.0 - glide(t, 5900, 467)
+            let filled = glide(t, 3800, 667)
             draw_wire(rig, mut stage, mut v, "wire", Wire {
                 x: 480.0, y: 262.0, width: 600.0, radius: 30.0, turns: 27.0, stroke: 2.2
                 shape: bloodshot.ramp(t, bloodshot.ms(2300), bloodshot.ms(1700)), heat: glide(t, 500, 1700), alpha: glide(t, 0, 500) * (1.0 - filled)
@@ -285,7 +291,7 @@ impl bloodshot.Painter for Tungsten {
             if filled * away > 0.004 {
                 stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: filled * away })
                 stage.image(LOGO, ui.Rect.new(180.0, 262.0 - 0.17 * 600.0, 600.0, 600.0 * 490.0 / 1320.0), 1.0)
-                let ember = 1.0 - glide(t, 3900, 1100)
+                let ember = 1.0 - glide(t, LIT, 1100)
                 stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow { threshold: 0.05, knee: 0.05, tint: ORANGE, radius_px: 160.0, intensity: 0.25 + 1.2 * ember }))
                 stage.layer_end(v)
             }
@@ -307,10 +313,10 @@ impl bloodshot.Painter for Tungsten {
                 heat: glide(t, 25700, 1300), alpha: glide(t, 25600, 500)
             })
             let lines: [(str, str, f32, f32, f32, u8, ui.Color, u64); 4] = [
-                ("title", "Tungsten.", rig.title, 212.0, 68.0, ui.FACE_SEMIBOLD, PAPER, 26000),
-                ("line", "FilamentPHP, ported to Blood.", rig.line, 304.0, 27.0, ui.FACE_REGULAR, PAPER, 26500),
-                ("unofficial", "An unofficial fan port, made for fun.", rig.unofficial, 346.0, 19.0, ui.FACE_REGULAR, PAPER, 26900),
-                ("address", "github.com/khrnchn/tungsten", rig.address, 400.0, 18.0, ui.FACE_MEDIUM, SOFT, 27300),
+                ("title", "Tungsten.", rig.title, 212.0, 68.0, ui.FACE_SEMIBOLD, PAPER, 25867),
+                ("line", "FilamentPHP, ported to Blood.", rig.line, 304.0, 27.0, ui.FACE_REGULAR, PAPER, 26400),
+                ("unofficial", "An unofficial fan port, made for fun.", rig.unofficial, 346.0, 19.0, ui.FACE_REGULAR, PAPER, 26667),
+                ("address", "github.com/khrnchn/tungsten", rig.address, 400.0, 18.0, ui.FACE_MEDIUM, SOFT, 27200),
             ]
             for (key, text, width, y, size, face, ink, from) in lines {
                 let a = glide(t, from, 650)
@@ -323,7 +329,213 @@ impl bloodshot.Painter for Tungsten {
     }
 }
 
-priv fn build_scene() -> bloodshot.Scene<Tungsten> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+/// The sounds with a cause in the picture: the coil, the pointer, the filters and the change in the second window.
+priv fn add_foley(mut tr: audio.sfx.Track, level: f64) {
+    // The hum of the coil follows its heat and gives way when the logo lights. D2 and its fifth and octaves.
+    let lit = LIT.to_f64() / 1000.0
+    let tail = lit + 0.25
+    for i in 0..(tail * 48000.0).to_u64() {
+        let s = i.to_f64() / 48000.0
+        let rise = audio.clamp_f64((s - 0.35) / 2.9, 0.0, 1.0)
+        let fall = audio.clamp_f64((tail - s) / 0.25, 0.0, 1.0)
+        let env = rise * (0.35 + 0.65 * rise) * fall * fall * level * 0.05
+        let w = std.f64.TAU * s
+        let core = std.f64.sin(w * 73.416) + 0.55 * std.f64.sin(w * 146.832) * (1.0 + 0.25 * std.f64.sin(w * 6.0))
+        let air = 0.3 * std.f64.sin(w * 220.0) + 0.16 * rise * std.f64.sin(w * 293.665)
+        let drift = 0.3 * std.f64.sin(w * 0.4)
+        tr.samples[i * 2] = tr.samples[i * 2] + ((core + air * (1.0 + drift)) * env).to_f32()
+        tr.samples[i * 2 + 1] = tr.samples[i * 2 + 1] + ((core + air * (1.0 - drift)) * env).to_f32()
+    }
+    // Ticks of warming metal, closer together as it gets hot.
+    let ticks: [(u64, f64, f32); 13] = [
+        (533, 1174.66, -0.3), (1200, 1760.0, 0.35), (1667, 1318.51, -0.1), (2133, 1174.66, 0.4), (2400, 1760.0, -0.4),
+        (2667, 1479.98, 0.2), (2933, 1174.66, -0.2), (3067, 1760.0, 0.45), (3200, 1318.51, -0.45), (3467, 1479.98, 0.1),
+        (3600, 1760.0, -0.3), (3733, 1174.66, 0.3), (3867, 1479.98, -0.1),
+    ]
+    for (at, hz, pan) in ticks { tr.strike(bloodshot.ms(at), .Metal, hz, 34.0, 0.5, pan, level * 0.055) }
+    for at in PANEL_CLICKS { tr.mouse_click(bloodshot.ms(at), 0.05, level * 0.34) }
+    tr.mouse_click(bloodshot.ms(LIVE_CLICK), -0.3, level * 0.34)
+    for i in 0..32 {
+        if i % 2 == 0 { tr.key_tick(bloodshot.ms(17200 + i * 42), 0.12, level * 0.16) }
+    }
+    // The filters appear: a run up the D major pentatonic.
+    let run: [f64; 7] = [587.33, 739.99, 880.0, 1174.66, 1479.98, 1760.0, 2349.32]
+    for i in 0..7 {
+        let pan = -0.45 + 0.15 * i.to_f32()
+        tr.chime(bloodshot.ms(19200 + i * 67), run[i], 620.0, 0.12, pan, level * 0.13)
+    }
+    tr.chime(bloodshot.ms(LIVE_CHANGE), 880.0, 900.0, 0.2, 0.3, level * 0.3)
+    tr.chime(bloodshot.ms(LIVE_CHANGE + 133), 1174.66, 1400.0, 0.2, 0.3, level * 0.32)
+}
+
+/// Version A, in D major. The hook is A B E D B, answered by A F sharp E, and the end card resolves it to D.
+priv fn soundtrack() -> audio.Buffer {
+    let key = audio.Key.major(2u8)
+    let sc = audio.Score.new(audio.Groove.straight(112.5), key, bloodshot.ms(LENGTH_MS))
+    let grid = sc.groove.grid
+    sc.space(2.4, 18.0, 0.55, 1.0)
+    sc.sidechain_pump_db(-4.0)
+    let kit = audio.Rack.braun_kit().bright(0.5).punch(0.6).warm(0.6)
+    let sub = audio.Rack.warm_analog_sub()
+    let lead = audio.Rack.glass_fm_pluck().bright(0.46).warm(0.6).tight(0.45)
+    let soft = audio.Rack.glass_fm_pluck().bright(0.3).warm(0.7).room(0.55)
+    let pad = audio.Rack.glass_fm_pluck().with_algo(.Additive4).bright(0.18).warm(0.8).room(0.6)
+
+    // The plucks and pads sit under the drums and the bass, and come forward towards the end.
+    sc.automate_ns(.GlassGain, 0, 0, 0.5, 0.5, .Step)
+    sc.automate_ns(.GlassGain, bloodshot.ms(19200), bloodshot.ms(25600), 0.5, 0.64, .Linear)
+
+    // The swell cuts exactly where the logo lights and the hit lands.
+    sc.swell(audio.SwellCue { len_ns: bloodshot.ms(2133), midi: 50.0, gain_db: -11.0, bright: 0.3, breath: 0.35 }.ending(bloodshot.ms(LIT)))
+    sc.boom(audio.BoomSpec { midi: 38.0, vel: 1.0, decay_ms: 1300.0, punch: 0.5, grit: 0.3, room: 0.6 }.at(bloodshot.ms(LIT)))
+    let home = audio.Chord.from_intervals(50u8, 7i32, 14i32, 16i32, 4u8)
+    sc.glass_chord_ns(pad, bloodshot.ms(LIT), home, 0.4, 25.0, 7.0, 6.0, 0.0)
+    sc.pluck_chord_ns(lead, bloodshot.ms(LIT), home, 0.6, 0.0)
+    sc.pluck(lead, 3u32, 3u32, "....5..6..9...8.", "....6..6..8...7.", 4)
+
+    // One chord a bar from the dashboard to the end card: Bm G D A, Bm G D, G A.
+    let roots: [i32; 9] = [6, 4, 1, 5, 6, 4, 1, 4, 5]
+    let lines: [str; 9] = [
+        "6..6..6...6.6...", "4..4..4...4.4.5.", "8..8..8...8.8...", "5..5..5...5.5.7.", "6..6..6.6.......",
+        "4.......4.......", "8..8..8...8.8...", "4..4..4...4.4...", "5..5..5...5.5.7.",
+    ]
+    let pads: [f32; 9] = [0.14, 0.14, 0.16, 0.16, 0.18, 0.12, 0.2, 0.22, 0.26]
+    for i in 0..9 {
+        let bar = 4u32 + i.to_u32()
+        sc.bass(sub, bar, bar, lines[i], "9..6..8...6.7.6.", 1, 0.0)
+        let octave = if roots[i] == 1 { 3 } else { 2 }
+        let chord = audio.Chord.open_studio(key, roots[i], octave)
+        sc.glass_chord_ns(pad, grid.bar_beat_ns(bar, 1.0), chord, pads[i], 60.0, 6.0, 6.0, 0.0)
+        // Short stabs off the beat. They leave the typing alone.
+        if i != 5 {
+            for beat in [1.75f64, 2.5, 4.0] { sc.pluck_chord_ns(soft, grid.bar_beat_ns(bar, beat), chord, 0.24, 0.0) }
+        }
+    }
+
+    sc.drums(kit, .Kick, 4u32, 7u32, "x...x...x...x...", "9...8...9...8...")
+    sc.drums(kit, .Kick, 8u32, 8u32, "x...x...........", "9...7...........")
+    sc.drums(kit, .Kick, 10u32, 11u32, "x...x...x...x...", "9...8...9...8...")
+    sc.drums(kit, .Kick, 12u32, 12u32, "x...x...x...x.x.", "9...8...9...8.6.")
+    sc.drums(kit, .ClosedHat, 5u32, 7u32, "..x...x...x...x.", "..7...8...7...8.")
+    sc.drums(kit, .ClosedHat, 9u32, 9u32, "..x...x...x...x.", "..4...5...6...7.")
+    sc.drums(kit, .ClosedHat, 10u32, 12u32, "x.x.x.x.x.x.x.xx", "4.9.4.9.4.9.4.95")
+    sc.drums(kit, .Clap, 6u32, 7u32, "....x.......x...", "....7.......7...")
+    sc.drums(kit, .Clap, 10u32, 12u32, "....x.......x...", "....9.......9...")
+    sc.drums(kit, .Rim, 5u32, 5u32, "............x.xx", "............7.57")
+
+    sc.drums(kit, .OpenHat, 12u32, 12u32, "..x...x...x...x.", "..5...5...6...6.")
+
+    // The hook, its answer, a rest while the sentence is typed, then both an octave apart.
+    sc.pluck(lead, 4u32, 4u32, "5..6..9...8.6...", "8..7..9...8.6...", 4)
+    sc.pluck(lead, 5u32, 5u32, "5..3..2.....2.3.", "8..7..8.....5.6.", 4)
+    sc.pluck(lead, 6u32, 6u32, "5..6..9...8.6...", "8..7..9...8.6...", 4)
+    sc.pluck(lead, 7u32, 7u32, "5..3..2...3.5...", "8..7..8...6.7...", 4)
+    sc.pluck(lead, 8u32, 8u32, "6..5..3.5.......", "8..7..6.8.......", 4)
+    sc.pluck(soft, 9u32, 9u32, "1...3...5...6.9.", "3...4...5...6.7.", 4)
+    sc.pluck(lead, 10u32, 10u32, "5..6..9...8.6...", "9..8..9...8.7...", 4)
+    sc.pluck(soft, 10u32, 10u32, "5..6..9...8.6...", "4..4..5...4.3...", 5)
+    // A quiet run of sixteenths carries the last two bars.
+    sc.pluck(soft, 11u32, 11u32, "1358135813581358", "3222322232223222", 4)
+    sc.pluck(soft, 12u32, 12u32, "2569256925692569", "3333333344445555", 4)
+    // In the live scene the first window calls and the second answers.
+    let calls: [(f64, i32, f32); 10] = [
+        (1.0, 5, -0.5), (1.75, 6, -0.5), (2.5, 9, -0.5), (3.5, 8, -0.5),
+        (5.0, 5, 0.5), (5.75, 3, 0.5), (6.5, 2, 0.5), (7.5, 5, 0.3), (8.0, 6, 0.1), (8.5, 9, 0.0),
+    ]
+    for (beat, degree, pan) in calls {
+        let at = grid.bar_beat_ns(11u32, beat)
+        let midi = key.degree_midi(degree, 4).to_f32()
+        sc.glass(audio.GlassSpec { rack: lead, midi, vel: 0.95, pan }.at(at))
+        sc.glass(audio.GlassSpec { rack: soft, midi: midi + 12.0, vel: 0.4, pan: 0.0 - pan * 0.6 }.at(at))
+    }
+
+    sc.swell(audio.SwellCue { len_ns: bloodshot.ms(1067), midi: 57.0, gain_db: -15.0, bright: 0.3, breath: 0.5 }.ending(bloodshot.ms(6400)))
+    sc.swell(audio.SwellCue { len_ns: bloodshot.ms(1600), midi: 57.0, gain_db: -13.0, bright: 0.35, breath: 0.5 }.ending(bloodshot.ms(19200)))
+    sc.swell(audio.SwellCue { len_ns: bloodshot.ms(2133), midi: 57.0, gain_db: -14.0, bright: 0.35, breath: 0.4 }.ending(bloodshot.ms(25600)))
+
+    // The end card: the chord of the first hit again, and the hook comes to rest on D as each line appears.
+    let end = grid.bar_beat_ns(13u32, 1.0)
+    sc.boom(audio.BoomSpec { midi: 38.0, vel: 0.8, decay_ms: 1500.0, punch: 0.35, grit: 0.2, room: 0.6 }.at(end))
+    sc.bass_note_ns(sub, end, bloodshot.ms(2600), 38.0, 0.6, 0.0)
+    sc.glass_chord_ns(pad, end, home, 0.55, 25.0, 9.0, 6.0, 0.0)
+    sc.pluck_chord_ns(lead, end, home, 0.7, 0.0)
+    let rest: [(f64, i32, f32); 5] = [(1.0, 5, 0.9), (1.5, 6, 0.75), (2.5, 9, 0.85), (3.0, 8, 0.9), (4.0, 12, 0.6)]
+    for (beat, degree, vel) in rest {
+        sc.glass(audio.GlassSpec { rack: soft, midi: key.degree_midi(degree, 4).to_f32(), vel, decay_mul: 2.5 }.at(grid.bar_beat_ns(13u32, beat)))
+    }
+
+    let tr = audio.sfx.Track.new(bloodshot.ms(LENGTH_MS), 48000u32)
+    tr.mix_buffer(sc.bounce_raw(audio.KitBank.empty()), 0, 0.0)
+    add_foley(mut tr, 1.0)
+    finish_music(move tr)
+}
+
+/// Version B, in G major. The same cuts without drums: plucked strings, a slow choir and long bass notes.
+priv fn calm_soundtrack() -> audio.Buffer {
+    let key = audio.Key.major(7u8)
+    let sc = audio.Score.new(audio.Groove.straight(112.5).with_humanize_ms(5.0), key, bloodshot.ms(LENGTH_MS))
+    let grid = sc.groove.grid
+    sc.space(3.6, 28.0, 0.6, 1.2)
+    let pad = audio.Rack.glass_fm_pluck().with_algo(.Additive4).bright(0.12).warm(0.9).room(0.8)
+    let sub = audio.Rack.warm_analog_sub().punch(0.2).warm(0.6)
+    sc.swell(audio.SwellCue { len_ns: bloodshot.ms(2133), midi: 50.0, gain_db: -12.0, bright: 0.2, breath: 0.4 }.ending(bloodshot.ms(LIT)))
+    sc.boom(audio.BoomSpec { midi: 31.0, vel: 0.5, decay_ms: 1600.0, punch: 0.15, grit: 0.1, room: 0.8 }.at(bloodshot.ms(LIT)))
+
+    // G, Em C G D, Em C G, C D, then G for the end card.
+    let roots: [i32; 11] = [1, 6, 4, 1, 5, 6, 4, 1, 4, 5, 1]
+    for i in 0..11 {
+        let bar = 3u32 + i.to_u32()
+        let at = grid.bar_beat_ns(bar, 1.0)
+        let last = i == 10
+        let chord = if last { audio.Chord.from_intervals(55u8, 7i32, 16i32, 24i32, 4u8) } else { audio.Chord.open_studio(key, roots[i], if roots[i] > 4 { 2 } else { 3 }) }
+        let long = if last { bloodshot.ms(3000) } else { bloodshot.ms(2050) }
+        sc.glass_chord_ns(pad, at, chord, 0.24 + 0.02 * i.to_f32(), 180.0, if last { 12.0 } else { 7.0 }, 7.0, 0.0)
+        for n in 0..4 {
+            sc.vocal_note(audio.VocalSpec {
+                dur_ns: long, midi: chord.notes[n].to_f32(), vel: 0.24, pan: -0.45 + 0.3 * n.to_f32(), vowel: .U, vowel_end: .O
+                attack_ms: 420.0, release_ms: 700.0, breath: 0.05, bright: 0.2, room: 0.7
+            }.at(at))
+        }
+        let root = key.degree_midi(roots[i], if roots[i] > 4 { 1 } else { 2 }).to_f32()
+        sc.bass_note_ns(sub, at, long, root, 0.5, 0.0)
+        if last { continue }
+        let steps: [u64; 6] = [0, 1, 2, 3, 2, 1]
+        for k in 0..6 {
+            let midi = chord.notes[steps[k]].to_f32()
+            sc.string_pluck(audio.PluckSpec { midi, vel: 0.4 + 0.02 * i.to_f32(), pan: if k % 2 == 0 { -0.35 } else { 0.35 }, damping: 0.2, bright: 0.35, room: 0.5 }.at(grid.bar_beat_ns(bar, 1.0 + k.to_f64() * 0.5)))
+        }
+    }
+    // A slower tune: B D E D, B A G, and home.
+    let tune: [(u32, f64, i32); 18] = [
+        (3u32, 3.0, 3), (4u32, 1.0, 5), (4u32, 3.0, 6), (5u32, 1.0, 5), (5u32, 4.0, 3), (6u32, 1.0, 2), (6u32, 3.0, 1), (7u32, 1.0, 2),
+        (8u32, 1.0, 3), (8u32, 3.0, 5), (10u32, 1.0, 8), (10u32, 3.0, 5), (11u32, 1.0, 6), (12u32, 1.0, 5), (12u32, 3.0, 2),
+        (13u32, 1.0, 3), (13u32, 2.0, 5), (13u32, 3.0, 8),
+    ]
+    for (bar, beat, degree) in tune {
+        sc.string_pluck(audio.PluckSpec { midi: key.degree_midi(degree, 5).to_f32(), vel: 0.6, damping: 0.15, bright: 0.28, room: 0.6 }.at(grid.bar_beat_ns(bar, beat)))
+    }
+
+    let tr = audio.sfx.Track.new(bloodshot.ms(LENGTH_MS), 48000u32)
+    tr.mix_buffer(sc.bounce_raw(audio.KitBank.empty()), 0, 0.0)
+    add_foley(mut tr, 0.6)
+    finish_music(move tr)
+}
+
+/// Lets the last chord die away before the film ends, then sets the loudness once.
+priv fn finish_music(move tr: audio.sfx.Track) -> audio.Buffer {
+    let frames = tr.frames()
+    let fade: u64 = 72000
+    for i in 0..fade {
+        let u = i.to_f32() / fade.to_f32()
+        let g = u * u * (3.0 - 2.0 * u)
+        let at = (frames - 1 - i) * 2
+        tr.samples[at] = tr.samples[at] * g
+        tr.samples[at + 1] = tr.samples[at + 1] * g
+    }
+    tr.master_clean(-14.0, -1.8)
+}
+
+priv fn build_scene() -> bloodshot.Scene<Tungsten> needs { std.sys.Fs, std.sys.Env, bloodshot.TextHost } fails { bloodshot.Error } {
     let outlines: Vec<Outline> = []
     let traced = std.sys.Fs.read_text("$SHOTS/logo.txt") catch { _ => fail bloodshot.Error { kind: .Host, detail: "run shots.cjs first, $SHOTS/logo.txt is missing" } }
     for row in traced.lines() {
@@ -343,10 +555,14 @@ priv fn build_scene() -> bloodshot.Scene<Tungsten> needs { std.sys.Fs, bloodshot
         (VIEWER_BEFORE, "viewer-before"), (VIEWER_AFTER, "viewer-after"),
     ] { images.push(bloodshot.ImageSpec { slot, path: "$SHOTS/$name.png" }) }
 
+    let wav = "target/tungsten-music.wav"
+    let calm = std.sys.Env.var("MUSIC") is .Some(name) && name == "b"
+    bloodshot.write_wav_i24(wav, if calm { calm_soundtrack() } else { soundtrack() })?
+
     let seq = bloodshot.Seq.new()
     let beats: [(str, u64); 10] = [
         ("Filament", 0), ("Lit", 2300), ("Logo", 5700), ("Dashboard", 8500), ("Tabs", 12200),
-        ("Groups", 15100), ("Sentence", 18400), ("Answer", 20700), ("Live", 24200), ("End", 28500),
+        ("Groups", 15600), ("Sentence", 18700), ("Answer", 20900), ("Live", 24200), ("End", 28500),
     ]
     for (name, at) in beats {
         seq.seek(bloodshot.ms(at))
@@ -363,7 +579,7 @@ priv fn build_scene() -> bloodshot.Scene<Tungsten> needs { std.sys.Fs, bloodshot
             unofficial: bloodshot.exact_advance("An unofficial fan port, made for fun.", 19.0, ui.FACE_REGULAR)
             address: bloodshot.exact_advance("github.com/khrnchn/tungsten", 18.0, ui.FACE_MEDIUM)
         }
-        images, audio: [], auto_glide: true
+        images, audio: [bloodshot.AudioClip.single(wav)], auto_glide: true
     }
 }
 

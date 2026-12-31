@@ -202,8 +202,13 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
             let target = from[origin.len()..].clone()
             let split = target.find("?") ?? target.len()
             let query = params_of(target[std.num.min(split + 1, target.len())..]) ?? []
-            let shown = try dispatch(mut app, session, target[0..split].clone(), false, query)
-            if shown.ok() is .Some(res) && res.status == 200 { back = target }
+            let parts = target[0..split].clone().split("/")
+            // Opening this one would use up the answer that it waits for.
+            if parts.len() == 4 && parts[3] == "ask" && app.panel.resource(parts[2]).is_some() { back = target }
+            else {
+                let shown = try dispatch(mut app, session, target[0..split].clone(), false, query)
+                if shown.ok() is .Some(res) && res.status == 200 { back = target }
+            }
         }
         return redirect(back).with_header("Set-Cookie", "filament_theme_${gate.port}=$choice; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
     }

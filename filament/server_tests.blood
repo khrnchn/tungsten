@@ -320,6 +320,31 @@ test "failures with many addresses do not lock out everyone else" {
     }
 }
 
+test "changing the theme does not use up an answer that is on its way" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        state.with { mut run => run.app.assistant.config = provider_config("gemini") }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        let csrf = csrf_of(exchange(state, "GET", "/admin", me, "").body)
+        for (reply, status) in [(chosen("{\"filters\":{\"state\":\"Draft\"}}"), 303u16), (assistant_reply("gemini", says("No such column.")), 422u16)] {
+            assert exchange(state, "POST", "/admin/posts/ask", me, "csrf=$csrf&text=drafts").status == 303
+            state.with { mut run =>
+                let job = AssistantJob { session: run.app.assistant.sentences.keys()[0], run: run.app.assistant.last_id, step: 0, body: "" }
+                run.app.assistant.deliver(job, reply.clone())
+            }
+            let themed = exchange(state, "POST", "/admin/theme", me, "csrf=$csrf&theme=dark", "http://127.0.0.1:9000/admin/posts/ask")
+            let end = exchange(state, "GET", "/admin/posts/ask", me, "")
+            assert end.status == status && (status == 422 || end.location.contains("filter_state=Draft"))
+            assert themed.status == 303 && themed.location == "/admin/posts/ask"
+            assert exchange(state, "GET", "/admin/posts/ask", me, "").location == "/admin/posts"
+        }
+        for from in ["/admin/posts/bulk/ask", "/admin/nothing/ask"] {
+            assert exchange(state, "POST", "/admin/theme", me, "csrf=$csrf&theme=dark", "http://127.0.0.1:9000$from").location == "/admin"
+        }
+    }
+}
+
 test "a request that finds the provider queue full waits for the next page" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let state = server_fixture()?

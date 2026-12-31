@@ -1,0 +1,64 @@
+namespace filament
+
+// The field behind an inline control, or none when the cell must stay plain.
+// The page and the submit handler both ask this question.
+priv fn inline_field(c: Column, fields: Vec<Field>, values: Map<str,str>) -> Option<Field> {
+    if !c.can_edit { return .None }
+    for f in fields {
+        if f.name != c.name { continue }
+        if f.locked || !f.saved { return .None }
+        match f.kind {
+            "text" | "email" | "url" | "tel" | "number" | "date" | "time" | "datetime-local" | "color" | "select" | "radio" | "toggle" | "checkbox" => (),
+            _ => return .None,
+        }
+        if !field_active(f, form_state(fields, values, false)) { return .None }
+        return .Some(f.clone())
+    }
+    .None
+}
+
+// The surrounding table may already sit in the selection form, so controls name
+// their own form by ID. That form is rendered after the table.
+priv fn inline_control(c: Column, f: Field, id: str, row: Record) -> str {
+    let value = table_stored(row, c.name)
+    let label = "${esc(c.label)} for record ${row.id}"
+    if f.kind == "toggle" || f.kind == "checkbox" {
+        let on = table_boolean(value) == "Yes"
+        let next = if on { "0" } else { "1" }
+        return "<button class=\"ft-toggle\" type=\"submit\" form=\"$id\" role=\"switch\" aria-checked=\"$on\" aria-label=\"$label\" name=\"value\" value=\"$next\"></button>"
+    }
+    let attrs = "form=\"$id\" name=\"value\" aria-label=\"$label\""
+    if f.mandatory { attrs.push(" required") }
+    let html = "<span class=\"ft-inline\">"
+    if f.kind == "select" || f.kind == "radio" {
+        html.push("<select $attrs>")
+        let known = f.choices.contains(value)
+        if !known || !f.mandatory {
+            let blank = if value.is_empty() || known { "None" } else { "Unavailable" }
+            html.push(table_option("", blank, !known))
+        }
+        for i in 0..f.choices.len() { html.push(table_option(f.choices[i], f.choice_labels.get_cloned(i) ?? f.choices[i].clone(), f.choices[i] == value)) }
+        html.push("</select>")
+    } else {
+        if f.max_length > 0 { attrs.push(" maxlength=\"${f.max_length}\"") }
+        if f.lower is .Some(min) { attrs.push(" min=\"$min\"") }
+        if f.upper is .Some(max) { attrs.push(" max=\"$max\"") }
+        html.push("<input type=\"${f.kind}\" $attrs value=\"${esc(value)}\">")
+    }
+    html.push("<button class=\"ft-save\" type=\"submit\" form=\"$id\" title=\"Save\" aria-label=\"Save $label\">${table_icon("check")}</button></span>")
+    html
+}
+
+priv fn save_cell(mut app: Application, r: Resource, s: Session, row: Record, name: str, params: Map<str,str>)
+    -> http.Response needs { std.sys.Fs } {
+    let fields = schema(app, r, s)
+    if !r.columns.any({ c => c.name == name && inline_field(c, fields, row.values).is_some() }) { return denied(app.panel, s) }
+    let .Some(value) = params.lookup("value") else { return http.Response.status(400) }
+    let input = row.values.clone()
+    input.insert(name.clone(), value)
+    let response = write_row(mut app, r, s, row, input, "saved", name)
+    if response.status != 303 { return response }
+    // Rebuild the list address from accepted options. The submitted text is never used as a URL.
+    let page = select_table(r.columns, display_rows(app, r, s), params_of(std.bytes.of_str(params.get("view") ?? "")) ?? [])
+    redirect("${table_url(r.base(), page, page.page, page.sort, page.descending)}&done=saved#row-${row.id}")
+}

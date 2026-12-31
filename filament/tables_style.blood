@@ -32,10 +32,12 @@ pub fn table_css() -> str {
 .ft-table th[aria-sort] a,.ft-table th a:hover{color:var(--ink)}
 .ft-table th a span{font-size:1rem;padding-left:.1rem}
 .ft-table th[aria-sort] span{color:var(--accent)}
-.ft-table tbody tr:hover,.ft-table tbody tr:has(:checked){background:color-mix(in srgb,var(--accent) 6%,var(--card))}
+.ft-table tbody tr:hover,.ft-table tbody tr:has(.ft-select :checked){background:color-mix(in srgb,var(--accent) 6%,var(--card))}
 .ft-table .ft-cell{max-width:28rem;overflow-wrap:anywhere}
+.ft-cell>div{min-width:4.5rem}
+:is(.ft-cell:first-child,.ft-select + .ft-cell)>div{min-width:9rem}
 .ft-cell:first-child,.ft-select + .ft-cell{font-weight:550}
-.ft-number{text-align:right;font-variant-numeric:tabular-nums}
+.ft-number{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .ft-table .ft-select{width:2.5rem;padding-right:.25rem}
 .ft-select input{display:block;accent-color:var(--accent);width:1rem;height:1rem;cursor:pointer;margin:0}
 .ft-table .ft-links{white-space:nowrap;text-align:right;width:1%}
@@ -49,10 +51,44 @@ pub fn table_css() -> str {
 .ft-wait{color:light-dark(#925106,#f4bd63)}
 .ft-bad{color:var(--danger)}
 .ft-neutral,.ft-faint{color:var(--muted)}
-.ft-delete,.ft-page,.ft-sums{border-top:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;padding:1rem;color:var(--muted);font-size:.825rem}
-.ft-delete button{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 40%,var(--line))}
-.ft-delete button:hover{background:color-mix(in srgb,var(--danger) 8%,var(--card))}
-@supports selector(:has(input:checked)){.ft-bulk:not(:has(input:checked)) .ft-delete{display:none}}
+.ft-info{color:light-dark(#1d5fa8,#8ec5ff)}
+.ft-accent{color:var(--accent)}
+.ft-pill{overflow-wrap:break-word}
+.ft-tags{display:inline-flex;flex-wrap:wrap;gap:.3rem;vertical-align:middle}
+.ft-icon{display:inline-flex;vertical-align:middle}
+.ft-swatch{display:inline-flex;align-items:center;white-space:nowrap;gap:.5rem;font-variant-numeric:tabular-nums}
+.ft-swatch span{width:1.4rem;height:1.4rem;border-radius:6px;border:1px solid color-mix(in srgb,var(--ink) 25%,transparent);flex:none}
+.ft-detail{display:block;color:var(--muted);font-size:.8rem;font-weight:400;margin-top:.15rem}
+.ft-headings :is(th,td){background:var(--bg);padding-block:.45rem}
+.ft-headings th{text-align:center;border-inline:1px solid var(--line);color:var(--ink)}
+.ft-filters fieldset{border:1px solid var(--line);border-radius:9px;margin:0;padding:.5rem .75rem .75rem;min-width:0;max-width:100%;display:flex;flex-wrap:wrap;gap:.55rem 1rem}
+.ft-filters legend{padding:0 .3rem;font-weight:600;color:var(--ink)}
+.ft-filters fieldset input:not([type=checkbox]){width:9.5rem}
+.ft-active{display:flex;flex-wrap:wrap;gap:.5rem;padding:0 1rem 1rem}
+.ft-active a{border:1px solid var(--line);border-radius:7px;background:var(--bg);padding:.25rem .6rem;font-size:.8rem;max-width:100%;overflow-wrap:anywhere;position:relative}
+.ft-active a:hover{border-color:var(--muted);text-decoration:none}
+.ft-table tbody tr{scroll-margin-top:80px}
+.ft-table tbody tr:target{background:color-mix(in srgb,var(--accent) 10%,var(--card))}
+.ft-inline{display:flex;align-items:center;gap:.35rem;max-width:100%}
+.ft-inline :is(input,select){font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:.3rem .5rem;min-height:2.1rem;min-width:5rem;max-width:12rem;width:100%}
+.ft-inline select{min-width:7.5rem;text-overflow:ellipsis}
+.ft-inline input[type=text]{max-width:18rem;min-width:9rem}
+.ft-inline input[type=color]{padding:.15rem;min-width:3rem;max-width:4rem}
+.ft-inline input:user-invalid{border-color:var(--danger)}
+.ft-number .ft-inline{justify-content:flex-end}
+.ft-number .ft-inline input{text-align:right}
+.ft-table .ft-save{display:inline-grid;place-items:center;flex:none;padding:0;width:2.1rem;min-height:2.1rem;color:var(--muted);border-color:transparent;background:transparent;box-shadow:none}
+.ft-table .ft-save svg{width:17px;height:17px}
+.ft-table .ft-save:is(:hover,:focus-visible),.ft-inline:focus-within .ft-save{color:var(--accent);border-color:var(--line);background:var(--card)}
+.ft-table .ft-toggle{display:inline-flex;align-items:center;vertical-align:middle;width:2.4rem;height:1.4rem;min-height:0;padding:3px;border:0;border-radius:2rem;background:var(--muted)}
+.ft-table .ft-toggle::before{content:"";height:100%;aspect-ratio:1;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0002}
+.ft-table .ft-toggle[aria-checked=true]{background:var(--accent)}
+.ft-table .ft-toggle[aria-checked=true]::before{transform:translateX(1rem)}
+.ft-selected,.ft-page,.ft-sums{border-top:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;padding:1rem;color:var(--muted);font-size:.825rem}
+.ft-selected{justify-content:flex-start}
+.ft-table .ft-delete{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 40%,var(--line))}
+.ft-table .ft-delete:hover{background:color-mix(in srgb,var(--danger) 8%,var(--card))}
+@supports selector(:has(input:checked)){.ft-bulk:not(:has(.ft-select :checked)) .ft-selected{display:none}}
 .ft-page b,.ft-sums b{font-weight:550;color:var(--ink);font-variant-numeric:tabular-nums}
 .ft-page nav{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}
 .ft-page nav a{padding:.45rem .75rem;border:1px solid var(--line);border-radius:7px}
@@ -73,12 +109,23 @@ pub fn table_css() -> str {
  .ft-table .ft-cell{display:grid;grid-template-columns:36% minmax(0,1fr);gap:1rem;max-width:none;text-align:right}
  .ft-table .ft-cell:before{content:attr(data-label);text-align:left;color:var(--muted);font-weight:450}
  .ft-table .ft-select{width:auto}
+ .ft-number{white-space:normal}
+ .ft-table .ft-cell>div{min-width:0}
+ .ft-table thead .ft-headings{display:none}
+ .ft-cell :is(.ft-tags,.ft-inline){justify-content:flex-end}
+ .ft-filters fieldset{flex:1 1 100%}
+ .ft-table .ft-filters fieldset input:not([type=checkbox]){width:min(11rem,100%)}
  .ft-table .ft-links{display:flex;justify-content:flex-end;width:auto}
  .ft-table .ft-group,.ft-table .ft-group th{background:var(--bg)}
  .ft-table .ft-page,.ft-sums{justify-content:center}
  .ft-tools :is(input,select),.ft-table button,.ft-export{font-size:1rem;min-height:2.75rem;padding-inline:.6rem}
  .ft-tools .ft-search input{padding-left:2.35rem}
+ .ft-table .ft-inline :is(input,select){font-size:1rem;min-height:2.6rem}
+ .ft-table .ft-save{padding:0;width:2.75rem}
+ .ft-table .ft-toggle{min-height:0;width:3rem;height:1.75rem;padding:3px}
+ .ft-table .ft-toggle[aria-checked=true]::before{transform:translateX(1.25rem)}
  .ft-select input{width:1.25rem;height:1.25rem}
 }
+@media(forced-colors:active){.ft-table .ft-toggle{border:1px solid ButtonText}.ft-table .ft-toggle::before{background:ButtonText}}
 "#
 }

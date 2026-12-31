@@ -47,7 +47,7 @@ pub fn Widget.subtitle(move w: Widget, key: str) -> Widget {
 priv fn Widget.includes(w: Widget, row: Record) -> bool {
     if w.filter_key.is_empty() { return true }
     let .Some(value) = row.values.lookup(w.filter_key) else { return false }
-    value == w.filter_value
+    value == w.filter_value || table_stored(row, w.filter_key) == w.filter_value
 }
 
 priv fn widget_icon(key: str) -> str {

@@ -1,0 +1,113 @@
+namespace filament
+
+/// Built-in icons for Column.icon. An unknown name shows a plain dot.
+pub fn table_icon(name: str) -> str {
+    let d = match name {
+        "check" => "M5 12.5l4.5 4.5L19 7.5",
+        "x" => "M6 6l12 12 M18 6L6 18",
+        "clock" => "M12 3a9 9 0 1 0 .01 0 M12 7v5l3.5 2",
+        "pencil" => "M4 20l1-4L16 5l3 3L8 19z M14 7l3 3",
+        "star" => "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z",
+        "flag" => "M5 21V4h13l-3 4.5L18 13H5",
+        "warning" => "M12 4l9 16H3z M12 10v4 M12 17v.01",
+        "info" => "M12 3a9 9 0 1 0 .01 0 M12 11v5 M12 8v.01",
+        "lock" => "M6 11h12v9H6z M8.5 11V8a3.5 3.5 0 0 1 7 0v3",
+        "eye" => "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z M12 9.5a2.5 2.5 0 1 0 .01 0",
+        "archive" => "M3 5h18v4H3z M5 9v10h14V9 M10 13h4",
+        "bolt" => "M13 3L5 14h6l-1 7 8-11h-6z",
+        "pause" => "M9 6v12 M15 6v12",
+        "up" => "M12 19V5 M6 11l6-6 6 6",
+        "down" => "M12 5v14 M6 13l6 6 6-6",
+        "minus" => "M6 12h12",
+        _ => "M12 11a1 1 0 1 0 .01 0",
+    }
+    "<svg aria-hidden=\"true\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"$d\"/></svg>"
+}
+
+// Return one of a fixed set of class names. Configured text never reaches a class attribute.
+priv fn table_tone(c: Column, stored: str, display: str) -> str {
+    if c.tones.lookup(stored) is .Some(color) {
+        return match color {
+            "success" => "good",
+            "warning" => "wait",
+            "danger" => "bad",
+            "info" => "info",
+            "primary" => "accent",
+            _ => "neutral",
+        }
+    }
+    match std.text.lower(display) {
+        "published" | "approved" | "active" | "yes" | "paid" | "completed" | "done" => "good",
+        "pending" | "review" | "in progress" | "scheduled" | "processing" => "wait",
+        "rejected" | "overdue" | "failed" | "cancelled" | "blocked" => "bad",
+        _ => "neutral",
+    }
+}
+
+priv fn table_boolean(value: str) -> str {
+    match std.text.lower(value) {
+        "1" | "on" | "yes" | "true" => "Yes",
+        "0" | "off" | "no" | "false" => "No",
+        _ => value.clone(),
+    }
+}
+
+priv fn table_date(value: str, format: str) -> str {
+    if value.len() == 10 && (try std.time.parse_date(value)).ok() is .Some(day) {
+        return std.time.format_civil(std.time.DateTime { date: day, time: std.time.TimeOfDay { hour: 0, minute: 0, second: 0, nano: 0 } }, format)
+    }
+    if value.len() == 16 && (try std.time.parse_rfc3339("$value:00Z")).ok() is .Some(at) {
+        return std.time.format_civil(std.time.at_offset(at, 0), format)
+    }
+    value.clone()
+}
+
+// Only plain hexadecimal notation may enter the style attribute.
+priv fn table_hex_color(value: str) -> bool {
+    if !value.starts_with("#") || (value.len() != 4 && value.len() != 7) { return false }
+    for i in 1..value.len() {
+        if !std.text.is_ascii_hexdigit(value.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn table_cell(c: Column, value: str, stored: str = "") -> str {
+    let empty = "<span class=\"ft-faint\">${esc(c.fallback)}</span>"
+    if value.is_empty() { return empty }
+    let key = if stored.is_empty() { value.clone() } else { stored.clone() }
+    if c.as_tags && table_tags(value) is .Some(tags) {
+        if tags.is_empty() { return empty }
+        let html = "<span class=\"ft-tags\">"
+        for tag in tags { html.push("<span class=\"ft-pill ft-${table_tone(c, tag, "")}\">${esc(tag)}</span>") }
+        html.push("</span>")
+        return html
+    }
+    let display = if c.as_boolean { table_boolean(value) } else { value.clone() }
+    if c.icons.lookup(key) is .Some(name) {
+        let label = esc(display)
+        return "<span class=\"ft-icon ft-${table_tone(c, key, display)}\" title=\"$label\">${table_icon(name)}<span class=\"ft-sr\">$label</span></span>"
+    }
+    if c.as_swatch && table_hex_color(value) {
+        return "<span class=\"ft-swatch\"><span aria-hidden=\"true\" style=\"background:$value\"></span>$value</span>"
+    }
+    if c.is_numeric {
+        if c.currency.is_empty() { display = grouped_number(value) }
+        else if (try decimal.Decimal.parse_exact(value)).ok() is .Some(n) { display = table_amount(c, n) }
+    }
+    if !c.date_format.is_empty() { display = table_date(value, c.date_format) }
+    let text = esc(display)
+    if c.max_length > 0 && display.len() > c.max_length {
+        let end: u64 = 0
+        let length: u64 = 0
+        while end < display.len() && length < c.max_length {
+            end = std.text.next_grapheme(display, end)
+            length += 1
+        }
+        if end < display.len() {
+            text = "<span title=\"$text\">${esc(display[0..end].clone())}…</span>"
+        }
+    }
+    text = "${esc(c.before)}$text${esc(c.after)}"
+    if c.as_badge || c.as_boolean { return "<span class=\"ft-pill ft-${table_tone(c, key, display)}\">$text</span>" }
+    text
+}

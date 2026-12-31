@@ -34,9 +34,28 @@ pub fn table_csv(cols: Vec<Column>, rows: Vec<Record>, params: Map<str,str>) -> 
     for idx in page.indices {
         for i in 0..cols.len() {
             if i > 0 { out.push_byte(',') }
-            table_csv_field(mut out, rows[idx].values.get(cols[i].name) ?? "")
+            table_csv_field(mut out, table_text(cols[i], rows[idx]))
         }
         out.push_str("\r\n")
     }
     out.to_str() ?? ""
+}
+
+priv fn csv_download(r: Resource, rows: Vec<Record>, params: Map<str,str>) -> http.Response {
+    http.Response.text(200, table_csv(r.columns, rows, params))
+        .with_content_type("text/csv; charset=utf-8")
+        .with_header("Content-Disposition", "attachment; filename=\"${r.slug}.csv\"")
+}
+
+// Keep only the order of the submitting page. Its filters could drop a record
+// that the user explicitly selected.
+priv fn selected_csv(app: Application, r: Resource, s: Session, selected: Vec<Record>, view: str) -> http.Response {
+    let submitted = params_of(view) ?? []
+    let order: Map<str,str> = []
+    for key in ["sort", "dir", "group", "group_dir"] {
+        if submitted.lookup(key) is .Some(value) { order.insert(key.clone(), value) }
+    }
+    let rows = display_rows(app, r, s)
+    rows.retain { row => selected.any { chosen => chosen.id == row.id } }
+    csv_download(r, rows, order)
 }

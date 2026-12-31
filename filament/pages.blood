@@ -78,7 +78,7 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>) -> http.
 priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str>) -> http.Response {
     let access = TableAccess { writable: r.writable(s), deletable: r.deletable(s), exportable: true }
     let content = notice(params)
-    content.push(render_table(r.columns, display_rows(app, r, s), params, r.base(), s.csrf, access))
+    content.push(render_table(r.columns, display_rows(app, r, s), params, r.base(), s.csrf, access, schema(app, r, s)))
     page(200, shell(app.panel, s, r.slug, r.plural, "${trash_link(app,r,s)}${create_link(r, s, "")}", content))
 }
 

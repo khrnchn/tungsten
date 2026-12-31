@@ -1,0 +1,61 @@
+namespace filament
+
+test "Table icons, tones and boolean icons follow the stored value" {
+    let c = column("state", "State").badge().tone("draft", "danger").tone("live", "primary")
+    assert table_cell(c, "Work in progress", "draft") == "<span class=\"ft-pill ft-bad\">Work in progress</span>"
+    assert table_cell(c, "live").contains("ft-accent")
+    assert table_cell(c, "approved").contains("ft-good")
+    let hostile = column("state", "State").badge().tone("x", "\"><script>")
+    assert table_cell(hostile, "x") == "<span class=\"ft-pill ft-neutral\">x</span>"
+    let icons = column("state", "State").icon("draft", "clock", "warning")
+    let cell = table_cell(icons, "<Draft>", "draft")
+    assert cell.contains("ft-icon ft-wait") && cell.contains(table_icon("clock"))
+    assert cell.contains("title=\"&lt;Draft&gt;\"") && cell.contains("<span class=\"ft-sr\">&lt;Draft&gt;</span>")
+    assert table_cell(icons, "Other", "other") == "Other"
+    let flag = column("on", "On").boolean().icon("1", "check", "success").icon("0", "x", "gray")
+    assert table_cell(flag, "1").contains("title=\"Yes\"")
+    assert table_cell(flag, "0").contains("ft-icon ft-neutral")
+}
+
+test "Table swatches accept only hexadecimal colors" {
+    let c = column("color", "Color").swatch()
+    assert table_cell(c, "#a1B2c3").contains("style=\"background:#a1B2c3\"")
+    for value in ["red", "#12345", "#12345g", "#fff;color:red", "url(x)"] {
+        assert !table_cell(c, value).contains("style=")
+    }
+}
+
+test "Table tags split a JSON array and leave other text alone" {
+    let c = column("tags", "Tags").tags().placeholder("None")
+    let html = table_cell(c, "[\"<b>\",\"two\"]")
+    assert html.contains("&lt;b&gt;</span>") && html.contains(">two</span>")
+    assert table_cell(c, "[]").contains("None")
+    assert table_cell(c, "plain") == "plain"
+    assert table_cell(c, "[1,2]") == "[1,2]"
+    let row = Record { id: 1, revision: 1, values: panel_values("tags=%5B%22one%22%2C%22two%22%5D") }
+    assert table_csv([c.clone()], [row], []) == "Tags\r\n\"one, two\"\r\n"
+}
+
+test "Table prefixes, suffixes and dates format the value but not an empty cell" {
+    let c = column("size", "Size").prefix("<~").suffix(" kg")
+    assert table_cell(c, "4") == "&lt;~4 kg"
+    assert !table_cell(c, "").contains("kg")
+    assert table_cell(column("size", "Size").limit(2).suffix("!"), "abcd").ends_with("ab…</span>!")
+    let day = column("due", "Due").date("%d %b %Y")
+    assert table_cell(day, "2027-02-03") == "03 Feb 2027"
+    assert table_cell(day, "2027-02-30") == "2027-02-30"
+    assert table_cell(column("due", "Due").date("%d/%m %H:%M"), "2027-02-03T09:05") == "03/02 09:05"
+}
+
+test "Table headings span neighbors and descriptions show another field" {
+    let cols: Vec<Column> = [
+        column("name", "Name").description("note"),
+        column("mail", "Mail").grouped_under("Contact"),
+        column("phone", "Phone").grouped_under("Contact"),
+    ]
+    let row = Record { id: 1, revision: 1, values: panel_values("name=Ana&note=%3Ci%3E&mail=m&phone=p") }
+    let html = render_table(cols, [row], [], "/x", "", TableAccess {})
+    assert html.contains("<tr class=\"ft-headings\"><td colspan=\"1\"></td><th scope=\"colgroup\" colspan=\"2\">Contact</th><td></td></tr>")
+    assert html.contains("Ana<small class=\"ft-detail\">&lt;i&gt;</small>")
+    assert !render_table([column("name", "Name")], [], [], "/x", "", TableAccess {}).contains("ft-headings")
+}

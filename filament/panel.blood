@@ -131,19 +131,23 @@ priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field> {
     fields
 }
 
+// Show labels instead of stored option values and relationship IDs. The stored
+// value stays available to filters and inline controls under "@" and the name.
+// A related record this user cannot see leaves no trace of its ID.
 priv fn display_rows(app: Application, r: Resource, session: Session) -> Vec<Record> {
     let data = visible_rows(app, r, session)
-    if r.parents.is_empty() { return data }
     let fields = schema(app, r, session)
     for row in mut data {
         for f in fields {
-            if !r.parents.contains(f.name) { continue }
+            let related = r.parents.contains(f.name)
+            if !related && f.choice_labels.is_empty() { continue }
             let value = row.values.get(f.name) ?? ""
-            let label = "—"
+            if related { row.values.insert(f.name.clone(), "—") }
             for i in 0..f.choices.len() {
-                if f.choices[i] == value { label = f.choice_labels[i].clone() }
+                if f.choices[i] != value { continue }
+                row.values.insert(f.name.clone(), f.choice_labels.get_cloned(i) ?? f.choices[i].clone())
+                row.values.insert("@${f.name}", value.clone())
             }
-            row.values.insert(f.name.clone(), move label)
         }
     }
     data

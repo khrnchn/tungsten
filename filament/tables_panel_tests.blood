@@ -1,0 +1,202 @@
+namespace filament
+
+priv fn items_fixture() -> Application needs { std.sys.Fs } fails { StoreError } {
+    let owners = Resource {
+        slug: "owners", title: "name", singular: "Owner", plural: "Owners",
+        fields: [field("name", "Name", "text"), field("team", "Team", "text")],
+        columns: [column("name", "Name")],
+        scope_key: "team", scope_value: "Open",
+    }
+    let items = Resource {
+        slug: "items", title: "name", singular: "Item", plural: "Items",
+        fields: [
+            field("name", "Name", "text").required().limit(10),
+            field("owner", "Owner", "select"),
+            field("state", "State", "select").required().options(["draft", "live", "held"]).option_labels(["In draft", "Live now", "Held back"]),
+            field("reason", "Reason", "text").visible_when("state", "held").required(),
+            field("hot", "Hot", "toggle"),
+            field("team", "Team", "select").options(["Open", "Private"]),
+            field("code", "Code", "text").readonly(),
+            field("secret", "Secret", "password"),
+        ],
+        columns: [
+            column("name", "Name").searchable().sortable().editable(),
+            column("owner", "Owner").filterable().editable(),
+            column("state", "State").searchable().filterable().groupable().editable(),
+            column("reason", "Reason").editable(),
+            column("hot", "Hot").boolean().ternary_filter().editable(),
+            column("team", "Team").editable(),
+            column("code", "Code").editable(),
+        ],
+        actions: [Action { name: "publish", label: "Publish", key: "state", value: "live" }],
+        scope_key: "team", scope_value: "Open", parents: panel_values("owner=owners"),
+    }
+    let store = load_store("items.json")?
+    let _ = save_records(mut store, [
+        Write { slug: "owners", values: panel_values("name=Ana&team=Open") },
+        Write { slug: "owners", values: panel_values("name=Hidden+Owner&team=Private") },
+        Write { slug: "items", values: panel_values("name=One&owner=1&state=draft&hot=0&team=Open&code=c1&extra=kept") },
+        Write { slug: "items", values: panel_values("name=Two&owner=2&state=live&hot=1&team=Open&code=c2") },
+        Write { slug: "items", values: panel_values("name=Three&owner=1&state=draft&hot=1&team=Private&code=c3") },
+    ])?
+    let panel = Panel {
+        brand: "Items", resources: [owners, items],
+        widgets: [stat("items", "Drafts").matching("state", "draft"), chart("items", "States", "state")],
+    }
+    Application { panel, store }
+}
+
+test "option labels reach cells, search, filters, groups, CSV and widgets" {
+    provide { std.sys.MemFs } {
+        let app = items_fixture()?
+        let admin = panel_actor("Administrator")
+        let viewer = panel_actor("Viewer")
+        let list = panel_body(dispatch(mut app, viewer, "/admin/items", false, panel_values("group=state")))
+        assert list.contains("<div>In draft</div>") && list.contains("colspan=\"9\">Live now</th>")
+        assert list.contains("<option value=\"draft\">In draft</option>")
+        let csv = panel_body(dispatch(mut app, admin, "/admin/items/export", false, panel_values("filter_state=draft&sort=name")))
+        assert csv == "Name,Owner,State,Reason,Hot,Team,Code\r\nOne,Ana,In draft,,0,Open,c1\r\nThree,Ana,In draft,,1,Private,c3\r\n"
+        let search = panel_values("q=live+now")
+        assert panel_body(dispatch(mut app, admin, "/admin/items/export", false, search)).contains("Two,Hidden Owner,Live now")
+        // Links with a displayed label still work, and so does a stored ID.
+        assert panel_body(dispatch(mut app, admin, "/admin/items/export", false, panel_values("filter_owner=Hidden+Owner"))).contains("Two")
+        assert !panel_body(dispatch(mut app, admin, "/admin/items/export", false, panel_values("filter_owner=1"))).contains("Two")
+        let home = panel_body(dispatch(mut app, viewer, "/admin", false, []))
+        assert home.contains("Drafts</dt><dd>1</dd>") && home.contains("In draft") && home.contains("Live now")
+        assert dispatch(mut app, admin, "/admin/items/1/action/publish", true, panel_values("revision=1")).status == 303
+        assert rows(app.store, "items")[0].values.get("state")? == "live"
+    }
+}
+
+test "inline controls appear only for editable active fields and writers" {
+    provide { std.sys.MemFs } {
+        let app = items_fixture()?
+        let html = panel_body(dispatch(mut app, panel_actor("Editor"), "/admin/items", false, panel_values("sort=name&filter_hot=0")))
+        assert html.contains("<form id=\"cell-1-state\" method=\"post\" action=\"/admin/items/1/cell/state\">")
+        assert html.contains("form=\"cell-1-state\"") && html.contains("<option value=\"draft\" selected>In draft</option>")
+        assert html.contains("form=\"cell-1-hot\" role=\"switch\" aria-checked=\"false\"") && html.contains("name=\"value\" value=\"1\"")
+        assert html.contains("maxlength=\"10\" value=\"One\"")
+        assert html.contains("name=\"view\" value=\"page=1&amp;sort=name&amp;filter_hot=0\"")
+        assert !html.contains("cell-1-code") && !html.contains("cell-1-reason")
+        // Cell forms must not nest inside the selection form.
+        let bulk_form = html[html.find("class=\"ft-bulk\"")?..].clone()
+        assert bulk_form.find("</form>")? < bulk_form.find("<form id=\"cell-")?
+        // A related record outside the user's scope exposes neither its title nor its ID.
+        let scoped = panel_body(dispatch(mut app, panel_actor("Editor"), "/admin/items", false, panel_values("filter_hot=1")))
+        assert scoped.contains("<option value=\"\" selected>Unavailable</option><option value=\"1\">Ana</option></select>")
+        assert !scoped.contains("Hidden Owner")
+        assert !panel_body(dispatch(mut app, panel_actor("Viewer"), "/admin/items", false, [])).contains("/cell/")
+    }
+}
+
+test "an inline save changes one column and returns to the same list" {
+    provide { std.sys.MemFs } {
+        let app = items_fixture()?
+        let editor = panel_actor("Editor")
+        let params = panel_values("revision=1&value=New&team=Private&state=live&view=page%3D1%26sort%3Dname%26filter_state%3Ddraft%26evil%3Dx")
+        let response = dispatch(mut app, editor, "/admin/items/1/cell/name", true, params)
+        assert response.status == 303
+        assert response.header("Location") == .Some("/admin/items?page=1&sort=name&filter_state=draft&done=saved#row-1")
+        let row = rows(load_store("items.json")?, "items")[0]
+        assert row.revision == 2 && row.values.get("name")? == "New"
+        assert row.values.get("state")? == "draft" && row.values.get("team")? == "Open"
+        // The edit page would add these keys. A cell must not.
+        assert !row.values.contains("secret") && !row.values.contains("reason") && row.values.get("extra")? == "kept"
+        assert dispatch(mut app, editor, "/admin/items/1/cell/hot", true, panel_values("revision=2&value=1&view=%2F%2Fevil.example")).header("Location") == .Some("/admin/items?page=1&done=saved#row-1")
+        assert rows(app.store, "items")[0].values.get("hot")? == "1"
+    }
+}
+
+test "an inline save applies role, scope, field, validation and conflict rules" {
+    provide { std.sys.MemFs } {
+        let app = items_fixture()?
+        let editor = panel_actor("Editor")
+        let post = panel_values("revision=1&value=Changed")
+        assert dispatch(mut app, panel_actor("Viewer"), "/admin/items/1/cell/name", true, post).status == 403
+        assert dispatch(mut app, editor, "/admin/items/3/cell/name", true, post).status == 404
+        for name in ["code", "reason", "secret", "missing", "@state"] {
+            assert dispatch(mut app, editor, "/admin/items/1/cell/$name", true, post).status == 403
+        }
+        assert dispatch(mut app, editor, "/admin/items/1/cell/name", true, panel_values("revision=9&value=x")).status == 409
+        assert dispatch(mut app, editor, "/admin/items/1/cell/name", true, panel_values("value=x")).status == 409
+        assert dispatch(mut app, editor, "/admin/items/1/cell/name", true, panel_values("revision=1")).status == 400
+        assert dispatch(mut app, editor, "/admin/items/1/cell/name", false, []).status == 404
+        assert dispatch(mut app, editor, "/admin/items/1/cell/state", true, post).status == 422
+        assert dispatch(mut app, editor, "/admin/items/1/cell/owner", true, panel_values("revision=1&value=2")).status == 422
+        assert dispatch(mut app, editor, "/admin/items/1/cell/team", true, panel_values("revision=1&value=Private")).status == 403
+        // Holding an item needs a reason, so the edit page opens with the new state chosen.
+        let held = dispatch(mut app, editor, "/admin/items/1/cell/state", true, panel_values("revision=1&value=held"))
+        assert held.status == 422 && panel_body(held).contains("Reason is required")
+        assert panel_body(held).contains("value=\"held\" selected")
+        assert rows(app.store, "items")[0].revision == 1
+    }
+}
+
+test "selected rows export for every role without granting deletion" {
+    provide { std.sys.MemFs } {
+        let app = items_fixture()?
+        let viewer = panel_actor("Viewer")
+        let html = panel_body(dispatch(mut app, viewer, "/admin/items", false, []))
+        assert html.contains("action=\"/admin/items/bulk/export\"") && html.contains("name=\"row_1\"")
+        assert html.contains("Export selected") && !html.contains("Delete selected")
+        assert panel_body(dispatch(mut app, panel_actor("Administrator"), "/admin/items", false, [])).contains("Delete selected")
+        let export = "/admin/items/bulk/export"
+        let one = dispatch(mut app, viewer, export, true, panel_values("csrf=x&row_2=1&view=filter_state%3Ddraft"))
+        assert one.status == 200 && one.header("Content-Disposition") == .Some("attachment; filename=\"items.csv\"")
+        assert panel_body(one) == "Name,Owner,State,Reason,Hot,Team,Code\r\nTwo,—,Live now,,1,Open,c2\r\n"
+        let sorted = panel_body(dispatch(mut app, viewer, export, true, panel_values("row_1=1&row_2=1&view=sort%3Dname%26dir%3Ddesc")))
+        assert sorted.find("Two")? < sorted.find("One")?
+        assert dispatch(mut app, viewer, export, true, panel_values("row_3=1")).status == 403
+        assert dispatch(mut app, viewer, export, true, panel_values("row_1=7")).status == 409
+        assert dispatch(mut app, viewer, export, true, []).status == 422
+        assert dispatch(mut app, viewer, "/admin/items/bulk", true, panel_values("row_1=1")).status == 403
+        assert dispatch(mut app, viewer, "/admin/items/bulk/delete", true, panel_values("row_1=1")).status == 403
+        assert rows(app.store, "items").len() == 3
+    }
+}
+
+test "the data endpoint lists scoped rows and names an invalid argument" {
+    provide { std.sys.MemFs } {
+        let app = items_fixture()?
+        let viewer = panel_actor("Viewer")
+        let path = "/admin/items/data"
+        let query: Map<str,str> = []
+        let all = dispatch(mut app, viewer, path, false, query)
+        assert all.status == 200
+        assert panel_body(all).contains("\"total\":2") && panel_body(all).contains("\"state\":\"In draft\"")
+        assert !panel_body(all).contains("Three") && !panel_body(all).contains("extra") && !panel_body(all).contains("@")
+        query.insert("arguments", " {\"filters\":{\"hot\":true},\"sort\":\"name\",\"perPage\":5} ")
+        let hot = panel_body(dispatch(mut app, viewer, path, false, query))
+        assert hot.contains("\"total\":1") && hot.contains("\"name\":\"Two\"") && hot.contains("\"per_page\":5")
+        for (input, argument) in [
+            ("{\"sort\":\"team\"}", "arguments.sort"),
+            ("{\"filters\":{\"team\":\"Open\"}}", "arguments.filters.team"),
+            ("{\"filters\":{\"hot\":\"yes\"}}", "arguments.filters.hot"),
+            ("{\"page\":0}", "arguments.page"),
+            ("{\"nope\":1}", "arguments.nope"),
+            ("{} {}", "arguments"),
+            ("[1]", "arguments"),
+            ("{", "arguments"),
+        ] {
+            query.insert("arguments", input.clone())
+            let response = dispatch(mut app, viewer, path, false, query)
+            assert response.status == 422
+            assert panel_body(response).contains("\"argument\":\"$argument\"")
+        }
+        let unknown = dispatch(mut app, viewer, path, false, panel_values("page=2"))
+        assert unknown.status == 422 && panel_body(unknown).contains("\"argument\":\"page\"")
+        app.panel.resources[1].admins_only = true
+        assert dispatch(mut app, viewer, path, false, []).status == 403
+        assert dispatch(mut app, panel_actor("Administrator"), path, true, []).status == 404
+    }
+}
+
+test "list arguments translate each filter kind" {
+    let text = "{\"filters\":{\"size\":{\"min\":2,\"max\":\"9.5\"},\"due\":{\"min\":\"2027-01-01\"},\"state\":[\"draft\",\"live\"],\"on\":false}}"
+    let data = table_arguments(filter_cols(), std.json.Cursor.new(text)).ok() ?? []
+    let page = select_table(filter_cols(), filter_rows(), data)
+    assert page.filters.len() == 4
+    assert table_url("", page, 1, "", false) == "?page=1&filter_size.min=2&filter_size.max=9.5&filter_due.min=2027-01-01&filter_on=0&filter_state.0=draft&filter_state.1=live"
+    let bad = table_arguments(filter_cols(), std.json.Cursor.new("{\"filters\":{\"due\":{\"max\":\"soon\"}}}"))
+    assert bad.err() == .Some("arguments.filters.due.max")
+}

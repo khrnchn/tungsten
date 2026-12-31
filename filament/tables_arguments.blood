@@ -20,6 +20,41 @@ priv fn table_argument_text(value: std.json.Cursor) -> Option<str> {
     .Some(text)
 }
 
+priv fn table_argument_bound(value: std.json.Cursor, kind: FilterKind) -> Option<str> {
+    let text = table_argument_text(value) ?? {
+        if kind != .Number || (try value.as_f64()).is_err() { return .None }
+        std.text.from_utf8_slice(value.raw() ?? { return .None }) ?? { return .None }
+    }
+    if text.is_empty() || table_bound(kind, text) { .Some(text) } else { .None }
+}
+
+// A filter accepts the shape of its kind: text, a list of texts, a boolean, or
+// an object with min and max. Returns the path below the filter on failure.
+priv fn table_argument_filter(mut data: Map<str,str>, c: Column, value: std.json.Cursor) -> Result<(),str> {
+    let key = "filter_${c.name}"
+    match c.filter_kind {
+        .Select => { data.insert(key, table_argument_text(value) ?? { return .Err("") }) },
+        .Ternary => { data.insert(key, if value.as_bool() ?? { return .Err("") } { "1" } else { "0" }) },
+        .Multiple => {
+            let items = value
+            let i: u64 = 0
+            while (items.next_elem() ?? { return .Err("") }) is .Some(item) {
+                data.insert("$key.$i", table_argument_text(item) ?? { return .Err(".$i") })
+                i += 1
+            }
+        },
+        .Number | .Date => {
+            let bounds = value
+            while (bounds.next_field() ?? { return .Err("") }) is .Some(bound) {
+                let name = bound.key_str() ?? { return .Err("") }
+                if name != "min" && name != "max" { return .Err(".$name") }
+                data.insert("$key.$name", table_argument_bound(bound.value, c.filter_kind) ?? { return .Err(".$name") })
+            }
+        },
+    }
+    .Ok(())
+}
+
 /// Translate Filament list arguments into the same selection used by HTML and
 /// CSV. Returns the invalid argument path so callers can report a field error.
 /// A grouped sort named e.g. "status_then_name" requires both capabilities.
@@ -30,14 +65,20 @@ pub fn table_arguments(cols: Vec<Column>, args: std.json.Cursor) -> Result<Map<s
         let key = f.key_str() ?? { return .Err("arguments") }
         let path = "arguments.$key"
         if key == "columnSearches" || key == "filters" {
-            let prefix = if key == "columnSearches" { "search" } else { "filter" }
+            let seen: Set<str> = Set.new()
             let nested = f.value
             while (nested.next_field() ?? { return .Err(path) }) is .Some(item) {
                 let name = item.key_str() ?? { return .Err(path) }
-                let input = "${prefix}_$name"
-                if !table_capability(cols, name, key) || data.contains(input) { return .Err("$path.$name") }
-                let text = table_argument_text(item.value) ?? { return .Err("$path.$name") }
-                data.insert(input, text)
+                if !table_capability(cols, name, key) || !seen.insert(name.clone()) { return .Err("$path.$name") }
+                if key == "columnSearches" {
+                    data.insert("search_$name", table_argument_text(item.value) ?? { return .Err("$path.$name") })
+                    continue
+                }
+                for c in cols {
+                    if c.name != name { continue }
+                    if table_argument_filter(mut data, c, item.value).err() is .Some(rest) { return .Err("$path.$name$rest") }
+                    break
+                }
             }
         } else if key == "page" || key == "perPage" {
             let number = f.value.as_u64() ?? { return .Err(path) }
@@ -74,4 +115,46 @@ pub fn table_arguments(cols: Vec<Column>, args: std.json.Cursor) -> Result<Map<s
         data.insert("group_dir", direction)
     }
     .Ok(data)
+}
+
+@derive(std.Json)
+priv struct TableData {
+    data: Vec<Record>
+    page: u64
+    pages: u64
+    per_page: u64
+    total: u64
+}
+
+/// GET data?arguments={...}. Access matches the CSV export, and records carry
+/// configured columns only, with the same text as the export.
+priv fn table_data(app: Application, r: Resource, s: Session, query: Map<str,str>) -> http.Response {
+    let error = ""
+    for key in query.keys_view() {
+        if key != "arguments" { error = key.clone() }
+    }
+    let text = query.get("arguments") ?? "{}"
+    let input = std.json.Cursor.new(text)
+    let whole = (try std.json.Cursor.raw(input)).ok()
+    if error.is_empty() && (whole.is_none() || (whole ?? []).len() != text.trim().len()) { error = "arguments" }
+    let parsed: Result<Map<str,str>,str> = if error.is_empty() { table_arguments(r.columns, input) } else { .Err(error) }
+    let params = match parsed {
+        .Ok(accepted) => accepted.clone(),
+        .Err(argument) => {
+            let problem: Map<str,str> = []
+            problem.insert("error", "Invalid argument.")
+            problem.insert("argument", argument.clone())
+            return http.Response.json(422, problem)
+        },
+    }
+    let rows = display_rows(app, r, s)
+    let page = select_table(r.columns, rows, params)
+    let data: Vec<Record> = []
+    for i in page.first..page.last {
+        let row = rows[page.indices[i]]
+        let values: Map<str,str> = []
+        for c in r.columns { values.insert(c.name.clone(), table_text(c, row)) }
+        data.push(Record { id: row.id, revision: row.revision, values })
+    }
+    http.Response.json(200, TableData { data, page: page.page, pages: page.pages, per_page: page.per_page, total: page.indices.len() })
 }

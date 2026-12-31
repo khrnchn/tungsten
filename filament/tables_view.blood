@@ -13,7 +13,7 @@ priv fn table_param(mut url: str, key: str, value: str) {
 }
 
 // Links carry only the server-approved state, never arbitrary query parameters.
-priv fn table_query(base: str, page: TableSelection, target: u64, sort: str, desc: bool) -> str {
+priv fn table_url(base: str, page: TableSelection, target: u64, sort: str, desc: bool) -> str {
     let url = "$base?page=$target"
     if page.per_page != 10 { table_param(mut url, "per_page", "${page.per_page}") }
     if !page.search.is_empty() { table_param(mut url, "q", page.search) }
@@ -27,44 +27,17 @@ priv fn table_query(base: str, page: TableSelection, target: u64, sort: str, des
         table_param(mut url, "sort", sort)
         if desc { table_param(mut url, "dir", "desc") }
     }
-    for key in page.filters.keys_view() {
-        table_param(mut url, "filter_$key", page.filters.get(key) ?? "")
-    }
-    esc(url)
+    for f in page.filters { table_filter_params(mut url, f) }
+    url
+}
+
+priv fn table_query(base: str, page: TableSelection, target: u64, sort: str, desc: bool) -> str {
+    esc(table_url(base, page, target, sort, desc))
 }
 
 priv fn table_option(value: str, label: str, selected: bool) -> str {
     let active = if selected { " selected" } else { "" }
     "<option value=\"${esc(value)}\"$active>${esc(label)}</option>"
-}
-
-priv fn table_boolean(value: str) -> str {
-    match std.text.lower(value) {
-        "1" | "on" | "yes" | "true" => "Yes",
-        "0" | "off" | "no" | "false" => "No",
-        _ => value.clone(),
-    }
-}
-
-priv fn table_choices(c: Column, rows: Vec<Record>, active: str) -> str {
-    let choices: Vec<str> = []
-    for row in rows {
-        let v = row.values.get(c.name) ?? ""
-        if !v.is_empty() { choices.push(v) }
-    }
-    if !active.is_empty() { choices.push(active.clone()) }
-    choices.sort()
-    let html = "<select name=\"filter_${esc(c.name)}\" aria-label=\"Filter by ${esc(c.label)}\">"
-    html.push(table_option("", "All · ${c.label}", active.is_empty()))
-    let previous = ""
-    for v in choices {
-        if v == previous { continue }
-        previous = v.clone()
-        let label = if c.as_boolean { table_boolean(v) } else { v.clone() }
-        html.push(table_option(v, label, v == active))
-    }
-    html.push("</select>")
-    html
 }
 
 priv fn table_options(cols: Vec<Column>, page: TableSelection) -> str {
@@ -89,7 +62,7 @@ priv fn table_options(cols: Vec<Column>, page: TableSelection) -> str {
     "<details class=\"ft-options\"$state><summary>Table options</summary><div>$body</div></details>"
 }
 
-priv fn table_controls(cols: Vec<Column>, rows: Vec<Record>, page: TableSelection, base: str, exportable: bool) -> str {
+priv fn table_controls(cols: Vec<Column>, rows: Vec<Record>, fields: Vec<Field>, page: TableSelection, base: str, exportable: bool) -> str {
     let html = "<form class=\"ft-tools\" method=\"get\" action=\"${esc(base)}\" role=\"search\">"
     if !page.sort.is_empty() {
         html.push("<input type=\"hidden\" name=\"sort\" value=\"${esc(page.sort)}\">")
@@ -106,7 +79,8 @@ priv fn table_controls(cols: Vec<Column>, rows: Vec<Record>, page: TableSelectio
         html.push("<input type=\"search\" aria-label=\"Search records\" placeholder=\"Search\" name=\"q\" value=\"${esc(page.search)}\"></label>")
     }
     for c in cols {
-        if c.can_filter { html.push(table_choices(c, rows, page.filters.get(c.name) ?? "")) }
+        if !c.can_filter || (c.filter_kind != .Select && c.filter_kind != .Ternary) { continue }
+        html.push(table_filter_select(c, rows, fields, table_filter_active(page, c)))
     }
     if !groups.is_empty() {
         html.push("<select name=\"group\" aria-label=\"Group by\"><option value=\"\">Group by</option>$groups</select>")
@@ -121,14 +95,34 @@ priv fn table_controls(cols: Vec<Column>, rows: Vec<Record>, page: TableSelectio
         let path = table_query("$base/export", page, 1, page.sort, page.descending)
         html.push("<a class=\"ft-export\" href=\"$path\" download>Export CSV</a>")
     }
+    html.push(table_filter_panel(cols, rows, fields, page))
     html.push(table_options(cols, page))
     html.push("</form>")
+    html.push(table_indicators(cols, rows, fields, page, base))
     html
 }
 
-priv fn table_header(cols: Vec<Column>, page: TableSelection, base: str, deletable: bool) -> str {
-    let html = "<thead><tr>"
-    if deletable { html.push("<th scope=\"col\" class=\"ft-select\"><span class=\"ft-sr\">Select</span></th>") }
+priv fn table_header(cols: Vec<Column>, page: TableSelection, base: str, selectable: bool) -> str {
+    let html = "<thead>"
+    if cols.any({ c => !c.heading.is_empty() }) {
+        html.push("<tr class=\"ft-headings\">")
+        if selectable { html.push("<td></td>") }
+        let start: u64 = 0
+        while start < cols.len() {
+            let end = start + 1
+            while end < cols.len() && cols[end].heading == cols[start].heading { end += 1 }
+            let span = end - start
+            if cols[start].heading.is_empty() {
+                html.push("<td colspan=\"$span\"></td>")
+            } else {
+                html.push("<th scope=\"colgroup\" colspan=\"$span\">${esc(cols[start].heading)}</th>")
+            }
+            start = end
+        }
+        html.push("<td></td></tr>")
+    }
+    html.push("<tr>")
+    if selectable { html.push("<th scope=\"col\" class=\"ft-select\"><span class=\"ft-sr\">Select</span></th>") }
     for c in cols {
         let active = c.can_sort && page.sort == c.name
         let order = if page.descending { "descending" } else { "ascending" }
@@ -148,47 +142,31 @@ priv fn table_header(cols: Vec<Column>, page: TableSelection, base: str, deletab
     html
 }
 
-priv fn table_tone(value: str) -> str {
-    match std.text.lower(value) {
-        "published" | "approved" | "active" | "yes" | "paid" | "completed" | "done" => "good",
-        "pending" | "review" | "in progress" | "scheduled" | "processing" => "wait",
-        "rejected" | "overdue" | "failed" | "cancelled" | "blocked" => "bad",
-        _ => "neutral",
-    }
-}
-
-priv fn table_cell(c: Column, value: str) -> str {
-    if value.is_empty() { return "<span class=\"ft-faint\">${esc(c.fallback)}</span>" }
-    let display = if c.as_boolean { table_boolean(value) } else { value.clone() }
-    if c.is_numeric {
-        if c.currency.is_empty() { display = grouped_number(value) }
-        else if (try decimal.Decimal.parse_exact(value)).ok() is .Some(n) { display = table_amount(c, n) }
-    }
-    let text = esc(display)
-    if c.max_length > 0 && display.len() > c.max_length {
-        let end: u64 = 0
-        let length: u64 = 0
-        while end < display.len() && length < c.max_length {
-            end = std.text.next_grapheme(display, end)
-            length += 1
-        }
-        if end < display.len() {
-            text = "<span title=\"$text\">${esc(display[0..end].clone())}…</span>"
-        }
-    }
-    if c.as_badge || c.as_boolean { return "<span class=\"ft-pill ft-${table_tone(display)}\">$text</span>" }
-    text
-}
-
-priv fn table_row(cols: Vec<Column>, row: Record, base: str, writable: bool, deletable: bool) -> str {
+priv fn table_row(
+    cols: Vec<Column>, row: Record, base: str, writable: bool, selectable: bool,
+    fields: Vec<Field>, hidden_inputs: str, mut forms: str,
+) -> str {
     let path = "${esc(base)}/${row.id}"
-    let html = "<tr>"
-    if deletable {
+    let html = "<tr id=\"row-${row.id}\">"
+    if selectable {
         html.push("<td class=\"ft-select\"><input aria-label=\"Select record ${row.id}\" type=\"checkbox\" name=\"row_${row.id}\" value=\"${row.revision}\"></td>")
+    }
+    let stored: Map<str,str> = []
+    if writable {
+        for f in fields { stored.insert(f.name.clone(), table_stored(row, f.name)) }
     }
     for c in cols {
         let align = if c.is_numeric { "ft-cell ft-number" } else { "ft-cell" }
-        let cell = table_cell(c, row.values.get(c.name) ?? "")
+        let cell = table_cell(c, row.values.get(c.name) ?? "", table_stored(row, c.name))
+        if writable && inline_field(c, fields, stored) is .Some(f) {
+            let id = "cell-${row.id}-${esc(c.name)}"
+            cell = inline_control(c, f, id, row)
+            forms.push("<form id=\"$id\" method=\"post\" action=\"$path/cell/${esc(c.name)}\">$hidden_inputs${hidden("revision", "${row.revision}")}</form>")
+        }
+        if !c.detail_key.is_empty() {
+            let detail = row.values.get(c.detail_key) ?? ""
+            if !detail.is_empty() { cell.push("<small class=\"ft-detail\">${esc(detail)}</small>") }
+        }
         html.push("<td class=\"$align\" data-label=\"${esc(c.label)}\"><div>$cell</div></td>")
     }
     html.push("<td class=\"ft-links\"><a href=\"$path\">View<span class=\"ft-sr\"> record ${row.id}</span></a>")
@@ -218,29 +196,34 @@ priv fn table_paging(page: TableSelection, base: str) -> str {
     html
 }
 
+/// Rows come from display_rows. Fields supply filter options and are required
+/// for inline controls. Without them every cell is read-only.
 pub fn render_table(
     cols: Vec<Column>, rows: Vec<Record>, params: Map<str,str>, base: str,
-    csrf: str, access: TableAccess,
+    csrf: str, access: TableAccess, fields: Vec<Field> = [],
 ) -> str {
-    let writable = access.writable
-    let deletable = access.deletable
+    let selectable = access.deletable || access.exportable
     let page = select_table(cols, rows, params)
     let html = "<section class=\"ft-table\" aria-label=\"Records\">"
-    html.push(table_controls(cols, rows, page, base, access.exportable))
+    html.push(table_controls(cols, rows, fields, page, base, access.exportable))
     if page.indices.is_empty() {
         let message = if rows.is_empty() { "No records yet" } else { "No matching records" }
         html.push("<div class=\"ft-empty\">$message</div></section>")
         return html
     }
-    if deletable {
-        html.push("<form class=\"ft-bulk\" method=\"post\" action=\"${esc(base)}/bulk\"><input name=\"csrf\" type=\"hidden\" value=\"${esc(csrf)}\">")
+    let view = table_url("", page, page.page, page.sort, page.descending)[1..].clone()
+    let hidden_inputs = "<input name=\"csrf\" type=\"hidden\" value=\"${esc(csrf)}\">${hidden("view", view)}"
+    let forms = ""
+    if selectable {
+        let target = if access.deletable { "bulk" } else { "bulk/export" }
+        html.push("<form class=\"ft-bulk\" method=\"post\" action=\"${esc(base)}/$target\">$hidden_inputs")
     }
     html.push("<div class=\"ft-scroll\"><table aria-label=\"Records\">")
     let visible: Vec<Column> = []
     for c in cols {
         if !page.hidden.contains(c.name) { visible.push(c.clone()) }
     }
-    html.push(table_header(visible, page, base, deletable))
+    html.push(table_header(visible, page, base, selectable))
     html.push("<tbody>")
     let group = ""
     for i in page.first..page.last {
@@ -249,17 +232,26 @@ pub fn render_table(
             let label = row.values.get(page.group) ?? ""
             if i == page.first || group != label {
                 group = label.clone()
-                let span = visible.len() + (if deletable { 2 } else { 1 })
+                let span = visible.len() + (if selectable { 2 } else { 1 })
                 let heading = if label.is_empty() { "No value" } else { esc(label) }
+                for c in cols {
+                    if c.name == page.group && !label.is_empty() {
+                        heading = esc(if c.as_boolean { table_boolean(label) } else { table_text(c, row) })
+                    }
+                }
                 html.push("<tr class=\"ft-group\"><th colspan=\"$span\">$heading</th></tr>")
             }
         }
-        html.push(table_row(visible, row, base, writable, deletable))
+        html.push(table_row(visible, row, base, access.writable, selectable, fields, hidden_inputs, mut forms))
     }
     html.push("</tbody></table></div>")
-    if deletable {
-        html.push("<div class=\"ft-delete\"><button type=\"submit\">Delete selected</button></div></form>")
+    if selectable {
+        html.push("<div class=\"ft-selected\">")
+        if access.exportable { html.push("<button type=\"submit\" formaction=\"${esc(base)}/bulk/export\">Export selected</button>") }
+        if access.deletable { html.push("<button class=\"ft-delete\" type=\"submit\">Delete selected</button>") }
+        html.push("</div></form>")
     }
+    html.push(forms)
     html.push(table_sums(visible, rows, page))
     html.push(table_paging(page, base))
     html.push("</section>")

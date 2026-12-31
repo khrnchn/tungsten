@@ -1,0 +1,86 @@
+namespace filament
+
+priv fn filter_rows() -> Vec<Record> {
+    let rows: Vec<Record> = []
+    for text in [
+        "name=A&size=1.5&due=2027-01-01&on=1&state=draft&tags=%5B%22x%22%2C%22y%22%5D",
+        "name=B&size=10&due=2027-01-02T23%3A59&on=0&state=live&tags=%5B%22y%22%5D",
+        "name=C&size=9&due=2027-01-03&state=done&tags=z",
+        "name=D&size=many&due=soon&on=0&state=draft",
+    ] {
+        rows.push(Record { id: rows.len() + 1, revision: 1, values: panel_values(text) })
+    }
+    rows
+}
+
+priv fn filter_cols() -> Vec<Column> {
+    [
+        column("name", "Name").sortable(),
+        column("size", "Size").range_filter(),
+        column("due", "Due").date_filter(),
+        column("on", "On").boolean().ternary_filter(),
+        column("state", "State").multi_filter(),
+        column("tags", "Tags").tags().multi_filter().searchable().individually_searchable(),
+    ]
+}
+
+priv fn filtered(query: str) -> str {
+    let rows = filter_rows()
+    let params = panel_values("$query&sort=name")
+    let out = ""
+    for i in select_table(filter_cols(), rows, params).indices { out.push(rows[i].values.get("name") ?? "") }
+    out
+}
+
+test "Table filters support yes and no, several values, and inclusive ranges" {
+    assert filtered("") == "ABCD"
+    assert filtered("filter_on=1") == "A"
+    assert filtered("filter_on=0") == "BD"
+    assert filtered("filter_on=maybe") == "ABCD"
+    assert filtered("filter_state.0=draft&filter_state.7=done") == "ACD"
+    assert filtered("filter_state=live") == "B"
+    assert filtered("filter_tags.0=y") == "AB"
+    assert filtered("filter_tags.0=z") == "C"
+    assert filtered("filter_size.min=9") == "BC"
+    assert filtered("filter_size.min=1.5&filter_size.max=9") == "AC"
+    assert filtered("filter_size.min=10&filter_size.max=1") == ""
+    assert filtered("filter_size.min=junk") == "ABCD"
+    assert filtered("filter_due.min=2027-01-02") == "BC"
+    assert filtered("filter_due.min=2027-01-02&filter_due.max=2027-01-02") == "B"
+    assert filtered("filter_due.max=2027-01-02&filter_state.0=draft") == "A"
+    assert filtered("filter_name=A") == "ABCD"
+    assert filtered("q=y") == "AB"
+}
+
+test "Table links, export and indicators carry every filter" {
+    let query = "filter_size.min=1&filter_due.max=2027-01-03&filter_on=1&filter_state.3=draft&filter_state.9=live&search_tags=x"
+    let html = render_table(filter_cols(), filter_rows(), panel_values(query), "/x", "", TableAccess { exportable: true })
+    let filters = "filter_size.min=1&amp;filter_due.max=2027-01-03&amp;filter_on=1&amp;filter_state.0=draft&amp;filter_state.1=live"
+    assert html.contains("href=\"/x/export?page=1&amp;search_tags=x&amp;$filters\"")
+    assert html.contains("href=\"/x?page=1&amp;search_tags=x&amp;sort=name&amp;$filters\"")
+    // Removing one value keeps the other filters and the second value.
+    assert html.contains("filter_on=1&amp;filter_state=live\">State: draft")
+    assert html.contains("filter_on=1&amp;filter_state=draft\">State: live")
+    assert html.contains("filter_state.1=live\">Size: from 1")
+    assert html.contains("href=\"/x?page=1&amp;$filters\">Tags contains “x”")
+    assert html.contains("On: Yes<") && html.contains("Due: up to 2027-01-03<")
+    assert html.contains("value=\"draft\" checked") && html.contains("name=\"filter_due.max\" value=\"2027-01-03\"")
+    assert !render_table(filter_cols(), filter_rows(), [], "/x", "", TableAccess {}).contains("ft-active")
+}
+
+test "Table range filters keep the page links and reject hostile bounds" {
+    let rows: Vec<Record> = []
+    for i in 1..=9 { rows.push(Record { id: i, revision: 1, values: panel_values("size=$i") }) }
+    let params = panel_values("filter_size.min=3&filter_size.max=%22%3E%3Cscript%3E&per_page=5")
+    let html = render_table([column("size", "Size").range_filter()], rows, params, "/x", "", TableAccess {})
+    assert html.contains("rel=\"next\" href=\"/x?page=2&amp;per_page=5&amp;filter_size.min=3\"")
+    assert html.contains("of <b>7</b>") && !html.contains("script")
+}
+
+test "Table filter options come from the field and stay available without records" {
+    let fields: Vec<Field> = [field("state", "State", "select").options(["draft", "gone"]).option_labels(["Draft", "Gone away"])]
+    let html = render_table([column("state", "State").filterable()], filter_rows(), panel_values("filter_state=gone"), "/x", "", TableAccess {}, fields)
+    assert html.contains("<option value=\"draft\">Draft</option>")
+    assert html.contains("<option value=\"gone\" selected>Gone away</option>")
+    assert html.contains("State: Gone away") && html.contains("No matching records")
+}

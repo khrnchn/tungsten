@@ -17,7 +17,7 @@ priv fn failed_write(panel: Panel, s: Session, error: StoreError) -> http.Respon
 }
 
 priv fn write_row(mut app: Application, r: Resource, s: Session, row: Record,
-    input: Map<str,str>, event: str) -> http.Response needs { std.sys.Fs } {
+    input: Map<str,str>, event: str, only: str = "") -> http.Response needs { std.sys.Fs } {
     if !r.writable(s) { return denied(app.panel, s) }
     let fields = schema(app, r, s)
     let errors = validate(fields, input)
@@ -28,6 +28,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: Record,
     let updated = row.clone()
     let changes = clean(fields, input)
     for key in changes.keys_view() {
+        if !only.is_empty() && key != only { continue }
         updated.values.insert(key.clone(), changes.get(key) ?? "")
     }
     if !r.visible(s, updated) { return denied(app.panel, s) }
@@ -48,12 +49,12 @@ priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<Rec
     page(200, shell(panel, s, r.slug, "Delete selection", "", out))
 }
 
-priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>, confirmed: bool)
+priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>, step: str)
     -> http.Response needs { std.sys.Fs } {
-    if !r.deletable(s) { return denied(app.panel,s) }
+    if step != "export" && !r.deletable(s) { return denied(app.panel,s) }
     let selected: Vec<Record> = []
     for key in params.keys_view() {
-        if key == "csrf" { continue }
+        if key == "csrf" || key == "view" { continue }
         if !key.starts_with("row_") { return http.Response.status(400) }
         let id = std.num.parse_u64(key[4..]) ?? 0
         let v = std.num.parse_u64(params.get(key) ?? "") ?? 0
@@ -64,11 +65,12 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
         selected.push(row.clone())
     }
     if selected.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
+    if step == "export" { return selected_csv(app,r,s,selected,params.get("view") ?? "") }
     if referenced(app,r,selected,!r.soft_delete) {
         let extent = if r.soft_delete { "" } else { ", including any in the trash" }
         return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first$extent.")
     }
-    if !confirmed { return confirm_delete(app.panel,r,s,selected) }
+    if step != "delete" { return confirm_delete(app.panel,r,s,selected) }
     if r.soft_delete {
         trash_records(mut app.store, r.slug, selected, s.role, s.now) catch { e => return failed_write(app.panel,s,e) }
         return redirect("${r.base()}?done=trashed")
@@ -108,11 +110,8 @@ priv fn dispatch(mut app: Application, s: Session, path: str, post: bool, params
         return list_page(app,r,s,params)
     }
     let key = parts[3]
-    if key == "export" && !post && parts.len() == 4 {
-        return http.Response.text(200,table_csv(r.columns,display_rows(app,r,s),params))
-            .with_content_type("text/csv; charset=utf-8")
-            .with_header("Content-Disposition","attachment; filename=\"${r.slug}.csv\"")
-    }
+    if key == "export" && !post && parts.len() == 4 { return csv_download(r,display_rows(app,r,s),params) }
+    if key == "data" && !post && parts.len() == 4 { return table_data(app,r,s,params) }
     if key == "create" && parts.len() == 4 {
         if !r.writable(s) { return denied(app.panel,s) }
         let row = Record { id: 0, revision: 0, values: [] }
@@ -126,8 +125,8 @@ priv fn dispatch(mut app: Application, s: Session, path: str, post: bool, params
         return write_row(mut app,r,s,row,params,"created")
     }
     if key == "bulk" && post {
-        if parts.len() == 4 { return bulk(mut app,r,s,params,false) }
-        if parts.len() == 5 && parts[4] == "delete" { return bulk(mut app,r,s,params,true) }
+        if parts.len() == 4 { return bulk(mut app,r,s,params,"confirm") }
+        if parts.len() == 5 && (parts[4] == "delete" || parts[4] == "export") { return bulk(mut app,r,s,params,parts[4]) }
         return http.Response.status(404)
     }
     if key == "trash" && parts.len() < 6 { return trash(mut app,r,s,parts.get_cloned(4) ?? "",post,params) }
@@ -150,6 +149,7 @@ priv fn dispatch(mut app: Application, s: Session, path: str, post: bool, params
         }
     }
     if parts.len() == 6 {
+        if parts[4] == "cell" && post { return save_cell(mut app,r,s,row,parts[5],params) }
         if parts[4] == "action" { return run_action(mut app,r,s,row,parts[5],post) }
     }
     http.Response.status(404)

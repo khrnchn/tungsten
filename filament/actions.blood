@@ -250,7 +250,8 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
         let id = std.num.parse_u64(key[4..]) ?? 0
         let v = std.num.parse_u64(params.get(key) ?? "") ?? 0
         if key != "row_$id" || id == 0 { return http.Response.status(400) }
-        let .Some(row) = app.schema.query(r.slug).find(id)? else { return failed_write(app.panel,s,.Conflict) }
+        // A hidden record gets the answer of a missing one.
+        let .Some(row) = visible(app,r,s).find(id)? else { return failed_write(app.panel,s,.Conflict) }
         if !r.can(s,ability,row) { return denied(app.panel,s) }
         if row.revision != v { return failed_write(app.panel,s,.Conflict) }
         selected.push(row.clone())
@@ -537,7 +538,10 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
         app.assistant = move assistant
         return response?
     }
-    if key == "data" && !post && parts.len() == 4 { return table_data(app,r,s,params)? }
+    if key == "data" && !post && parts.len() == 4 {
+        if !r.offers(s, .Export) { return denied(app.panel,s) }
+        return table_data(app,r,s,params)?
+    }
     if key == "create" && parts.len() == 4 {
         if !r.offers(s, .Create) { return denied(app.panel,s) }
         let row = marrow.Record { id: 0, revision: 0, values: [] }

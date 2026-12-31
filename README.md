@@ -69,7 +69,7 @@ Use `.only("Editor", "owner", .Me)` to show people nothing but records that hold
 
 ## The assistant
 
-Set `FILAMENT_AI_KEY` and the panel gets an Assistant page. It reads what the signed-in account may read, and the policies above decide every step. A change waits as a proposal that shows each field before and after, and only the person who asked can confirm it, once and within ten minutes. Conversations stay in memory and end with the session.
+Set `FILAMENT_AI_KEY` and the panel gets an Assistant page. It reads what the signed-in account may read, and the policies above decide every step. A change waits as a proposal that shows each field before and after, and only the person who asked can confirm it, once and within ten minutes. Conversations stay in memory and end with the session. An account may ask 20 questions in ten minutes, counting the sentences above lists.
 
 Questions, and the records needed to answer them, go to the provider you chose. Your account ID and role go along. Passwords, hidden inputs, other accounts, sessions and notifications never do.
 

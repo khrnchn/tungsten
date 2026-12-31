@@ -101,3 +101,38 @@ test "Table filter options come from the field and stay available without record
         assert html.contains("State: Gone away") && html.contains("Nothing matches the search and filters.")
     }
 }
+
+test "a filter for a parent that the reader cannot see finds nothing" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        let editor = panel_actor("Editor")
+        for multiple in [true, false] {
+            let posts = app.panel.resources[1].clone()
+            posts.columns = [column("title", "Title"), if multiple { column("board", "Board").multi_filter() } else { column("board", "Board").filterable() }]
+            app.panel.resources[1] = posts
+            // Post 3 is in reach and belongs to board 2, which is not.
+            let plain = panel_body(served(mut app, editor, "/admin/posts", false, []))
+            assert plain.contains("SUM(1)") && !plain.contains("Secret Board")
+            for path in ["/admin/posts", "/admin/posts/export"] {
+                let real = panel_body(served(mut app, editor, path, false, panel_values("filter_board=2")))
+                let none = panel_body(served(mut app, editor, path, false, panel_values("filter_board=999")))
+                assert !real.contains("SUM(1)")
+                // Apart from the ID itself, nothing sets it apart from one that does not exist.
+                assert real.replace("2", "") == none.replace("999", "").replace("2", "")
+                assert panel_body(served(mut app, editor, path, false, panel_values("filter_board=1"))).contains("Line one")
+                let both = panel_body(served(mut app, editor, path, false, panel_values("filter_board.0=1&filter_board.1=2")))
+                assert both.contains("Line one") && !both.contains("SUM(1)")
+                assert panel_body(served(mut app, panel_actor("Administrator"), path, false, panel_values("filter_board=2"))).contains("SUM(1)")
+            }
+            let named = if multiple { "[\"2\"]" } else { "\"2\"" }
+            let input: Map<str,str> = []
+            input.insert("arguments", "{\"filters\":{\"board\":$named}}")
+            assert panel_body(served(mut app, editor, "/admin/posts/data", false, input)).contains("\"total\":0")
+        }
+        // With no board in reach at all, neither the options nor a filter may give one away.
+        app.panel.resources[0].scope_value = "Nowhere"
+        let bare = panel_body(served(mut app, editor, "/admin/posts", false, []))
+        assert bare.contains("SUM(1)") && bare.contains("name=\"filter_board\"><option value=\"\" selected>All</option></select>")
+        assert !panel_body(served(mut app, editor, "/admin/posts", false, panel_values("filter_board=2"))).contains("SUM(1)")
+    }
+}

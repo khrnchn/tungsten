@@ -212,8 +212,13 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
             let target = from[origin.len()..].clone()
             let split = target.find("?") ?? target.len()
             let query = params_of(target[std.num.min(split + 1, target.len())..]) ?? []
-            let shown: Option<http.Response> = try dispatch(mut app, session, target[0..split].clone(), false, query)
-            if shown is .Some(res) && res.status == 200 { back = target }
+            let parts = target[0..split].clone().split("/")
+            // Opening this one would use up the answer that it waits for.
+            if parts.len() == 4 && parts[3] == "ask" && app.panel.resource(parts[2]).is_some() { back = target }
+            else {
+                let shown: Option<http.Response> = try dispatch(mut app, session, target[0..split].clone(), false, query)
+                if shown is .Some(res) && res.status == 200 { back = target }
+            }
         }
         return redirect(back).with_header("Set-Cookie", "filament_theme_${gate.port}=$choice; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
     }
@@ -286,7 +291,13 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Chann
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         let response = try answer(state, req)
         state.with { mut run =>
-            while run.app.assistant.next_job() is .Some(job) { let _ = questions.try_send(move job) }
+            while run.app.assistant.next_job() is .Some(job) {
+                // The page that waits asks again every second, which gives this job another chance.
+                if questions.try_send(move job) is .Err(.Full { item }) {
+                    run.app.assistant.jobs.insert(0, item) ?? {}
+                    break
+                }
+            }
         }
         .Reply(secured(response.ok() ?? http.Response.status(503)))
     }
@@ -345,7 +356,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
     let sink = jobs.sink()
     defer sink.release()
     let config = state.with { mut run => run.app.assistant.config.clone() }
-    let questions = std.sync.Channel.new<AssistantJob>(0)
+    let questions = std.sync.Channel.new<AssistantJob>(8)
     defer questions.release()
     provide { HandOver(sink), http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
         scope {
@@ -356,6 +367,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
             let asking = fork {
                 std.tasks.for_n_unordered(if config.ready() { 4 } else { 0 }, 4, { _ =>
                     while (try questions.recv()).ok() is .Some(job) {
+                        if !state.with({ mut run => run.app.assistant.awaits(job) }) { continue }
                         let reply = config.send(job)
                         state.with { mut run => run.app.assistant.deliver(job, move reply) }
                     }

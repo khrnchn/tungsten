@@ -144,7 +144,7 @@ test "selected rows export for every role without granting deletion" {
         assert panel_body(one) == "Name,Owner,State,Reason,Hot,Team,Code\r\nTwo,—,Live now,,1,Open,c2\r\n"
         let sorted = panel_body(served(mut app, viewer, export, true, panel_values("row_1=1&row_2=1&view=sort%3Dname%26dir%3Ddesc")))
         assert sorted.find("Two")? < sorted.find("One")?
-        assert served(mut app, viewer, export, true, panel_values("row_3=1")).status == 403
+        assert served(mut app, viewer, export, true, panel_values("row_3=1")).status == 409
         assert served(mut app, viewer, export, true, panel_values("row_1=7")).status == 409
         assert served(mut app, viewer, export, true, []).status == 422
         assert served(mut app, viewer, "/admin/items/bulk", true, panel_values("row_1=1")).status == 403
@@ -220,5 +220,38 @@ test "a grouped table keeps parents and options that share a title apart" {
         // Nothing tells the parents apart that this user may not see.
         let limited = panel_body(served(mut app, panel_actor("Viewer"), "/admin/items", false, panel_values("group=owner&per_page=50")))
         assert count(limited, "Owner: —") == 1 && limited.find(">G<")? < limited.find(">F<")? && limited.find(">F<")? < limited.find(">E<")?
+    }
+}
+
+test "the data endpoint needs the same ability as the export" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        let items = app.panel.resources[1].clone()
+        items.scope_key = ""
+        items.policy = .Some(policy().allow("Editor", [.List, .View]).allow("Viewer", [.List, .View, .Export]))
+        app.panel.resources[1] = items
+        for path in ["/admin/items/export", "/admin/items/data"] {
+            assert served(mut app, panel_actor("Editor"), path, false, []).status == 403
+            assert served(mut app, panel_actor("Viewer"), path, false, []).status == 200
+        }
+    }
+}
+
+test "a selection cannot tell a hidden record from a missing one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        let items = app.panel.resources[1].clone()
+        items.scope_key = ""
+        items.policy = .Some(policy().allow("Editor", [.List, .View, .Delete, .Export, .Run("publish")]).only("Editor", "team", .Is("Open")))
+        for a in mut items.actions { a.for_selection = true }
+        app.panel.resources[1] = items
+        for step in ["", "/export", "/delete", "/ask/publish", "/action/publish"] {
+            for version in ["1", "7"] {
+                let concealed = served(mut app, panel_actor("Editor"), "/admin/items/bulk$step", true, panel_values("row_3=$version"))
+                let missing = served(mut app, panel_actor("Editor"), "/admin/items/bulk$step", true, panel_values("row_999=$version"))
+                assert concealed.status == 409 && missing.status == 409 && panel_body(concealed) == panel_body(missing)
+            }
+        }
+        assert rows(app, "items")?.len() == 3
     }
 }

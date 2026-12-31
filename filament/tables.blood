@@ -180,9 +180,9 @@ priv fn table_state(cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>)
 }
 
 // Every record that matches the list state, in its order.
-priv fn table_matches(query: marrow.Query, cols: Vec<Column>, page: TableSelection) -> marrow.Query {
+priv fn table_matches(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, page: TableSelection) -> marrow.Query {
     let q = query.clone()
-    for f in page.filters { q = table_narrow(q, f) }
+    for f in page.filters { q = table_narrow(q, fields, f) }
     for name in page.targeted.keys_view() { q = q.containing([name.clone()], page.targeted.get(name) ?? "") }
     let searched: Vec<str> = []
     for c in cols {
@@ -200,7 +200,7 @@ priv fn table_matches(query: marrow.Query, cols: Vec<Column>, page: TableSelecti
 pub fn select_table(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> TableSelection
     needs { sql.Db } fails { marrow.Error } {
     let page = table_state(cols, fields, params)
-    let matches = table_matches(query, cols, page)
+    let matches = table_matches(query, cols, fields, page)
     page.total = matches.count()?
     if page.total > 0 { page.pages = 1 + (page.total - 1) / page.per_page }
     page.page = std.num.min(page.page, page.pages)

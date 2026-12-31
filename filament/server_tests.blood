@@ -4,13 +4,18 @@ namespace filament
 priv struct Reply { status: u16, body: str, location: str, cookies: Vec<str> }
 
 priv fn exchange(state: std.sync.Mutex<Runtime>, method: str, target: str, cookie: str, form: str, referer: str = "") -> Reply needs { std.sys.Clock, sql.Db, std.sys.Random } {
+    let questions = std.sync.Channel.new<AssistantJob>(0)
+    defer questions.release()
+    exchange_with(state, questions, method, target, cookie, form, referer)
+}
+
+priv fn exchange_with(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>, method: str, target: str, cookie: str, form: str, referer: str = "")
+    -> Reply needs { std.sys.Clock, sql.Db, std.sys.Random } {
     let req = if method == "GET" { http.TestReq.get(target) } else {
         http.TestReq.post(target).header("Content-Type", "application/x-www-form-urlencoded").body_text(form)
     }
     req = req.host("127.0.0.1:9000").header("Cookie", cookie)
     if !referer.is_empty() { req = req.header("Referer", referer) }
-    let questions = std.sync.Channel.new<AssistantJob>(0)
-    defer questions.release()
     let res = provide { PanelServer(state, questions) } { http.call_exchange(req) }
     let location = if res.header("Location") is .Some(v) { v.to_owned() } else { "" }
     Reply { status: res.status, body: res.body_text() ?? "", location, cookies: res.headers_all("Set-Cookie") }
@@ -318,5 +323,60 @@ test "a form with too many values says so instead of a bare error" {
         assert refused.status == 413 && refused.body.contains("This page can send at most 256 values at once.")
         assert refused.body.contains("Nothing was saved.") && exchange(state, "GET", "/admin/posts/5", me, "").status == 404
         assert exchange(state, "POST", "/admin/posts/create", me, "a=1&a=2").status == 400
+    }
+}
+
+test "failures with many addresses do not lock out everyone else" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        for i in 0..30 { assert exchange(state, "POST", "/login", "", "email=x$i%40example.com&password=wrong").status == 403 }
+        assert exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery").status == 303
+    }
+}
+
+test "changing the theme does not use up an answer that is on its way" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        state.with { mut run => run.app.assistant.config = provider_config("gemini") }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        let csrf = csrf_of(exchange(state, "GET", "/admin", me, "").body)
+        for (reply, status) in [(chosen("{\"filters\":{\"state\":\"Draft\"}}"), 303u16), (assistant_reply("gemini", says("No such column.")), 422u16)] {
+            assert exchange(state, "POST", "/admin/posts/ask", me, "csrf=$csrf&text=drafts").status == 303
+            state.with { mut run =>
+                let job = AssistantJob { session: run.app.assistant.sentences.keys()[0], run: run.app.assistant.last_id, step: 0, body: "" }
+                run.app.assistant.deliver(job, reply.clone())
+            }
+            let themed = exchange(state, "POST", "/admin/theme", me, "csrf=$csrf&theme=dark", "http://127.0.0.1:9000/admin/posts/ask")
+            let end = exchange(state, "GET", "/admin/posts/ask", me, "")
+            assert end.status == status && (status == 422 || end.location.contains("filter_state=Draft"))
+            assert themed.status == 303 && themed.location == "/admin/posts/ask"
+            assert exchange(state, "GET", "/admin/posts/ask", me, "").location == "/admin/posts"
+        }
+        for from in ["/admin/posts/bulk/ask", "/admin/nothing/ask"] {
+            assert exchange(state, "POST", "/admin/theme", me, "csrf=$csrf&theme=dark", "http://127.0.0.1:9000$from").location == "/admin"
+        }
+    }
+}
+
+test "a request that finds the provider queue full waits for the next page" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        state.with { mut run => run.app.assistant.config = provider_config("gemini") }
+        let questions = std.sync.Channel.new<AssistantJob>(1)
+        defer questions.release()
+        let me = ""
+        for name in ["editor", "viewer"] {
+            me = cookie_pair(exchange(state, "POST", "/login", "", "email=$name%40example.com&password=correct+horse+battery"), "filament_9000")
+            let csrf = csrf_of(exchange(state, "GET", "/admin", me, "").body)
+            assert exchange_with(state, questions, "POST", "/admin/assistant", me, "csrf=$csrf&do=ask&text=Hi").status == 303
+        }
+        assert questions.len() == 1 && state.with { mut run => run.app.assistant.jobs.len() } == 1
+        let first = questions.recv()?
+        let _ = exchange_with(state, questions, "GET", "/admin/assistant", me, "")
+        assert questions.len() == 1 && questions.recv()?.session != first.session
+        assert state.with { mut run => run.app.assistant.jobs.is_empty() }
     }
 }

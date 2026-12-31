@@ -1292,7 +1292,7 @@ document.addEventListener('keydown', event => {
 
 document.addEventListener('click', event => {
   const row = event.target.closest?.('tr[data-record]');
-  if (row && !event.defaultPrevented && !event.target.closest('a,button,summary,label,input,select,textarea,[data-box],[popover],.fi-ta-selection-cell') && !getSelection()?.toString()) {
+  if (row && !event.defaultPrevented && !event.target.closest('a, button, summary, label, input, select, textarea, [data-box], [popover], .fi-ta-selection-cell') && !getSelection().toString()) {
     if (event.ctrlKey || event.metaKey) window.open(row.dataset.record, '_blank', 'noopener');
     else location.assign(row.dataset.record);
     return;

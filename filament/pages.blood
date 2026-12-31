@@ -68,7 +68,8 @@ priv fn list_page(mut app: Application, r: Resource, s: Session, params: Map<str
     let data = table_params(r,params)
     if r.remember_table {
         let views = app.table_views.remove(s.id) ?? []
-        let key = digest("${s.account.id}:${s.csrf}:${r.slug}")
+        // The database may give the number of an ended session to a new one, but never its token.
+        let key = "${s.csrf}:${r.slug}"
         if params.is_empty() && views.lookup(key) is .Some(saved) {
             data = params_of(saved) ?? data.clone()
         }
@@ -90,9 +91,11 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
     let path = "${r.base()}/${row.id}"
     let tools = if r.can(s, .History, row) { "<a class=\"${btn("gray")}\" href=\"$path/history\">History</a>" } else { "" }
     for action in r.actions {
-        if !r.can(s, .Run(action.name.clone()), row) || !applies(action, row) || disabled(action,row) { continue }
-        let tone = if action.danger { "danger" } else { "gray" }
-        tools.push("<a class=\"${btn(tone)}\" href=\"$path/action/${action.name}\" data-modal>${esc(action.label)}</a>")
+        if !r.can(s, .Run(action.name.clone()), row) || !applies(action, row) { continue }
+        let class = btn(if action.danger { "danger" } else { "gray" })
+        let title = if action.hint.is_empty() { "" } else { " title=\"${esc(action.hint)}\"" }
+        tools.push(if disabled(action, row) { "<button type=\"button\" class=\"$class fi-disabled\" disabled$title>${esc(action.label)}</button>" }
+            else { "<a class=\"$class\" href=\"$path/action/${action.name}\" data-modal$title>${esc(action.label)}</a>" })
     }
     if r.replicable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"$path/replicate\">Replicate</a>") }
     if r.can(s, .Delete, row) { tools.push("<a class=\"${btn("danger")}\" href=\"$path/delete\" data-modal>Delete</a>") }

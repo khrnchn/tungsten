@@ -378,6 +378,7 @@ test "collapsible day groups summarize filtered records beyond the page" {
         assert html.split("<details open data-collapse>").len() == 3
         assert html.contains(">When: 2027-01-01</h2>") && html.contains(">When: 2027-01-02</h2>")
         assert html.contains(">15.00</span>") && html.contains(">10.00</span>") && html.contains(">25.00</span>")
+        assert html.contains(">2027-01-01 summary<") && html.contains(">2027-01-02 summary<")
         assert !html.contains("115.00") && html.contains("Showing 3 to 4 of 4 results")
     }
 }

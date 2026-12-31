@@ -26,6 +26,12 @@ report 'Unfinished or historical comment. Finish the work, or state the lasting 
 search '<script>|[[:space:]]on[a-z]+=\\?"|javascript:' -- 'filament/*.blood' ':!*_tests.blood' ':!filament/filament_css.blood'
 report 'Inline script. The Content-Security-Policy blocks it without an error on the page. Add a data attribute and handle it in filament/script.blood.'
 
+# A syntax error stops the whole script in the browser, and no test in Blood notices.
+if command -v node > /dev/null; then
+    perl -0777 -ne 'print $1 while /r#"(.*?)"#/sg' filament/script.blood filament/live_script.blood | node --check - 2> "$found"
+    report 'The browser script does not parse. Fix filament/script.blood or filament/live_script.blood. Line numbers count from the start of the script.'
+fi
+
 # File names only, so a leaked key is not printed again.
 git grep --untracked -IlE 'AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{36}|-----BEGIN [A-Z ]*PRIVATE KEY' > "$found"
 [ $? -le 1 ] || exit 2

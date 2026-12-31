@@ -121,9 +121,13 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         let _ = input.remove(f.name)
         if row.values.lookup(f.name) is .Some(value) { input.insert(f.name.clone(), value) }
     }
-    if submitted && params.lookup("@rows") is .Some(command) {
-        return edit_page(app, r, s, row, change_rows(fields, input, command), [])?
+    let command = if submitted { params.get("@rows") ?? "" } else { "" }
+    if !command.is_empty() { input = change_rows(fields, input, command) }
+    if submitted && row.id > 0 && revision(params) < row.revision {
+        for f in fields { if f.kind == "hidden" { input.insert(f.name.clone(), row.values.get(f.name) ?? "") } }
+        return edit_page(app, r, s, row, input, [], newer_version(app, r, fields, row, input, revision(params))?)?
     }
+    if !command.is_empty() { return edit_page(app, r, s, row, input, [])? }
     if submitted {
         // Where only one value is allowed, a blank stands for it.
         let needed = r.rules().unmet(s.account, ability, marrow.Record { id: 0, revision: 0, values: [] })
@@ -575,7 +579,10 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
         // A copy leaves this record as it is.
         if !(if parts[4] == "replicate" { r.offers(s,.Create) } else { r.can(s,needed,row) }) { return denied(app.panel,s) }
     }
-    if post && revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
+    let sent = revision(params)
+    // An edit form comes back with its input and what changed since.
+    let outdated = parts.len() == 5 && parts[4] == "edit" && sent > 0 && sent < row.revision
+    if post && sent != row.revision && !outdated { return failed_write(app.panel,s,.Conflict) }
     if parts.len() == 5 {
         if parts[4] == "edit" {
             if !post { return edit_page(app,r,s,row,row.values,[])? }

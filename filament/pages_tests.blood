@@ -37,3 +37,40 @@ test "a limited account gets the value it must use, and a message for any other"
         assert rows(app, "posts")?[3].values.get("team")? == "Open"
     }
 }
+
+test "a stale edit keeps the input, says who changed what and can be saved on top" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = member_fixture()?
+        member_edit(mut app, "phone=222&plan=p2&secret=changed7&ref=yy8&code=9999")?
+        let editor = panel_actor("Editor")
+        let path = "/admin/members/1/edit"
+        let typed = panel_values("revision=1&name=Typed+%3Cb%3E&phone=333&club=1&plan=p1&code=4821&secret=mine-99&ref=zz9")
+        let stale = served(mut app, editor, path, true, typed)
+        let html = panel_body(stale)
+        assert stale.status == 409 && rows(app, "members")?[0].revision == 2
+        assert html.contains("Editor changed this record while you were editing it.") && html.contains("value=\"Typed &lt;b&gt;\"")
+        assert html.contains("name=\"revision\" value=\"2\"") && html.contains(">Save anyway<") && html.contains("href=\"$path\">Reload the record<")
+        let report = html.split("fi-in-table-repeatable")[1].split("</table>")[0].clone()
+        for part in ["Saved now", "Yours", ">222<", ">333<", ">Yearly<", ">Monthly<", ">9999<", ">4821<"] { assert report.contains(part) }
+        for part in ["Full name", "111", "Sign-in secret", "Internal ref"] { assert !report.contains(part) }
+        for part in ["mine-99", "changed7"] { assert !html.contains(part) }
+        // Nobody sees a hidden input, so it follows the record instead of undoing the other change.
+        assert html.contains("name=\"ref\" value=\"yy8\"") && !report.contains("yy8")
+
+        // Changing rows must not pass for having seen the newer version.
+        let more = typed.clone()
+        more.insert("@rows", "add lines 0")
+        assert panel_body(served(mut app, editor, path, true, more)).contains("Editor changed this record")
+        // Nor does a revision that never existed.
+        for made_up in ["0", "3", "x"] {
+            typed.insert("revision", made_up.clone())
+            let refused = served(mut app, editor, path, true, typed)
+            assert refused.status == 409 && !panel_body(refused).contains("Typed")
+        }
+        typed.insert("revision", "2")
+        typed.insert("ref", "yy8")
+        assert served(mut app, editor, path, true, typed).status == 303
+        let row = rows(app, "members")?[0]
+        assert row.revision == 3 && row.values.get("phone")? == "333" && row.values.get("ref")? == "yy8"
+    }
+}

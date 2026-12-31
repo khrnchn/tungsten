@@ -39,7 +39,8 @@ priv fn params_of(bytes: [u8]) -> Option<Map<str,str>> {
             std.Malformed { .. } => return .None,
         }
         if out.contains(p.key) || p.key.is_empty() || out.len() >= 256 { return .None }
-        out.insert(move p.key, move p.value)
+        // Browsers send every line break of a field as CRLF.
+        out.insert(move p.key, p.value.replace("\r\n", "\n"))
     }
     .Some(move out)
 }

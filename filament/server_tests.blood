@@ -209,3 +209,23 @@ test "a policy decides about each record on every route" {
         assert exchange(state, "POST", "/admin/posts/3/delete", me, "csrf=$csrf&revision=1").status == 403
     }
 }
+
+test "saving an unchanged text of several lines changes nothing" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        state.with { mut run =>
+            run.app.panel.resources[1].fields.push(field("notes", "Notes", "textarea"))
+            run.app.panel.schema().create_tables()?
+            run.app.schema = run.app.panel.schema()
+        }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=administrator%40example.com&password=correct+horse+battery"), "filament_9000")
+        let csrf = csrf_of(exchange(state, "GET", "/admin", me, "").body)
+        let form = "csrf=$csrf&title=New&board=1&team=Open&state=Draft&notes=one%0D%0Atwo%0D%0A%0D%0Athree"
+        assert exchange(state, "POST", "/admin/posts/create", me, form).location == "/admin/posts/4"
+        assert state.with { mut run => run.app.schema.query("posts").find(4)?.get()?.values.lookup("notes") } == .Some("one\ntwo\n\nthree")
+        assert exchange(state, "POST", "/admin/posts/4/edit", me, "$form&revision=1".replace("title=New", "title=Newer")).status == 303
+        let shown = exchange(state, "GET", "/admin/posts/4/history", me, "").body
+        assert shown.contains("Newer") && shown.split("three").len() == 2
+    }
+}

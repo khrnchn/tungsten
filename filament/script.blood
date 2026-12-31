@@ -4,7 +4,7 @@ namespace filament
 /// controls and every page works without this. The script only upgrades them.
 /// It must never contain a quote followed by a hash, which ends the raw string.
 priv fn panel_script() -> str {
-    r#"'use strict';
+    let out = r#"'use strict';
 (() => {
 const page = document.documentElement;
 page.classList.add('js');
@@ -745,16 +745,18 @@ function upgradeMarkdown(native) {
 
 // ---------------------------------------------------------------- Pages from the server
 
-// Every request returns a whole page. An answer without the panel is the sign-in page.
+// Every request returns a whole page. An answer without the panel is the sign-in page,
+// which only shows if the person asked for something.
 async function fetchPage(url, options) {
   const response = await fetch(url, options);
   if (!(response.headers.get('Content-Type') || '').startsWith('text/html')) throw new Error(`Status ${response.status}`);
   const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
   if (!doc.getElementById('main')) {
+    if (options?.quiet) return null;
     location.assign(response.url);
     return new Promise(() => {});
   }
-  return { doc, status: response.status, url: response.url, redirected: response.redirected };
+  return { doc, status: response.status, url: response.url, redirected: response.redirected, refresh: response.headers.has('Refresh') };
 }
 
 const post = (form, submitter) => ({ method: 'POST', body: new URLSearchParams(new FormData(form, submitter)) });
@@ -763,7 +765,10 @@ const addressOf = url => url.split('#')[0];
 let shownAddress = addressOf(location.href);
 
 function setAddress(url, replace) {
-  if (addressOf(url) !== addressOf(location.href)) history[replace ? 'replaceState' : 'pushState'](null, '', url);
+  if (addressOf(url) !== addressOf(location.href)) {
+    if (!replace) nextStep();
+    history[replace ? 'replaceState' : 'pushState']({ here }, '', url);
+  }
   shownAddress = addressOf(url);
 }
 
@@ -785,11 +790,14 @@ function rememberFocus(el) {
   };
 }
 
-// Replace the whole page with one from the server and record its address.
+// Replace the whole page with one from the server and record its address. Without a
+// trigger to go back to, this starts at the top like any new page.
 function showPage(fresh, trigger, keepAddress) {
-  const moved = new URL(fresh.url).pathname !== location.pathname;
+  const moved = !trigger || new URL(fresh.url).pathname !== location.pathname;
   const refocus = rememberFocus(moved ? null : trigger);
   closeTo(0);
+  remember(fresh.doc);
+  dirty = false;
   setAddress(fresh.url, keepAddress);
   document.title = fresh.doc.title;
   document.body.replaceWith(document.adoptNode(fresh.doc.body));
@@ -802,25 +810,24 @@ function showPage(fresh, trigger, keepAddress) {
   refocus();
 }
 
-addEventListener('popstate', async () => {
-  // Following a link to a part of the page also ends up here.
-  if (addressOf(location.href) === shownAddress) return;
-  const fresh = await newest(location.href);
-  if (fresh) showPage(fresh, null, true);
-});
-
 // ---------------------------------------------------------------- Tables
 
-// Only the newest request may change the page.
-let loading = null, loads = 0;
+// Only the newest request may change the page. `early` is the same page, already asked for.
+let loading = null, loads = 0, slow = 0;
 
-async function newest(url) {
+async function newest(url, early) {
   loading?.stop.abort();
   const mine = loading = { url, stop: new AbortController(), count: ++loads };
+  clearTimeout(slow);
+  slow = setTimeout(() => {
+    if (!document.querySelector('.ui-progress')) document.body.append(make('div', { class: 'ui-progress', role: 'progressbar', 'aria-label': 'Loading page' }));
+  }, 250);
   try {
-    const fresh = await fetchPage(url, { signal: mine.stop.signal });
+    const fresh = await early || await fetchPage(url, { signal: mine.stop.signal });
     if (mine !== loading) return null;
     loading = null;
+    clearTimeout(slow);
+    document.querySelector('.ui-progress')?.remove();
     return fresh;
   } catch {
     if (mine === loading) location.assign(url);
@@ -854,6 +861,7 @@ function swap(doc, keep) {
     drafts: all(old, 'input[data-inline]:not(.ui-native)').filter(input => input.value !== input.defaultValue)
       .map(input => [input.getAttribute('form'), input.value, input.sent]),
   }));
+  remember(doc);
   olds.forEach((old, i) => {
     const fresh = document.adoptNode(news[i]);
     const twin = keep && old.contains(keep) && fresh.querySelector(keep.matches('[data-filter]') ? '[data-filter]' : '[data-toolbar]');
@@ -884,8 +892,7 @@ function swap(doc, keep) {
     if (scroll) scroll.scrollLeft = kept[i].left;
     countRows(table);
   });
-  const links = all(doc, '[data-inbox], .fi-sidebar-item-btn');
-  all(document, '[data-inbox], .fi-sidebar-item-btn').forEach((link, i, list) => { if (list.length === links.length) link.replaceChildren(...links[i].childNodes); });
+  updateBadges(doc);
   refocus();
   // A column search was replaced with its table, so give back what was typed meanwhile.
   const field = document.activeElement;
@@ -959,6 +966,7 @@ function saveCell(control, value) {
     try {
       const fresh = await fetchPage(form.getAttribute('action'), options);
       if (fresh.redirected) {
+        if (!document.getElementById(id)) return toasts(all(fresh.doc, '[data-toast]'));
         // The table may have moved on while this was saving. Then ask for it again.
         if (loads !== at) await load(loading?.url || location.href, null, true);
         else swap(fresh.doc);
@@ -1007,6 +1015,7 @@ async function openDialog(trigger, url, options, giveUp) {
   trigger.setAttribute('aria-busy', 'true');
   let fresh;
   try { fresh = await fetchPage(url, options); } catch { return giveUp(); } finally { trigger.removeAttribute('aria-busy'); }
+  if (!trigger.isConnected) return;
   if (fresh.redirected) return finish(fresh, trigger);
   const dialog = make('dialog', {
     close: () => { closeTo(0); dialog.remove(); trigger.focus({ preventScroll: true }); },
@@ -1093,6 +1102,7 @@ async function changeRows(form, submitter) {
   const [command, , at] = submitter.value.split(' ');
   if (field.inert) return;
   field.inert = true;
+  dirty = true;
   try {
     const fresh = await fetchPage(form.getAttribute('action'), post(form, submitter));
     const next = fresh.doc.getElementById(field.id);
@@ -1231,6 +1241,7 @@ document.addEventListener('click', event => {
   else if (link.hasAttribute('data-inbox')) fetchPage(link.href).then(fresh => openInbox(link, fresh), () => location.assign(link.href));
   else if (link.hasAttribute('data-modal')) openDialog(link, link.href, {}, () => location.assign(link.href));
   else if (link.closest('[data-table]') && link.pathname === location.pathname) load(link.href);
+  else if (followable(link)) visit(link.href);
   else return;
   event.preventDefault();
 });
@@ -1246,6 +1257,8 @@ document.addEventListener('submit', event => {
   else if (form.matches('[data-table] > [id^="cell-"]')) {
     const control = submitter?.matches('[data-inline]') ? submitter : document.querySelector(`[data-inline][form="${form.getAttribute('id')}"]`);
     saveCell(control, control.value);
+  } else if (form.method === 'get' && framed(new URL(form.getAttribute('action'), location.href))) {
+    visit(new URL(`${form.getAttribute('action')}?${new URLSearchParams(new FormData(form, submitter))}`, location.href).href);
   } else {
     // Export answers with a file and leaves the page as it is, so it may run again.
     if (form.sent) event.preventDefault();
@@ -1283,18 +1296,20 @@ document.addEventListener('keydown', event => {
   fire(event.target, 'input');
 });
 
-// ---------------------------------------------------------------- Start
+"#
+    out.push(live_script())
+    out.push(r#"// ---------------------------------------------------------------- Start
 
 // Phones get the grouping controls in a menu, wider screens in a row.
 const narrow = matchMedia('(max-width: 39.99rem)');
 
 function menuOfGroups(box) {
-  const menu = box.firstElementChild, fields = box.lastElementChild;
-  const place = () => (narrow.matches ? menu.lastElementChild : box).append(fields);
+  const menu = box.firstElementChild;
   menu.hidden = false;
-  place();
-  narrow.addEventListener('change', place);
+  (narrow.matches ? menu.lastElementChild : box).append(box.querySelector('.fi-ta-grouping-settings-fields'));
 }
+
+narrow.addEventListener('change', () => all(document, '[data-grouping]').forEach(menuOfGroups));
 
 function upgrade(scope) {
   const fresh = selector => all(scope, selector).filter(el => !el.matches('.ui-native, .ui-pop *, [data-box] *'));
@@ -1323,7 +1338,11 @@ function upgrade(scope) {
   if (scope.querySelector('[data-toasts]')) toasts([]);
 }
 
-document.addEventListener('DOMContentLoaded', () => upgrade(document.body));
+document.addEventListener('DOMContentLoaded', () => {
+  if (!original) remember(document);
+  upgrade(document.body);
+});
 })();
-"#
+"#)
+    out
 }

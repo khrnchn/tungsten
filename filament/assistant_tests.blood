@@ -516,3 +516,24 @@ test "requests that nobody waits for are never sent, and the queue has an end" {
         assert sent(mut a, mut app, s, "do=ask&text=Hi").status == 303
     }
 }
+
+test "discarding a proposal that is no longer open changes nothing" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = assistant_app()?
+        let a = awake()
+        let s = asker("Editor")
+        let change = calls("update_record", "{\"resource\":\"posts\",\"id\":1,\"values\":[{\"field\":\"title\",\"value\":\"Renamed\"}]}")
+        let _ = sent(mut a, mut app, s, "do=ask&text=Rename+post+one")
+        let id = proposal_id(answered(mut a, mut app, s, change)?)
+        assert sent(mut a, mut app, s, "do=confirm&id=$id").status == 303
+        assert rows(app, "posts")?[0].revision == 2
+        for stale in ["$id", "0", "999", ""] {
+            let refused = sent(mut a, mut app, s, "do=discard&id=$stale")
+            assert refused.status == 409 && panel_body(refused).contains("This proposal is no longer open.")
+        }
+        let after = panel_body(assistant_page(mut a, mut app, s, false, []))
+        assert after.contains("Confirmed") && !after.contains("Discarded")
+        let _ = sent(mut a, mut app, s, "do=ask&text=Thanks")
+        assert (a.next_job() ?? { fail NotFound {} }).body.contains("The user confirmed this proposal")
+    }
+}

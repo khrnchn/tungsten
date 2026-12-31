@@ -169,7 +169,10 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
                     if found.is_some() { settle(mut talk, id, .Dropped, "Expired") }
                 }
             },
-            "discard" => settle(mut talk, id, .Dropped, "Discarded"),
+            "discard" => if waiting(talk, id).is_some() { settle(mut talk, id, .Dropped, "Discarded") } else {
+                status = 409
+                error = "This proposal is no longer open."
+            },
             "stop" => {
                 if talk.run > 0 { talk.turns.push(AssistantTurn { kind: .Problem, text: "Stopped." }) }
                 a.jobs.retain { job => job.session != s.id || job.run != talk.run }

@@ -81,7 +81,7 @@ priv fn table_toolbar(cols: Vec<Column>, page: TableSelection, base: str, access
         start.push("<div class=\"fi-ta-actions fi-align-start fi-wrapped\" data-bulk data-sync=\"bulk\">$buttons</div>")
     }
     if access.exportable {
-        start.push("<a class=\"${btn("gray")}\" data-sync=\"export\" href=\"${table_query("$base/export/options", page, 1, page.sort, page.descending)}\">Export</a>")
+        start.push("<a class=\"${btn("gray")}\" data-sync=\"export\" href=\"${table_query("$base/export/options", page, 1, page.sort, page.descending)}\" data-modal>Export</a>")
     }
     let groups = ""
     let search = false

@@ -504,7 +504,7 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
         return list_page(app,r,s,params)?
     }
     let key = parts[3]
-    if key == "export" && !post && parts.len() == 5 && parts[4] == "options" { return export_page(app,r,s,params)? }
+    if key == "export" && parts.len() == 5 && parts[4] == "options" { return export_page(app,r,s,post,params)? }
     if key == "export" && !post && parts.len() == 4 {
         if !r.offers(s, .Export) { return denied(app.panel,s) }
         return csv_download(app,r,s,params)?

@@ -134,8 +134,8 @@ priv fn invoice_resource() -> Resource {
                 .matching("INV-[0-9]{4}").message("Use INV- and four digits, such as INV-0042."),
             field("client_id", "Client", "select").required().placeholder("Select a client").create_option(),
             field("project_id", "Project", "select").options_by("client_id", []).placeholder("No project").create_option(),
-            field("issued_on", "Issued on", "date").required().date_range("2020-01-01", "2099-12-31"),
-            field("due_on", "Due on", "date").required().after("issued_on", true),
+            field("issued_on", "Issued on", "date").required().date_range("2020-01-01", "2099-12-31").entry_format(column("issued_on", "Issued on").date("%d %b %Y")),
+            field("due_on", "Due on", "date").required().after("issued_on", true).entry_format(column("due_on", "Due on").date("%d %b %Y")),
 
             field("lines", "Lines", "repeater").step("Lines", "What to charge for").required().items(1, 20).placeholder("Add line")
                 .titled_by("description").cloneable().schema([
@@ -157,7 +157,7 @@ priv fn invoice_resource() -> Resource {
         ],
         columns: [
             column("number", "Number").searchable().sortable(),
-            column("client_id", "Client").searchable().sortable().filterable(),
+            column("client_id", "Client").sortable().filterable(),
             column("status", "Status").badge().tone("Paid", "success").tone("Draft", "gray").filterable(),
             column("total", "Total").money("RM").sortable().summable(),
             column("due_on", "Due on").sortable().date("%d %b %Y"),

@@ -7,7 +7,7 @@ const UNSTYLED: Vec<str> = [
     "fi-breadcrumbs-item-separator", "fi-breadcrumbs-list", "fi-fo-toggle", "fi-focused", "fi-global-search-field",
     "fi-global-search-result-group", "fi-header-has-breadcrumbs", "fi-main-sidebar",
     "fi-no-notification-actions", "fi-no-notification-close-btn", "fi-pagination-item-icon", "fi-panel-admin", "fi-resource-relation-manager",
-    "fi-sidebar-item-icon", "fi-simple-page", "fi-status-danger", "fi-status-success", "fi-status-warning", "fi-ta",
+    "fi-sc-callout", "fi-sc-fieldset", "fi-sidebar-item-icon", "fi-simple-page", "fi-status-danger", "fi-status-success", "fi-status-warning", "fi-ta",
     "fi-ta-actions-header-cell", "fi-ta-header-ctn", "fi-topbar-database-notifications-btn", "fi-valid",
     "fi-wi-chart-assistive-content", "fi-wi-chart-canvas-ctn", "fi-wi-stats-overview", "fi-wi-table", "fi-wi-widget",
 ]
@@ -29,13 +29,15 @@ priv fn sample_pages() -> Vec<str> needs { sql.Db } fails { marrow.Error, std.sy
         "/admin/notifications", "/admin/projects", "/admin/projects?group=status&q=a&filter_status=Active&sort=budget&page=2&per_page=5",
         "/admin/projects?q=zzz", "/admin/clients", "/admin/tasks?per_page=5&page=2", "/admin/projects/15", "/admin/projects/15/edit",
         "/admin/projects/15/replicate", "/admin/projects/15/history", "/admin/projects/15/delete", "/admin/projects/15/action/hold",
-        "/admin/projects/15/attach/tasks.project_id", "/admin/projects/create", "/admin/projects/import", "/admin/projects/export/options", "/admin/clients/create", "/admin/projects/trash", "/admin/clients/3",
+        "/admin/projects/15/attach/tasks.project_id", "/admin/projects/create", "/admin/projects/import", "/admin/projects/export/options", "/admin/clients/create", "/admin/invoices", "/admin/invoices/3", "/admin/invoices/create", "/admin/projects/trash", "/admin/clients/3",
     ] {
         let parts = path.split("?")
         out.push(panel_body(served(mut app, admin, parts[0], false, panel_values(if parts.len() > 1 { parts[1].clone() } else { "" }))))
     }
     for post in [
-        "/admin/projects/15/edit?revision=1", "/admin/projects/15/action/hold?revision=1", "/admin/clients/bulk/delete?row_1=1",
+        "/admin/projects/15/edit?revision=1", "/admin/invoices/create?@step=0&@go=1&number=INV-0100&client_id=3&issued_on=2027-01-02&due_on=2027-01-03",
+        "/admin/invoices/create?@step=1&@go=2",
+        "/admin/projects/15/action/hold?revision=1", "/admin/clients/bulk/delete?row_1=1",
         "/admin/tasks/import?csv=Task+name%2CProject%0AOne%2CExpedition+planner", "/admin/tasks/import?csv=Task+name%2CProject%0AOne%2CNowhere",
         "/admin/tasks/bulk/ask/complete?row_1=1", "/admin/tasks/bulk/ask/complete?row_11=1&row_12=1",
     ] {

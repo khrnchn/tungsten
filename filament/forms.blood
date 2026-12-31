@@ -689,7 +689,9 @@ priv fn render_cells(all: Vec<Field>, input: Map<str, str>, errors: Map<str, str
                     rows.push("<td class=\"fi-has-action\">$remove</td></tr>")
                 } else {
                     let inner = render_cells(f.children, data[k], errors, "$prefix${f.name}.$k.", "$scope-$i", mut styles, mut reported)
-                    let down = if k == data.len() - 1 { "" } else {
+                    let still = "class=\"fi-icon-btn fi-size-sm fi-ac-icon-btn-action fi-disabled\" type=\"button\" disabled"
+                    if k == 0 { up = "<button $still aria-label=\"Move row $number up\">${icon("m-arrow-up")}</button>" }
+                    let down = if k == data.len() - 1 { "<button $still aria-label=\"Move row $number down\">${icon("m-arrow-down")}</button>" } else {
                         "<button $tool value=\"down $name $k\" formaction=\"#$id.${k + 1}\" title=\"Move down\" aria-label=\"Move row $number down\">${icon("m-arrow-down")}</button>"
                     }
                     let copy = if !f.cloned || !room { "" } else {
@@ -827,7 +829,7 @@ priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, error
             content = grid_cell("<div $grid>$content</div>", true, marker)
         }
         if !first.notice.is_empty() && !content.is_empty() {
-            let notice = "<div class=\"fi-sc-callout fi-callout fi-color fi-color-info\"><div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><h4 class=\"fi-callout-heading\">${esc(first.notice)}</h4><p class=\"fi-callout-description\">${esc(first.explanation)}</p></div></div></div>"
+            let notice = "<div class=\"fi-sc-callout fi-callout fi-color fi-color-info\">${icon("info", "lg", "fi-color fi-color-info fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><h4 class=\"fi-callout-heading\">${esc(first.notice)}</h4><p class=\"fi-callout-description\">${esc(first.explanation)}</p></div></div></div>"
             content = "${grid_cell(notice, true, marker)}$content"
         }
         if !first.page.is_empty() {

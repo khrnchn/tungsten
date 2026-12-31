@@ -28,7 +28,7 @@ priv fn entry_text(f: Field, value: str) -> str {
         for row in rows_of(value) {
             cards.push("<li class=\"fi-in-repeatable-item\">${infolist(f.children, row)}</li>")
         }
-        return "<ul class=\"fi-in-repeatable fi-grid lg:fi-grid-cols\" style=\"--cols-default: repeat(1, minmax(0, 1fr)); --cols-lg: repeat(${f.row_columns}, minmax(0, 1fr))\">$cards</ul>"
+        return "<ul class=\"fi-in-repeatable fi-contained fi-grid lg:fi-grid-cols\" style=\"--cols-default: repeat(1, minmax(0, 1fr)); --cols-lg: repeat(${f.row_columns}, minmax(0, 1fr))\">$cards</ul>"
     }
     if !f.children.is_empty() {
         let keyed = f.kind == "keyvalue"

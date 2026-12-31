@@ -15,7 +15,8 @@ const background = { headers: { 'X-Background': '1' }, quiet: true };
 // The main content as the server sent it, to tell later whether it would look different now.
 function contentOf(doc) {
   const main = doc.getElementById('main').cloneNode(true);
-  main.querySelector('[data-toasts]')?.remove();
+  // The page itself holds the inside of a noscript as text, a fetched page holds elements.
+  all(main, '[data-toasts], noscript').forEach(node => node.remove());
   return main;
 }
 

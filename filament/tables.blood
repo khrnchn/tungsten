@@ -74,7 +74,7 @@ pub fn Column.swatch(move c: Column) -> Column { Column { as_swatch: true, ..c }
 pub fn Column.description(move c: Column, key: str) -> Column { Column { detail_key: key.clone(), ..c } }
 pub fn Column.prefix(move c: Column, text: str) -> Column { Column { before: text.clone(), ..c } }
 pub fn Column.suffix(move c: Column, text: str) -> Column { Column { after: text.clone(), ..c } }
-/// Format a stored date or local date and time with std.time directives such as "%d %b %Y".
+/// Format a stored date, or date and time, with std.time directives such as "%d %b %Y".
 pub fn Column.date(move c: Column, format: str) -> Column { Column { date_format: format.clone(), ..c } }
 /// Color one stored value: success, warning, danger, info, primary or gray.
 pub fn Column.tone(move c: Column, value: str, color: str) -> Column {
@@ -218,17 +218,17 @@ priv fn table_state(cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>,
 }
 
 // Every record that matches the list state, in its order.
-priv fn table_matches(query: marrow.Query, cols: Vec<Column>, page: TableSelection) -> marrow.Query {
+priv fn table_matches(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, page: TableSelection) -> marrow.Query {
     let q = query.clone()
     if page.tab is .Some(tab) && !tab.column.is_empty() { q = q.filter(tab.column,tab.value) }
-    for f in page.filters { q = table_narrow(q, f) }
+    for f in page.filters { q = table_narrow(q, fields, f) }
     for name in page.targeted.keys_view() { q = q.containing([name.clone()], page.targeted.get(name) ?? "") }
     let searched: Vec<str> = []
     for c in cols {
         if c.can_search { searched.push(c.name.clone()) }
     }
     for term in table_terms(page.search) { q = q.containing(searched, term) }
-    if !page.group.is_empty() { q = q.sort(page.group, page.group_descending) }
+    if !page.group.is_empty() { q = q.group(page.group, page.group_descending) }
     if !page.sort.is_empty() { q = q.sort(page.sort, page.descending) }
     // Equal records keep the direction of the list, and the newest come first without a sort.
     q.sort("id", page.sort.is_empty() || page.descending)
@@ -243,12 +243,17 @@ priv fn group_label(page: TableSelection, row: marrow.Record) -> str {
     label
 }
 
+// Two parents may share a title, so the stored values tell groups apart.
+priv fn group_key(page: TableSelection, row: marrow.Record) -> str {
+    if page.by_day { group_label(page, row) } else { table_stored(row, page.group) }
+}
+
 /// Run a list. The query holds the records its reader may see, and `fields`
 /// supply the labels of options and parents.
 pub fn select_table(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>, tabs: Vec<TableTab> = []) -> TableSelection
     needs { sql.Db } fails { marrow.Error } {
     let page = table_state(cols, fields, params, tabs)
-    let matches = table_matches(query, cols, page)
+    let matches = table_matches(query, cols, fields, page)
     page.total = matches.count()?
     if page.total > 0 { page.pages = 1 + (page.total - 1) / page.per_page }
     page.page = std.num.min(page.page, page.pages)

@@ -24,6 +24,8 @@ pub struct Field {
     pub controller: str = ""
     pub expected: str = ""
     pub locked: bool = false
+    // Its options are the records of a parent that this user may see.
+    linked: bool = false
     pub initial: str = ""
     pub saved: bool = true
     pub many: bool = false
@@ -46,6 +48,8 @@ pub struct Field {
 /// Kinds: text, textarea, markdown, email, url, tel, number, range, password,
 /// date, time, datetime-local, color, checkbox, toggle, select, radio, buttons,
 /// checkboxes, tags, keyvalue, repeater and hidden. Any other kind is plain text.
+/// A password is stored as an Argon2id hash and never shown again. Left blank
+/// in an edit form, it stays as it is.
 pub fn field(name: str, label: str, kind: str) -> Field {
     let grouped = kind == "keyvalue" || kind == "repeater"
     let children: Vec<Field> = []
@@ -229,17 +233,24 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
     for f in fields {
         if !(f.charset is "" | "alpha" | "alphanumeric" | "slug" | "digits" | "lowercase" | "uppercase") { return false }
         if f.most > 0 && f.fewest > f.most { return false }
+        let reachable = f.controller.is_empty()
         for other in fields {
+            // Only an earlier field can control this one.
+            if other.name == f.name { break }
             if other.name != f.controller { continue }
-            if other.multi() || other.kind == "tags" || !other.children.is_empty() { return false }
+            reachable = true
+            if other.multi() || other.kind == "tags" || other.kind == "password" || !other.children.is_empty() { return false }
             // Details, actions and restores could never tell that this field applies.
             if f.saved && !other.saved { return false }
         }
+        if !reachable { return false }
         for rule in f.compare.keys_view() {
             let key = f.compare.get(rule) ?? ""
             let found = false
             for other in fields {
                 if other.name != key || key == f.name { continue }
+                // A plain field that must match a password would show it.
+                if rule == "same" && (f.kind == "password") != (other.kind == "password") { return false }
                 found = rule == "same" || rule == "different" ||
                     (other.kind == f.kind && (f.kind is "date" | "time" | "datetime-local"))
             }
@@ -361,12 +372,16 @@ pub fn clean(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
 }
 
 /// Return at most one error per active field, keyed by storage name. Errors
-/// inside rows are keyed as name.0.child.
-pub fn validate(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
+/// inside rows are keyed as name.0.child. `stored` holds the values of the
+/// record as it is, for the passwords that stay the same.
+pub fn validate(fields: Vec<Field>, input: Map<str, str>, stored: Map<str, str> = []) -> Map<str, str> {
     let state = form_state(fields, input, false)
     let errors: Map<str, str> = Map.new()
     for f in fields {
         let .Some(value) = state.lookup(f.name) else { continue }
+        // Only a hash is left of a stored password, so its rules no longer apply.
+        let kept = stored_password(f, stored)
+        if !kept.is_empty() && (value == kept || (value.is_empty() && (state.get(password_source(f)) ?? "").is_empty())) { continue }
         let error = field_error(f, value)
         for rule in f.compare.keys_view() {
             if !error.is_empty() { break }
@@ -400,6 +415,13 @@ pub fn validate(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
         }
     }
     errors
+}
+
+// A confirmation follows the password that it repeats.
+priv fn password_source(f: Field) -> str { if f.saved { f.name.clone() } else { f.compare.get("same") ?? f.name.clone() } }
+
+priv fn stored_password(f: Field, stored: Map<str, str>) -> str {
+    if f.kind == "password" { stored.get(password_source(f)) ?? "" } else { "" }
 }
 
 priv fn valid_email_address(value: str) -> bool {

@@ -132,7 +132,7 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
 /// GET lists records without a parent. POST links or unlinks the selected ones.
 /// Only the child changes, so this needs write access to it and not to the parent.
 priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Record, relation: str, attach: bool,
-    params: Map<str,str>, post: bool) -> http.Response needs { sql.Db } fails { marrow.Error } {
+    params: Map<str,str>, post: bool) -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     let names = relation.split(".")
     if names.len() != 2 { return http.Response.status(404) }
     let key = names[1]

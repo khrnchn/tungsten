@@ -70,6 +70,8 @@ pub struct Application {
 }
 
 pub fn Panel.start(move panel: Panel) -> Application needs { sql.Db } fails { std.sys.IoError } {
+    let misuse = password_misuse(panel)
+    if !misuse.is_empty() { fail std.sys.io(.Invalid, misuse) }
     if !panel.valid() { fail std.sys.io(.Invalid, "The panel has a missing, repeated or unknown name.") }
     let schema = panel.schema()
     schema.create_tables()?
@@ -81,8 +83,10 @@ pub fn Panel.schema(panel: Panel) -> marrow.Schema {
     let models: Vec<marrow.Model> = []
     for r in panel.resources {
         let columns: Vec<marrow.Column> = []
+        let withheld = r.history_excludes.clone()
         for f in r.fields {
             if !f.saved { continue }
+            if f.kind == "password" && !withheld.contains(f.name) { withheld.push(f.name.clone()) }
             let kind: marrow.Kind = .Text
             if f.multi() || f.kind == "tags" { kind = .List }
             else if r.parents.lookup(f.name) is .Some(parent) { kind = .Link(parent) }
@@ -95,7 +99,7 @@ pub fn Panel.schema(panel: Panel) -> marrow.Schema {
             columns.push(marrow.Column { name: f.name.clone(), kind, distinct: f.distinct, labels })
         }
         models.push(marrow.Model {
-            table: r.slug.clone(), title: r.title.clone(), columns, history: true, withheld: r.history_excludes.clone(),
+            table: r.slug.clone(), title: r.title.clone(), columns, history: true, withheld,
         })
     }
     marrow.Schema { models }
@@ -178,7 +182,42 @@ pub fn Panel.valid(panel: Panel) -> bool {
             if !identifier(a.name) || !actions.insert(a.name.clone()) || !valid_action(a, names) { return false }
         }
     }
-    panel.schema().valid() && extras_valid(panel)
+    password_misuse(panel).is_empty() && panel.schema().valid() && extras_valid(panel)
+}
+
+/// Why a password field cannot stay as it is configured, and what to do about
+/// it. Its hash must not show up anywhere, and nothing can be compared with it.
+priv fn password_misuse(panel: Panel) -> str {
+    let shown = panel.widgets.clone()
+    for p in panel.pages { for w in p.widgets { shown.push(w.clone()) } }
+    for r in panel.resources {
+        for f in r.fields {
+            for a in r.actions {
+                for asked in a.inputs {
+                    if asked.saved && asked.name == f.name && asked.kind == "password" && f.kind != "password" {
+                        return "The password that ${r.slug}.${a.name} asks for would be saved in “${f.name}” as plain text. Give both fields the kind password."
+                    }
+                }
+            }
+            if f.kind != "password" { continue }
+            let key = f.name
+            let used = r.scope_key == key || r.badge_key == key || r.rules().limits.any({ limit => limit.column == key })
+            let acted = r.actions.any { a => a.changes().contains(key) || a.when_key == key || a.inputs.any({ i => i.name == key && i.kind != "password" }) }
+            let listed = shown.any { w => w.slug == r.slug && (w.key == key || w.detail == key || w.amount == key || w.trend_key == key || w.filter_key == key
+                || w.filter_date == key || w.filter_select == key || w.columns.any({ c => c.name == key || c.detail_key == key })) }
+            let problem = if r.columns.any({ c => c.name == key || c.detail_key == key }) { "be a column or its description. Remove it from the columns" }
+                else if r.title == key { "name its records. Choose another title" }
+                else if r.parents.contains(key) { "link to another resource. Use a select" }
+                else if f.distinct { "be unique, because equal passwords have different hashes. Remove unique()" }
+                else if !f.initial.is_empty() { "have a default. Remove default_value()" }
+                else if used { "limit or count records. Use another field for the scope, the badge and the policy" }
+                else if acted { "be set or checked by an action. Ask for it with a field of the kind password" }
+                else if listed { "appear in a widget. Remove it from the widget" }
+                else { continue }
+            return "“$key” of ${r.slug} is a password, so it cannot $problem."
+        }
+    }
+    ""
 }
 
 /// The policy of this resource, or the one that its options describe.
@@ -200,6 +239,7 @@ priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field>
     let fields = r.fields.clone()
     for f in mut fields {
         let .Some(slug) = r.parents.lookup(f.name) else { continue }
+        f.linked = true
         f.choices.clear()
         f.choice_labels.clear()
         let .Some(parent) = app.panel.resource(slug) else { continue }
@@ -211,14 +251,19 @@ priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field>
     fields
 }
 
+// Records as lists show them, where the ID and revision are values like any other.
 // Show labels instead of stored option values and relationship IDs. The stored
 // value stays available to filters and inline controls under "@" and the name.
 // A related record this user cannot see leaves no trace of its ID.
 priv fn labelled(query: marrow.Query, fields: Vec<Field>, rows: Vec<marrow.Record>) -> Vec<marrow.Record> {
     let data = rows.clone()
+    for row in mut data {
+        row.values.insert("id", "${row.id}")
+        row.values.insert("revision", "${row.revision}")
+    }
     for f in fields {
         let related = query.links(f.name)
-        if !related && f.choice_labels.is_empty() { continue }
+        if !related && !f.linked && f.choice_labels.is_empty() { continue }
         let labels: Map<str,str> = []
         for i in 0..f.choices.len() { labels.insert(f.choices[i].clone(), f.option_label(i)) }
         for row in mut data {
@@ -226,9 +271,14 @@ priv fn labelled(query: marrow.Query, fields: Vec<Field>, rows: Vec<marrow.Recor
             if related { row.values.insert(f.name.clone(), "—") }
             if f.multi() && !value.is_empty() {
                 let named: Vec<str> = []
-                for item in list_of(value) { named.push(labels.get(item) ?? item.clone()) }
-                row.values.insert(f.name.clone(), std.json.encode(named))
-                row.values.insert("@${f.name}", value)
+                let stored: Vec<str> = []
+                for item in list_of(value) {
+                    if f.linked && !labels.contains(item) { continue }
+                    named.push(labels.get(item) ?? item.clone())
+                    stored.push(item.clone())
+                }
+                row.values.insert(f.name.clone(), if named.is_empty() { "" } else { std.json.encode(named) })
+                row.values.insert("@${f.name}", if stored.is_empty() { "" } else { std.json.encode(stored) })
             } else if labels.lookup(value) is .Some(label) {
                 row.values.insert(f.name.clone(), label)
                 row.values.insert("@${f.name}", value)

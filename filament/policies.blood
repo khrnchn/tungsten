@@ -101,17 +101,23 @@ pub fn Policy.offers(p: Policy, who: Account, ability: Ability) -> bool {
 /// move a record out of their own reach or into it. Ask `.View` about the result
 /// of an action instead, since it may well leave the state that it requires.
 pub fn Policy.can(p: Policy, who: Account, ability: Ability, row: marrow.Record) -> bool {
-    if !p.offers(who, ability) { return false }
+    p.offers(who, ability) && p.unmet(who, ability, row).is_empty()
+}
+
+/// The columns whose value in this record stops this person, each with the
+/// value it needs, or an empty string if any other value would do.
+pub fn Policy.unmet(p: Policy, who: Account, ability: Ability, row: marrow.Record) -> Map<str,str> {
+    let out: Map<str,str> = []
     for limit in p.limits {
         if limit.role != who.role || (limit.ability.is_some() && limit.ability != .Some(ability.clone())) { continue }
-        let holds = match limit.value {
-            .Is(value) => row.values.lookup(limit.column) == .Some(value.clone()),
-            .Not(value) => row.values.lookup(limit.column) != .Some(value.clone()),
-            .Me => row.values.lookup(limit.column) == .Some("${who.id}"),
+        let found = row.values.lookup(limit.column)
+        match limit.value {
+            .Is(value) => if found != .Some(value.clone()) { out.insert(limit.column.clone(), value.clone()) },
+            .Not(value) => if found == .Some(value.clone()) { out.insert(limit.column.clone(), "") },
+            .Me => if found != .Some("${who.id}") { out.insert(limit.column.clone(), "${who.id}") },
         }
-        if !holds { return false }
     }
-    true
+    out
 }
 
 /// Limit what a query reads from a table to what this person may list there.

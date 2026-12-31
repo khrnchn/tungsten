@@ -146,7 +146,7 @@ test "selected rows export for every role without granting deletion" {
         assert panel_body(one) == "Name,Owner,State,Reason,Hot,Team,Code\r\nTwo,—,Live now,,1,Open,c2\r\n"
         let sorted = panel_body(served(mut app, viewer, export, true, panel_values("row_1=1&row_2=1&view=sort%3Dname%26dir%3Ddesc")))
         assert sorted.find("Two")? < sorted.find("One")?
-        assert served(mut app, viewer, export, true, panel_values("row_3=1")).status == 403
+        assert served(mut app, viewer, export, true, panel_values("row_3=1")).status == 409
         assert served(mut app, viewer, export, true, panel_values("row_1=7")).status == 409
         assert served(mut app, viewer, export, true, []).status == 422
         assert served(mut app, viewer, "/admin/items/bulk", true, panel_values("row_1=1")).status == 403
@@ -316,5 +316,81 @@ test "create another validates before redirecting to an empty form and keeps rec
         let edit = panel_body(served(mut app,user,"/admin/jobs/6/edit",false,[]))
         assert edit.contains("data-record-form") && !edit.contains("@another")
         assert panel_script().contains("addEventListener('beforeunload'") && panel_script().contains("recordValues(form) !== form.initialValues")
+    }
+}
+
+test "a grouped table keeps parents and options that share a title apart" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        app.panel.resources[1].columns[1] = column("owner", "Owner").groupable()
+        app.panel.resources[1].fields[2].choice_labels = ["Open", "Open", "Closed"]
+        app.schema = app.panel.schema()
+        let _ = app.schema.save("owners", 0, 0, panel_values("name=Ana&team=Open"))?
+        let _ = app.schema.save("owners", 0, 0, panel_values("name=Private+Owner&team=Private"))?
+        for (name, owner, state) in [("A", 1u64, "draft"), ("B", 3, "live"), ("C", 1, "draft"), ("D", 3, "live"), ("E", 2, "held"), ("F", 4, "held"), ("G", 2, "held")] {
+            let _ = app.schema.save("items", 0, 0, panel_values("name=$name&owner=$owner&state=$state&reason=x&team=Open"))?
+        }
+        let admin = panel_actor("Administrator")
+        let count: fn(str, str) -> u64 = { html, heading => html.split(">$heading</h2>").len() - 1 }
+        for order in ["", "&group_dir=desc", "&sort=name&dir=desc"] {
+            let owners = panel_body(served(mut app, admin, "/admin/items", false, panel_values("group=owner&per_page=50$order")))
+            assert count(owners, "Owner: Ana") == 2 && count(owners, "Owner: Hidden Owner") == 1
+            assert count(panel_body(served(mut app, admin, "/admin/items", false, panel_values("group=state&per_page=50$order"))), "State: Open") == 2
+        }
+        // Nothing tells the parents apart that this user may not see.
+        let limited = panel_body(served(mut app, panel_actor("Viewer"), "/admin/items", false, panel_values("group=owner&per_page=50")))
+        assert count(limited, "Owner: —") == 1 && limited.find(">G<")? < limited.find(">F<")? && limited.find(">F<")? < limited.find(">E<")?
+    }
+}
+
+test "the data endpoint needs the same ability as the export" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        let items = app.panel.resources[1].clone()
+        items.scope_key = ""
+        items.policy = .Some(policy().allow("Editor", [.List, .View]).allow("Viewer", [.List, .View, .Export]))
+        app.panel.resources[1] = items
+        for path in ["/admin/items/export", "/admin/items/data"] {
+            assert served(mut app, panel_actor("Editor"), path, false, []).status == 403
+            assert served(mut app, panel_actor("Viewer"), path, false, []).status == 200
+        }
+    }
+}
+
+test "a selection cannot tell a hidden record from a missing one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        let items = app.panel.resources[1].clone()
+        items.scope_key = ""
+        items.policy = .Some(policy().allow("Editor", [.List, .View, .Delete, .Export, .Run("publish")]).only("Editor", "team", .Is("Open")))
+        for a in mut items.actions { a.for_selection = true }
+        app.panel.resources[1] = items
+        for step in ["", "/export", "/delete", "/ask/publish", "/action/publish"] {
+            for version in ["1", "7"] {
+                let concealed = served(mut app, panel_actor("Editor"), "/admin/items/bulk$step", true, panel_values("row_3=$version"))
+                let missing = served(mut app, panel_actor("Editor"), "/admin/items/bulk$step", true, panel_values("row_999=$version"))
+                assert concealed.status == 409 && missing.status == 409 && panel_body(concealed) == panel_body(missing)
+            }
+        }
+        assert rows(app, "items")?.len() == 3
+    }
+}
+
+test "a field with several parents leaves no trace of the hidden ones" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        app.panel.resources[1].fields.push(field("helpers", "Helpers", "select").multiple())
+        app.panel.resources[1].parents.insert("helpers", "owners")
+        app = app.panel.clone().start()?
+        for helpers in ["[\"1\",\"2\"]", "[\"2\"]"] {
+            let values = panel_values("name=Four&state=draft&team=Open")
+            values.insert("helpers", helpers.clone())
+            let _ = app.schema.save("items", 0, 0, values)?
+        }
+        let viewer = panel_actor("Viewer")
+        let q = visible(app, app.panel.resources[1], viewer).filter("name", "Four").sort("id")
+        let shown = labelled(q, schema(app, app.panel.resources[1], viewer)?, q.get()?)
+        assert shown[0].values.lookup("helpers") == .Some("[\"Ana\"]") && shown[0].values.lookup("@helpers") == .Some("[\"1\"]")
+        assert shown[1].values.lookup("helpers") == .Some("") && shown[1].values.lookup("@helpers") == .Some("")
     }
 }

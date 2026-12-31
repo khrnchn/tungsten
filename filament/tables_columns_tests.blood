@@ -47,6 +47,18 @@ test "Table prefixes, suffixes and dates format the value but not an empty cell"
     assert table_cell(day, "2027-02-03").contains(">03 Feb 2027<")
     assert table_cell(day, "2027-02-30").contains(">2027-02-30<")
     assert table_cell(column("due", "Due").date("%d/%m %H:%M"), "2027-02-03T09:05").contains(">03/02 09:05<")
+    assert table_cell(column("updated_at", "Changed").date("%d/%m %H:%M"), "2027-02-03T09:05:59Z").contains(">03/02 09:05<")
+}
+
+test "Tables and exports show the ID, the revision and the times of a record" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let row = marrow.Record { id: 41, revision: 3, values: panel_values("name=Ana&created_at=2027-02-03T09%3A05%3A59Z") }
+        let cols: Vec<Column> = [column("id", "ID").sortable(), column("revision", "Version"), column("created_at", "Added").date("%d %b %Y")]
+        let q = items([field("name", "Name", "text")], [row])?
+        let html = render_table(q, cols, [], "/x", "", TableAccess {})?
+        assert html.contains(">41</div>") && html.contains(">3</div>") && html.contains(">03 Feb 2027</div>")
+        assert table_csv(q, cols, [], [])? == "ID,Version,Added\r\n41,3,2027-02-03T09:05:59Z\r\n"
+    }
 }
 
 test "Table headings span neighbors and descriptions show another field" {

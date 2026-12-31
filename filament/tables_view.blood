@@ -323,7 +323,7 @@ pub fn render_table(
         let state = page.clone()
         for tab in tabs {
             state.tab = .Some(tab.clone())
-            let count = table_matches(query,cols,state).count()?
+            let count = table_matches(query,cols,fields,state).count()?
             let href = table_query(base,state,1,page.sort,page.descending)
             html.push(table_tab_link(href,tab.label,tab.symbol,count,tab.name == active.name))
         }
@@ -333,7 +333,7 @@ pub fn render_table(
     html.push("<div class=\"$frame\">")
     html.push(if bulk { "<form class=\"fi-ta-main\" method=\"post\">$hidden_inputs" } else { "<div class=\"fi-ta-main\">" })
     if access.across_pages && selectable && page.pages > 1 {
-        top.push("<div class=\"fi-ta-selection-indicator\" data-across><div><label class=\"${table_colors("primary","link")}fi-link fi-size-md\"><input type=\"checkbox\" class=\"fi-checkbox-input\" name=\"@all\" value=\"${selection_stamp(table_matches(query, cols, page).values("id")?)}\">Select all ${page.total}</label></div></div>")
+        top.push("<div class=\"fi-ta-selection-indicator\" data-across><div><label class=\"${table_colors("primary","link")}fi-link fi-size-md\"><input type=\"checkbox\" class=\"fi-checkbox-input\" name=\"@all\" value=\"${selection_stamp(table_matches(query, cols, fields, page).values("id")?)}\">Select all ${page.total}</label></div></div>")
     }
     html.push("$top${table_indicators(cols, page, base)}<div class=\"fi-ta-content-ctn\"><table class=\"fi-ta-table\" aria-label=\"${esc(plural)}\">")
     let visible: Vec<Column> = []
@@ -357,8 +357,8 @@ pub fn render_table(
             for c in summed {
                 if c.name != page.group { names.push(c.name.clone()) }
             }
-            for item in labelled(query, fields, table_matches(query, cols, page).pick(names).get()?) {
-                let key = group_label(page, item)
+            for item in labelled(query, fields, table_matches(query, cols, fields, page).pick(names).get()?) {
+                let key = group_key(page, item)
                 let amounts = sums.remove(key) ?? []
                 for c in summed {
                     let values = amounts.remove(c.name) ?? []
@@ -374,7 +374,8 @@ pub fn render_table(
             let row = page.rows[i]
             if !page.group.is_empty() {
                 let label = group_label(page, row)
-                if i == 0 || group != label {
+                let key = group_key(page, row)
+                if i == 0 || group != key {
                     if i > 0 { html.push("</tbody><tbody class=\"fi-ta-records\">") }
                     let heading = ""
                     for c in cols {
@@ -387,7 +388,7 @@ pub fn render_table(
                         title = esc(text)
                         heading = "${esc(c.label)}: $title"
                     }
-                    group = label
+                    group = key
                     let class = if selectable { " fi-ta-group-header-row-with-selection" } else { "" }
                     html.push("<tr class=\"fi-ta-row fi-ta-group-header-row$class\">")
                     if selectable { html.push("<td class=\"fi-ta-cell fi-ta-group-selection-cell\" data-group></td>") }
@@ -403,7 +404,7 @@ pub fn render_table(
                 if context.0.group_actions { menu = row_menu(context.0, context.1, base, original, writable) }
             }
             html.push(table_row(visible, row, base, writable, selectable, menu, edit, fields, hidden_inputs, mut forms))
-            if !page.group.is_empty() && (i + 1 == page.rows.len() || group_label(page, page.rows[i + 1]) != group) {
+            if !page.group.is_empty() && (i + 1 == page.rows.len() || group_key(page, page.rows[i + 1]) != group) {
                 html.push(table_sums(visible, TableSelection { amounts: sums.get(group) ?? [] }, selectable, plural, "$title summary"))
             }
         }

@@ -20,7 +20,7 @@ test "the script is served once, checked on every use and allowed by the policy"
         assert (page.body_text() ?? "").contains("<script src=\"/panel.js\"></script>")
         assert page.header("Cache-Control") == .Some("no-store")
         let policy = (page.header("Content-Security-Policy") ?? "").to_owned()
-        assert policy.contains("default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline';")
+        assert policy.contains("default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline';")
     }
 }
 

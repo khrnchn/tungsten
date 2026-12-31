@@ -86,7 +86,7 @@ priv fn secured(move response: http.Response) -> http.Response {
     response.with_header("Cache-Control", cache)
         .with_header("X-Content-Type-Options", "nosniff")
         .with_header("Referrer-Policy", "same-origin")
-        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 }
 
 const SIGN_IN_WINDOW: u64 = 60000000000
@@ -154,13 +154,13 @@ priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Re
         if content.split(";")[0] != "application/x-www-form-urlencoded" { return http.Response.status(415) }
     }
     let path = std.text.from_utf8_slice(req.path()) ?? { return http.Response.status(400) }
-    if path == "/panel.js" {
-        // Browsers keep the script but ask every time, so an upgrade shows at once.
-        let source = panel_script()
+    if path == "/panel.js" || path == "/filament.css" {
+        // Browsers keep these files but ask every time, so an upgrade shows at once.
+        let (source, kind) = if path == "/panel.js" { (panel_script(), "javascript") } else { (filament_css(), "css") }
         let tag = "\"${std.enc.hex_str(std.hash.blake3(std.bytes.of_str(source)))}\""
         let same = (req.header("If-None-Match") ?? "") == tag
-        let script = if same { http.Response.status(304) } else { http.Response.text(200, source).with_content_type("text/javascript; charset=utf-8") }
-        return script.with_header("ETag", tag).with_header("Cache-Control", "no-cache")
+        let file = if same { http.Response.status(304) } else { http.Response.text(200, source).with_content_type("text/$kind; charset=utf-8") }
+        return file.with_header("ETag", tag).with_header("Cache-Control", "no-cache")
     }
     let raw = if post { req.body_bytes() } else { req.query() }
     let .Some(params) = params_of(raw) else { return http.Response.status(400) }
@@ -233,7 +233,8 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>): http.App needs { std.sys
         b.add(.Post, "/logout", 4)?
         b.add(.Get, "/admin", 5)?
         b.add(.Get, "/panel.js", 6)?
-        let id: u32 = 7
+        b.add(.Get, "/filament.css", 7)?
+        let id: u32 = 8
         for path in ["/admin/{slug}", "/admin/{slug}/{id}", "/admin/{slug}/{id}/{act}", "/admin/{slug}/{id}/{act}/{arg}"] {
             b.add(.Get, path, id)?
             b.add(.Post, path, id + 1)?

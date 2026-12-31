@@ -118,6 +118,29 @@ test "a change names its resource to those who may list it, and nothing else" {
     }
 }
 
+test "a save that hashes a password first is told once, when it is stored" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, http.SseHub.Memory(http.SseHubConfig {}) } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        state.with { mut run =>
+            let app = door_panel().start()?
+            run.app.panel = app.panel.clone()
+            run.app.schema = app.schema.clone()
+        }
+        let me = live_sign_in(state, "administrator")
+        let form = "csrf=${csrf_of(live_call(state, "/admin", me).body_text() ?? "")}&name=Front&floor=1"
+        assert live_call(state, "/live", me).status == 200 && told() == "ready:"
+        assert live_call(state, "/admin/doors/create", me, "$form&code=secret+1&again=secret+2").status == 422 && told() == ""
+        let before = state.with { mut run => run.app.live.version }
+        assert live_call(state, "/admin/doors/create", me, "$form&code=secret+1&again=secret+1").status == 303
+        let heard = told()
+        assert std.text.count(heard, "change:doors") == 1 && !heard.contains("secret")
+        assert state.with { mut run => run.app.live.version } == before + 1
+        assert live_call(state, "/admin/doors/1/action/reset", me, "${form.split("&")[0]}&revision=1&code=secret+3").status == 303
+        assert std.text.count(told(), "change:doors") == 1
+    }
+}
+
 test "attaching names both sides, and so does the assistant for its record" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = relation_fixture()?

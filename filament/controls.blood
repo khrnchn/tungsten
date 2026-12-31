@@ -86,14 +86,15 @@ dialog.fi-modal-slide-over .fi-modal-window{animation:fi-slide .3s}@keyframes fi
 
 /* Tables. */
 [data-position]{scroll-margin-top:6rem}
-[data-position]:target,[data-position][data-drop]{outline:2px solid var(--primary-500);outline-offset:-2px}
-[data-position] .fi-ta-text{display:block;padding:.75rem;overflow-wrap:anywhere}
+[data-position]:target,[data-drop]{outline:2px solid var(--primary-500);outline-offset:-2px}
+[data-position] .fi-ta-actions{justify-content:flex-start}
 :root:not(.js) [data-reorder] :is(.fi-ta-reorder-handle,.fi-ta-reorder-indicator span){display:none}
+/* Browsers do not start a drag from a touch. */
+@media(pointer:coarse){[data-reorder] :is(.fi-ta-reorder-handle,.fi-ta-reorder-indicator span){display:none}}
 .fi-ta-records:has([data-collapse]:not([open]))>tr[data-record]{display:none}
 [data-collapse]:not([open]) .fi-icon-btn{rotate:180deg}
-[data-collapse] .fi-icon-btn{margin-inline-start:auto}
 [data-record]{cursor:pointer}
-[data-table]>nav.fi-tabs{margin-bottom:1.5rem;max-width:100%;overflow-x:auto}
+[data-table]>.fi-tabs{width:fit-content;margin-bottom:1.5rem}
 [data-record-menu] [popover]{position:fixed;margin:auto;inset:0;max-height:80dvh;color:inherit}
 @supports(position-area:bottom){[data-record-menu] [popover]{margin:.25rem 0;inset:auto;position-area:bottom span-left;justify-self:end;position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline}}
 [data-record-menu] .fi-disabled[title]{pointer-events:auto}

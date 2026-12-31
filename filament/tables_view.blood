@@ -85,7 +85,7 @@ priv fn bulk_item(target: str, label: str, tone: str, symbol: str, ask: bool) ->
 }
 
 priv fn action_menu(items: str, label: str, id: str = "") -> str {
-    let dots = r#"<svg class="fi-icon fi-size-md" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="10" cy="4" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="10" cy="16" r="1.5"/></svg>"#
+    let dots = icon("m-ellipsis-vertical")
     if !id.is_empty() {
         return "<div class=\"fi-dropdown\" data-record-menu><button class=\"fi-dropdown-trigger fi-icon-btn fi-size-md\" type=\"button\" popovertarget=\"$id\" aria-label=\"${esc(label)}\">$dots</button><div class=\"fi-dropdown-panel fi-scrollable\" id=\"$id\" popover><div class=\"fi-dropdown-list\">$items</div></div></div>"
     }
@@ -100,6 +100,9 @@ priv fn table_search(name: str, label: str, value: str) -> str {
 // form of the selected rows and forms cannot nest.
 priv fn table_toolbar(cols: Vec<Column>, page: TableSelection, base: str, access: TableAccess) -> str {
     let start = ""
+    if access.context is .Some(context) && access.heading.is_empty() && !context.0.order_column.is_empty() && context.0.offers(context.1, .Edit) {
+        start.push("<a class=\"fi-icon-btn fi-size-md\" href=\"${esc(base)}/reorder\" title=\"Reorder records\"><span class=\"fi-sr-only\">Reorder records</span>${icon("m-arrows-up-down")}</a>")
+    }
     let bulk = access.bulk.clone()
     if access.exportable { bulk.push(bulk_item("$base/bulk/export", "Export selected", "gray", "down", false)) }
     if access.deletable { bulk.push(bulk_item("$base/bulk", "Delete selected", "danger", "m-trash", true)) }

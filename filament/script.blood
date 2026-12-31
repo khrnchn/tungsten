@@ -978,7 +978,22 @@ function rowsOf(master) {
   return rows;
 }
 
-let dragging;
+// ---------------------------------------------------------------- Order of the rows
+
+// Save a move and give the focus back, so the same key moves the row again.
+async function moveRecord(form, move, way) {
+  if (form.busy) return;
+  form.busy = true;
+  const options = post(form);
+  options.body.set('move', move);
+  try {
+    showPage(await fetchPage(form.getAttribute('action'), options), null, true);
+  } catch { return location.reload(); }
+  const row = document.querySelector(`[data-position="${move.split(':')[0]}"]`);
+  (row?.querySelector(`[data-move="${way}"]:enabled`) || row?.querySelector('[data-move]:enabled'))?.focus();
+}
+
+let dragging = null;
 document.addEventListener('dragstart', event => {
   const row = event.target.closest?.('[data-position][draggable]');
   if (!row) return;
@@ -1001,9 +1016,7 @@ document.addEventListener('drop', event => {
   event.preventDefault();
   const row = event.target.closest?.('[data-position][data-drop]');
   if (!row || row.parentNode !== dragging.parentNode) return;
-  const form = row.closest('form[data-reorder]');
-  form.append(make('input', { type: 'hidden', name: 'move', value: dragging.dataset.position + ':' + row.dataset.position }));
-  form.requestSubmit();
+  moveRecord(row.closest('form'), `${dragging.dataset.position}:${row.dataset.position}`, 'down');
 });
 
 document.addEventListener('dragend', () => {
@@ -1317,6 +1330,7 @@ document.addEventListener('submit', event => {
     return;
   }
   if (submitter?.name === '@rows') changeRows(form, submitter);
+  else if (form.matches('[data-reorder]')) moveRecord(form, submitter.value, submitter.dataset.move);
   // The answer is a file, so there is no page to wait for.
   else if (dialog && targetOf(form, submitter).endsWith('/export')) return void setTimeout(() => dialog.close());
   else if (dialog?.matches('.fi-no-database')) changeInbox(dialog, form, submitter);

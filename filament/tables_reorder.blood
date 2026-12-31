@@ -39,26 +39,33 @@ priv fn reorder_records(mut app: Application, r: Resource, s: Session, post: boo
         return finish(mut app,"saved","${record_title(r,rows[to])} moved to position ${to + 1} of ${rows.len()}.","$path#record-$id")
     }
     let tools = "<a class=\"${btn("primary")}\" href=\"${r.base()}?configured=1&amp;sort=${r.order_column}\">Finish reordering records</a>"
-    let html = "<div class=\"fi-ta fi-ta-reordering\"><div class=\"fi-ta-ctn\"><form class=\"fi-ta-main\" data-reorder method=\"post\" action=\"$path\">${hidden("csrf",s.csrf)}${hidden("order",stamp)}"
-    html.push("<div class=\"fi-ta-reorder-indicator\" role=\"status\"><span>Drag and drop the records into order.</span> Use the up and down buttons to move one position.</div>")
-    html.push("<div class=\"fi-ta-content-ctn\"><table class=\"fi-ta-table\" aria-label=\"${esc(r.plural)}\"><tbody class=\"fi-ta-records\">")
+    let html = "<div class=\"fi-ta fi-ta-reordering\"><div class=\"fi-ta-ctn\"><form class=\"fi-ta-main\" data-reorder method=\"post\" action=\"$path\">${hidden("csrf", s.csrf)}${hidden("order", stamp)}"
+    html.push("<div class=\"fi-ta-reorder-indicator\"><span>Drag and drop the records into order.</span> Use the up and down buttons to move one position.</div>")
+    html.push("<div class=\"fi-ta-content-ctn\"><table class=\"fi-ta-table\" aria-label=\"${esc(r.plural)}\"><thead><tr><th scope=\"col\" class=\"fi-ta-cell\"><span class=\"fi-sr-only\">Move</span></th>")
+    for c in r.columns { html.push("<th scope=\"col\" class=\"fi-ta-header-cell${if c.is_numeric { " fi-align-end" } else { "" }}\">${esc(c.label)}</th>") }
+    html.push("</tr></thead><tbody class=\"fi-ta-records\">")
+    let shown = labelled(app.schema.query(r.slug), schema(app, r, s)?, rows)
     for i in 0..rows.len() {
         let row = rows[i]
-        let title = esc(record_title(r,row))
-        let editable = r.can(s,.Edit,row)
-        let drag = if editable { " draggable=\"true\"" } else { "" }
-        html.push("<tr id=\"record-${row.id}\" tabindex=\"-1\" class=\"fi-ta-row\" data-position=\"${row.id}\"$drag><td class=\"fi-ta-cell\">")
-        if editable {
-            html.push("<span class=\"fi-ta-reorder-handle fi-icon-btn\" aria-hidden=\"true\"><svg class=\"fi-icon fi-size-md\" viewBox=\"0 0 20 20\" stroke=\"currentColor\" stroke-width=\"1.5\"><path d=\"M3 7h14M3 13h14\"/></svg></span>")
+        let title = esc(record_title(r, row))
+        let editable = r.can(s, .Edit, row)
+        html.push("<tr id=\"record-${row.id}\" class=\"fi-ta-row${if editable { "" } else { " fi-ta-row-not-reorderable" }}\" data-position=\"${row.id}\"${if editable { " draggable=\"true\"" } else { "" }}>")
+        html.push("<td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\">${if editable { "<span class=\"fi-ta-reorder-handle fi-icon-btn\">${icon("m-bars-2")}</span>" } else { "" }}")
+        for up in [true, false] {
+            // The first and the last row have no neighbor on one side.
+            let edge = if up { i == 0 } else { i + 1 == rows.len() }
+            let target = if edge { i } else if up { i - 1 } else { i + 1 }
+            let off = if edge || !editable || !r.can(s, .Edit, rows[target]) { " disabled" } else { "" }
+            let way = if up { "up" } else { "down" }
+            html.push("<button class=\"fi-icon-btn fi-size-md\" name=\"move\" value=\"${row.id}:${rows[target].id}\" aria-label=\"Move $title $way\" data-move=\"$way\"$off>${icon("m-chevron-$way")}</button>")
         }
-        html.push("</td><td class=\"fi-ta-cell\"><span class=\"fi-ta-text fi-size-sm\">$title</span><span class=\"fi-sr-only\" id=\"position-$i\">$title, position ${i + 1} of ${rows.len()}.</span></td><td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\">")
-        for direction in ["up","down"] {
-            let target = if direction == "up" { if i == 0 { i } else { i - 1 } } else { std.num.min(i + 1,rows.len() - 1) }
-            let off = if !editable || target == i || !r.can(s,.Edit,rows[target]) { " disabled" } else { "" }
-            html.push("<button class=\"fi-icon-btn fi-size-md\" name=\"move\" value=\"${row.id}:${rows[target].id}\" aria-label=\"Move $title $direction\" aria-describedby=\"position-$i\" data-table-reorder-direction=\"$direction\"$off>${icon("m-chevron-$direction")}</button>")
+        html.push("</div></td>")
+        for c in r.columns {
+            let detail = if c.detail_key.is_empty() { "" } else { row.values.get(c.detail_key) ?? "" }
+            html.push("<td class=\"fi-ta-cell\"><div class=\"fi-ta-col\">${table_cell(c, shown[i].values.get(c.name) ?? "", table_stored(shown[i], c.name), detail)}</div></td>")
         }
-        html.push("</div></td></tr>")
+        html.push("</tr>")
     }
     html.push("</tbody></table></div></form></div></div>")
-    page(200,shell(app.panel,s,r.slug,"Reorder records",tools,html,[("Reorder records","")]))
+    page(200, shell(app.panel, s, r.slug, "Reorder records", tools, html, [("Reorder records", "")]))
 }

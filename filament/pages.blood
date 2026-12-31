@@ -80,9 +80,6 @@ priv fn list_page(mut app: Application, r: Resource, s: Session, params: Map<str
     }
     let content = render_table(visible(app, r, s), r.columns, data, r.base(), s.csrf, access, fields)?
     let tools = trash_link(app, r, s)?
-    if !r.order_column.is_empty() && r.offers(s,.Edit) {
-        tools.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/reorder\">Reorder records</a>")
-    }
     if r.importable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/import\">Import</a>") }
     tools.push(create_link(r, s, ""))
     page(200, shell(app.panel, s, r.slug, r.plural, tools, content, [("List", "")]))

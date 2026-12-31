@@ -16,9 +16,8 @@ pub struct Notification {
 priv fn finish(mut app: Application, event: str, subject: str, path: str) -> http.Response {
     let title = match event {
         "created" => "Record created.",
-        "saved" => "Changes saved.",
+        "saved" | "cell" => "Changes saved.",
         "deleted" => "Selection deleted.",
-        "cell" => "Changes saved.",
         "undone" => "Change undone.",
         "trashed" => "Selection moved to the trash.",
         "restored" => "Selection restored from the trash.",

@@ -34,7 +34,7 @@ pub struct Resource {
     pub scope_value: str = ""
     pub importable: bool = false
     pub replicable: bool = false
-    // Fields a copy starts without. Locked fields and passwords are never copied.
+    /// Fields a copy starts without. Locked fields and passwords are never copied.
     pub replicate_except: Vec<str> = []
     pub nav_sort: i64 = 0
     /// Count the visible records beside the link, or only those where badge_key equals badge_value.

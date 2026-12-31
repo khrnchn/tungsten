@@ -57,7 +57,7 @@ priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Recor
     if step != "$change" || change < 2 || change > row.revision { return problem(app.panel,s,404,"There is no such change to undo.") }
     if !r.can(s,.Edit,row) { return denied(app.panel,s) }
     if !post { return undo_page(app,r,s,row,change,.None,[])? }
-    if revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
+    if sent_revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
 
     let fields = schema(app,r,s)?
     // Stored values never include unsaved fields, so they cannot be checked here.

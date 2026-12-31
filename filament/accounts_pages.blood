@@ -1,0 +1,116 @@
+namespace filament
+
+// The pages below follow the auth pages and Blade components of Filament. Each
+// one is the content of a body with the class fi-body.
+
+priv fn simple_page(heading: str, subheading: str, logo: str, content: str) -> str {
+    let out = "<div class=\"fi-simple-layout\"><div class=\"fi-simple-main-ctn\"><main id=\"main\" tabindex=\"-1\" class=\"fi-simple-main fi-width-lg\"><div class=\"fi-simple-page\"><div class=\"fi-simple-page-content\"><header class=\"fi-simple-header\">"
+    if !logo.is_empty() { out.push("<div class=\"fi-logo\">${esc(logo)}</div>") }
+    out.push("<h1 class=\"fi-simple-header-heading\">${esc(heading)}</h1>")
+    if !subheading.is_empty() { out.push("<p class=\"fi-simple-header-subheading\">${esc(subheading)}</p>") }
+    out.push("</header>$content</div></div></main></div></div>")
+    out
+}
+
+priv struct AccountInput {
+    name: str
+    label: str
+    kind: str = "password"
+    // What a browser or password manager may fill in.
+    fills: str = "off"
+    value: str = ""
+    hint: str = ""
+    required: bool = true
+    focused: bool = false
+}
+
+priv fn account_input(f: AccountInput, errors: Map<str, str>) -> str {
+    let id = "account-${f.name}"
+    let error = errors.get(f.name) ?? ""
+    let invalid = if error.is_empty() { "" } else { " fi-invalid" }
+    let mark = if f.required { "<sup aria-hidden=\"true\" class=\"fi-fo-field-label-required-mark\">*</sup>" } else { "" }
+    let input = "<input class=\"fi-input\" id=\"$id\" name=\"${f.name}\" type=\"${f.kind}\" autocomplete=\"${f.fills}\" value=\"${esc(f.value)}\""
+    if f.required { input.push(" required") }
+    if f.focused { input.push(" autofocus") }
+    let notes: Vec<str> = []
+    if !f.hint.is_empty() { notes.push("$id-hint") }
+    if !error.is_empty() {
+        input.push(" aria-invalid=\"true\"")
+        notes.push("$id-error")
+    }
+    if !notes.is_empty() { input.push(" aria-describedby=\"${std.text.join(notes, " ")}\"") }
+    let out = "<div data-field-wrapper class=\"fi-fo-field\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\"><label for=\"$id\" class=\"fi-fo-field-label\"><span class=\"fi-fo-field-label-content\">${esc(f.label)}$mark</span></label></div></div>"
+    out.push("<div class=\"fi-fo-field-content-col\"><div class=\"fi-input-wrp fi-fo-text-input$invalid\"><div class=\"fi-input-wrp-content-ctn\">$input></div></div>")
+    if !f.hint.is_empty() { out.push("<p id=\"$id-hint\" class=\"fi-sc-text\">${esc(f.hint)}</p>") }
+    if !error.is_empty() { out.push("<p id=\"$id-error\" data-validation-error class=\"fi-fo-field-wrp-error-message\">${esc(error)}</p>") }
+    out.push("</div></div>")
+    out
+}
+
+const PRIMARY_BUTTON: str = "fi-color fi-color-primary fi-bg-color-400 hover:fi-bg-color-300 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-900 hover:fi-text-color-800 dark:fi-text-color-950 dark:hover:fi-text-color-950 fi-btn fi-size-md"
+
+priv fn sign_in_page(panel: Panel, email: str, error: str) -> str {
+    let errors: Map<str, str> = []
+    if !error.is_empty() { errors.insert("email", error.clone()) }
+    let form = "<form class=\"fi-sc-form\" method=\"post\" action=\"/login\"><div class=\"fi-sc fi-sc-has-gap fi-grid\">"
+    form.push(account_input(AccountInput { name: "email", label: "Email address", kind: "email", fills: "username", value: email.clone(), focused: true }, errors))
+    form.push(account_input(AccountInput { name: "password", label: "Password", fills: "current-password" }, errors))
+    form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"$PRIMARY_BUTTON\">Sign in</button></div></div></form>")
+    simple_page("Sign in", "", panel.brand, form)
+}
+
+/// `key` is the secret from the server terminal. It is never sent back to the page.
+priv fn first_admin_page(panel: Panel, name: str, email: str, errors: Map<str, str>) -> str {
+    let form = "<form class=\"fi-sc-form\" method=\"post\" action=\"/login\"><div class=\"fi-sc fi-sc-has-gap fi-grid\">"
+    for f in [
+        AccountInput { name: "key", label: "Setup key", hint: "Shown in your server terminal, or set there as FILAMENT_ADMIN_KEY.", focused: true },
+        AccountInput { name: "name", label: "Name", kind: "text", fills: "name", value: name.clone() },
+        AccountInput { name: "email", label: "Email address", kind: "email", fills: "username", value: email.clone() },
+        AccountInput { name: "password", label: "Password", fills: "new-password", hint: "Use at least $PASSWORD_LENGTH characters." },
+        AccountInput { name: "confirmation", label: "Confirm password", fills: "new-password" },
+    ] { form.push(account_input(f, errors)) }
+    form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"$PRIMARY_BUTTON\">Create account</button></div></div></form>")
+    simple_page("Create the first administrator", "Nobody can sign in to this panel yet.", panel.brand, form)
+}
+
+/// The profile form with the open sessions below it. `form` holds what to show
+/// in the name and email fields. Passwords are never filled in again.
+priv fn profile_page(who: SignedIn, form: ProfileForm, errors: Map<str, str>, sessions: Vec<OpenSession>) -> str {
+    let out = "<form class=\"fi-sc-form\" method=\"post\" action=\"/admin/profile\">${hidden("csrf", who.csrf)}<div class=\"fi-sc fi-sc-has-gap fi-grid\">"
+    for f in [
+        AccountInput { name: "name", label: "Name", kind: "text", fills: "name", value: form.name.clone(), focused: true },
+        AccountInput { name: "email", label: "Email address", kind: "email", fills: "username", value: form.email.clone() },
+        AccountInput { name: "password", label: "New password", fills: "new-password", required: false, hint: "Use at least $PASSWORD_LENGTH characters, or leave this empty to keep your password. A new one signs out every other browser." },
+        AccountInput { name: "confirmation", label: "Confirm new password", fills: "new-password", required: false },
+        AccountInput { name: "current", label: "Current password", fills: "current-password", required: false, hint: "Needed to change your email address or password." },
+    ] { out.push(account_input(f, errors)) }
+    out.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button type=\"submit\" class=\"$PRIMARY_BUTTON\">Save changes</button><a href=\"/admin\" class=\"fi-btn fi-size-md\">Cancel</a></div></div></form>")
+
+    out.push("<section class=\"fi-section fi-section-has-header\" aria-labelledby=\"sessions\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 id=\"sessions\" class=\"fi-section-header-heading\">Browser sessions</h2><p class=\"fi-section-header-description\">Sign out any browser you do not recognize, then change your password.</p></div></div></header><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><ul class=\"fi-sc fi-sc-has-gap fi-sc-dense fi-grid\">")
+    for item in sessions {
+        let browser = "Unknown browser"
+        for (mark, name) in [("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("Chrome/", "Chrome"), ("Safari/", "Safari")] {
+            if item.agent.contains(mark) {
+                browser = name.clone()
+                break
+            }
+        }
+        for (mark, name) in [("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"), ("Mac OS X", "macOS"), ("Linux", "Linux")] {
+            if item.agent.contains(mark) {
+                browser = "$browser on $name"
+                break
+            }
+        }
+        let seen = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: item.seen * 1000000000 }), "%Y-%m-%d %H:%M")
+        let state = if item.id == who.id { "This browser" } else { "Last active $seen UTC" }
+        let target = if item.id == who.id { "/logout" } else { "/admin/profile/sessions" }
+        out.push("<li class=\"fi-section fi-section-has-header fi-compact fi-secondary\"><div class=\"fi-section-header\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h3 class=\"fi-section-header-heading\">${esc(browser)}</h3><p class=\"fi-section-header-description\">$state</p></div>")
+        out.push("<div class=\"fi-section-header-after-ctn\"><form method=\"post\" action=\"$target\">${hidden("csrf", who.csrf)}${hidden("session", "${item.id}")}<button type=\"submit\" class=\"fi-btn fi-size-sm\">Sign out<span class=\"fi-sr-only\"> ${esc(browser)}, $state</span></button></form></div></div></div></li>")
+    }
+    out.push("</ul></div>")
+    if sessions.len() > 1 {
+        out.push("<footer class=\"fi-section-footer\"><form method=\"post\" action=\"/admin/profile/sessions\">${hidden("csrf", who.csrf)}${hidden("session", "others")}<button type=\"submit\" class=\"fi-btn fi-size-md\">Sign out all other browsers</button></form></footer>")
+    }
+    out.push("</div></section>")
+    simple_page("Profile", "", "", out)
+}

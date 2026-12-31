@@ -1,0 +1,84 @@
+namespace filament
+
+pub struct StoredNotification {
+    pub id: u64
+    pub at: i64
+    pub read: bool
+    pub note: Notification
+}
+
+const NOTIFICATIONS_PER_ACCOUNT: u64 = 100
+
+/// Keep a message for one person. With the ID of a session, the next page of
+/// that session also shows it once.
+pub fn Accounts.notify(a: Accounts, account: u64, note: Notification, now: i64, session: u64 = 0)
+    needs { sql.Db } fails { marrow.Error } {
+    let _ = a.schema.save("panel_notifications", 0, 0, marrow.values([
+        ("account", "$account"), ("title", note.title.clone()), ("tone", tone_name(note.tone)), ("body", note.body.clone()), ("url", note.url.clone()),
+        ("at", "$now"), ("session", if session == 0 { "" } else { "$session" }),
+    ]))?
+    let old = a.schema.query("panel_notifications").filter("account", "$account").limit(100, NOTIFICATIONS_PER_ACCOUNT).get()?
+    if !old.is_empty() { a.schema.delete("panel_notifications", old)? }
+}
+
+priv fn note_from(row: marrow.Record) -> Notification {
+    let tone: Tone = match row.values.get("tone") ?? "" { "Warning" => .Warning, "Error" => .Danger, _ => .Success }
+    Notification {
+        title: row.values.get("title") ?? "", tone, body: row.values.get("body") ?? "", url: row.values.get("url") ?? "",
+    }
+}
+
+/// Newest first.
+pub fn Accounts.notifications(a: Accounts, account: u64) -> Vec<StoredNotification> needs { sql.Db } fails { marrow.Error } {
+    let out: Vec<StoredNotification> = []
+    for row in a.schema.query("panel_notifications").filter("account", "$account").get()? {
+        out.push(StoredNotification {
+            id: row.id, at: number_in(row, "at"), read: row.values.lookup("read") == .Some("1"), note: note_from(row),
+        })
+    }
+    out
+}
+
+pub fn Accounts.unread(a: Accounts, account: u64) -> u64 needs { sql.Db } fails { marrow.Error } {
+    a.schema.query("panel_notifications").filter("account", "$account").filter("read", "0").count()?
+}
+
+/// The messages that this session has not shown yet, oldest first and at most
+/// five. They stay until clear_flash, so a download in between loses none.
+pub fn Accounts.flash(a: Accounts, who: SignedIn) -> Vec<Notification> needs { sql.Db } fails { marrow.Error } {
+    let out: Vec<Notification> = []
+    for row in a.schema.query("panel_notifications").filter("account", "${who.account.id}").filter("session", "${who.id}").limit(5).get()? {
+        out.push(note_from(row))
+    }
+    out.reverse()
+    out
+}
+
+/// Call this after a page showed them. They remain in the list of the account.
+pub fn Accounts.clear_flash(a: Accounts, who: SignedIn) needs { sql.Db } fails { marrow.Error } {
+    let batch: Vec<marrow.Write> = []
+    for row in a.schema.query("panel_notifications").filter("account", "${who.account.id}").filter("session", "${who.id}").get()? {
+        let values = row.values.clone()
+        values.insert("session", "")
+        batch.push(marrow.Write { table: "panel_notifications", id: row.id, revision: row.revision, values })
+    }
+    if !batch.is_empty() { let _ = a.schema.save_all(batch)? }
+}
+
+pub enum NotificationChange { Read, Unread, Clear }
+
+/// Change one message by its ID, or every message up to `through`, which leaves
+/// alone those that arrived after the page was shown.
+pub fn Accounts.change_notifications(a: Accounts, account: u64, change: NotificationChange, id: u64, through: u64 = 0)
+    needs { sql.Db } fails { marrow.Error } {
+    let rows = a.schema.query("panel_notifications").filter("account", "$account").where_sql(sql"t.id = $id or t.id <= $through").get()?
+    if rows.is_empty() { return }
+    if change is .Clear { return a.schema.delete("panel_notifications", rows)? }
+    let batch: Vec<marrow.Write> = []
+    for row in rows {
+        let values = row.values.clone()
+        values.insert("read", if change is .Read { "1" } else { "0" })
+        batch.push(marrow.Write { table: "panel_notifications", id: row.id, revision: row.revision, values })
+    }
+    let _ = a.schema.save_all(batch)?
+}

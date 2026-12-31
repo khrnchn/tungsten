@@ -1,0 +1,46 @@
+namespace filament
+
+priv fn count_of(text: str, part: str) -> u64 { text.split(part).len() - 1 }
+
+test "the sign-in page keeps the email, never the password, and names its error" {
+    let panel = Panel { brand: "Journal <&>", resources: [] }
+    let clean = sign_in_page(panel, "", "")
+    assert clean.contains("<div class=\"fi-logo\">Journal &lt;&amp;&gt;</div>") && !clean.contains("aria-invalid")
+    assert clean.contains("<h1 class=\"fi-simple-header-heading\">Sign in</h1>")
+    let failed = sign_in_page(panel, "\"><script>", "These credentials do not match our records.")
+    assert failed.contains("value=\"&quot;&gt;&lt;script&gt;\"") && !failed.contains("<script>")
+    assert failed.contains("aria-invalid=\"true\" aria-describedby=\"account-email-error\"")
+    assert failed.contains("<p id=\"account-email-error\" data-validation-error class=\"fi-fo-field-wrp-error-message\">These credentials do not match our records.</p>")
+    assert failed.contains("name=\"password\" type=\"password\" autocomplete=\"current-password\" value=\"\" required")
+}
+
+test "the first administrator page asks for the key and shows each error" {
+    let errors: Map<str, str> = []
+    errors.insert("key", "That key is not right.")
+    let page = first_admin_page(Panel { brand: "Journal", resources: [] }, "Ana", "a@example.com", errors)
+    for name in ["key", "name", "email", "password", "confirmation"] {
+        assert page.contains("<label for=\"account-$name\"") && page.contains("id=\"account-$name\" name=\"$name\"")
+    }
+    assert count_of(page, "type=\"password\"") == 3 && count_of(page, "autofocus") == 1
+    assert page.contains("aria-describedby=\"account-key-hint account-key-error\"")
+    assert page.contains("value=\"Ana\"") && page.contains("value=\"a@example.com\"")
+}
+
+test "the profile page lists sessions as forms with the token of this session" {
+    let who = SignedIn { id: 4, account: Account { id: 1, name: "Ana", email: "a@example.com", role: "Editor" }, csrf: "secret" }
+    let form = ProfileForm { name: "Ana <b>", email: "a@example.com", password: "typed password", current: "typed current" }
+    let sessions: Vec<OpenSession> = [
+        OpenSession { id: 4, agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140.0 Safari/537.36", started: 0, seen: 60 },
+        OpenSession { id: 9, agent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Safari/604.1", started: 0, seen: 1767225600 },
+        OpenSession { id: 11, agent: "<img src=x>", started: 0, seen: 0 },
+    ]
+    let page = profile_page(who, form, [], sessions)
+    assert page.contains("Ana &lt;b&gt;") && !page.contains("typed") && !page.contains("<img")
+    // The profile, three sessions and all other sessions.
+    assert count_of(page, "<form") == 5 && count_of(page, "name=\"csrf\" value=\"secret\"") == 5
+    assert page.contains("Chrome on macOS") && page.contains("Safari on iPhone") && page.contains("Unknown browser")
+    assert count_of(page, "This browser</p>") == 1 && count_of(page, "action=\"/logout\"") == 1
+    assert page.contains("Last active 2026-01-01 00:00 UTC") && page.contains("name=\"session\" value=\"9\"")
+    assert page.contains("name=\"session\" value=\"others\"")
+    assert !profile_page(who, form, [], [sessions[0].clone()]).contains("others")
+}

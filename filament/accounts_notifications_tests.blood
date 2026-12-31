@@ -1,0 +1,58 @@
+namespace filament
+
+test "notifications belong to one account and keep every part" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        // The same role does not share a list.
+        let ben = add_account(a, "Ben", "Administrator")?
+        a.notify(1, Notification { title: "Import failed", tone: .Danger, body: "Line 4", url: "/admin/posts" }, 1000)?
+        a.notify(1, Notification { title: "Disk almost full", tone: .Warning }, 1001)?
+        a.notify(1, Notification { title: "Saved" }, 1002)?
+        a.notify(ben, Notification { title: "For Ben" }, 1003)?
+        let list = a.notifications(1)?
+        assert list.len() == 3 && a.unread(1)? == 3 && a.unread(ben)? == 1
+        assert list[0].note.title == "Saved" && list[0].note.tone == .Success
+        assert list[1].note.tone == .Warning && list[1].note.body == ""
+        assert list[2].note.tone == .Danger && list[2].note.body == "Line 4" && list[2].note.url == "/admin/posts" && list[2].at == 1000
+
+        // Nobody can touch the messages of someone else.
+        a.change_notifications(ben, .Read, list[2].id)?
+        a.change_notifications(1, .Clear, 0, 4)?
+        assert a.unread(ben)? == 1 && a.notifications(1)?.is_empty()
+    }
+}
+
+test "a message can be read, unread and cleared, and later ones are left alone" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        for i in 0..4 { a.notify(1, Notification { title: "Note $i" }, 1000 + i.to_i64())? }
+        a.change_notifications(1, .Read, 0, 3)?
+        assert a.unread(1)? == 1 && !a.notifications(1)?[0].read && a.notifications(1)?[1].read
+        a.change_notifications(1, .Unread, 2)?
+        assert a.unread(1)? == 2
+        a.change_notifications(1, .Clear, 1)?
+        assert a.notifications(1)?.len() == 3
+        a.change_notifications(1, .Clear, 0, 3)?
+        assert a.notifications(1)?.len() == 1 && a.notifications(1)?[0].id == 4
+    }
+}
+
+test "one session shows a message once and the list keeps the newest hundred" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let (token, _) = enter(a, "ana@example.com", 1000)?
+        let (second, _) = enter(a, "ana@example.com", 1000)?
+        let here = a.session(token, 1000)?.get()?
+        let there = a.session(second, 1000)?.get()?
+        for i in 0..7 { a.notify(1, Notification { title: "Note $i" }, 1000, here.id)? }
+        a.notify(1, Notification { title: "Quiet" }, 1000)?
+        a.clear_flash(there)?
+        assert a.flash(there)?.is_empty() && a.flash(here)?.len() == 5
+        let shown = a.flash(here)?
+        assert shown[0].title == "Note 2" && shown[4].title == "Note 6"
+        a.clear_flash(here)?
+        assert a.flash(here)?.is_empty() && a.unread(1)? == 8
+        for i in 0..100 { a.notify(1, Notification { title: "More $i" }, 1001)? }
+        assert a.notifications(1)?.len() == 100 && a.notifications(1)?[0].note.title == "More 99"
+    }
+}

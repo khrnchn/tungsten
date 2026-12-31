@@ -1,0 +1,149 @@
+namespace filament
+
+priv fn person(role: str, id: u64 = 7) -> Account { Account { id, name: "P", email: "p@example.com", role: role.clone() } }
+
+priv fn note_resource() -> Resource {
+    Resource {
+        slug: "notes", singular: "note", plural: "Notes", title: "title",
+        fields: [
+            field("title", "Title", "text"), field("owner", "Owner", "number"), field("team", "Team", "text"),
+            field("locked", "Locked", "toggle"), field("again", "Again", "text").unsaved(),
+        ],
+        columns: [], actions: [action("publish", "Publish").set("team", "Open"), action("hide", "Hide").set("team", "").admin_only()],
+    }
+}
+
+priv fn note_row(data: str) -> marrow.Record { marrow.Record { id: 1, revision: 1, values: panel_values(data) } }
+
+priv fn every_ability() -> Vec<Ability> {
+    [.List, .View, .Create, .Edit, .Delete, .Restore, .Purge, .Export, .History, .Run("publish"), .Run("hide")]
+}
+
+test "a new policy and an unknown role allow nothing" {
+    let row = note_row("title=A")
+    for role in ["Administrator", "Editor", "Viewer", "", "Owner"] {
+        for ability in every_ability() {
+            assert !policy().offers(person(role), ability) && !policy().can(person(role), ability, row)
+            let known = role is "Administrator" | "Editor" | "Viewer"
+            if !known {
+                assert !policy().allow_all("Administrator").can(person(role), ability, row)
+                assert !note_resource().default_policy().can(person(role), ability, row)
+            }
+        }
+    }
+    let p = policy().allow_all("Administrator").allow("Editor", [.List, .View, .Edit, .Run("publish")])
+    for ability in every_ability() {
+        assert p.can(person("Administrator"), ability, row)
+        assert p.can(person("Editor"), ability, row) == (ability is .List | .View | .Edit || ability == .Run("publish"))
+        assert !p.can(person("Viewer"), ability, row)
+    }
+}
+
+test "work on records needs the list, and all but creating needs to view them" {
+    let row = note_row("title=A")
+    let blind = policy().allow("Editor", [.View, .Create, .Edit])
+    for ability in every_ability() { assert !blind.can(person("Editor"), ability, row) }
+    let box = policy().allow("Editor", [.List, .Create, .Edit, .Delete, .Export, .History])
+    for ability in every_ability() { assert box.can(person("Editor"), ability, row) == (ability is .List | .Create) }
+}
+
+test "limits by value and by owner hold for records and in queries" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let seeds: Vec<marrow.Write> = []
+        for data in ["title=Mine&owner=7&team=Open", "title=Closed&owner=7&team=Private", "title=Theirs&owner=8&team=Open", "title=Nobody&team=Open"] {
+            seeds.push(marrow.Write { table: "notes", values: panel_values(data) })
+        }
+        let app = seeded_app(Panel { brand: "Notes", resources: [note_resource()] }, seeds)?
+        let all: Vec<Ability> = every_ability()
+        let p = policy().allow_all("Administrator").allow("Editor", all).own("Editor", "owner").only("Editor", "team", "Open")
+            .allow("Viewer", [.List, .View]).only("Viewer", "team", "Open")
+        assert p.valid(note_resource())
+        for (role, expected) in [("Administrator", 4u64), ("Editor", 1u64), ("Viewer", 3u64), ("Owner", 0u64)] {
+            let who = person(role)
+            let query = p.guard(app.schema.query("notes"), who, "notes")
+            assert query.count()? == expected
+            // What a list shows is exactly what may be opened.
+            let shown = ids_of(query.get()?)
+            for row in rows(app, "notes")? { assert p.can(who, .View, row) == shown.contains(row.id) }
+        }
+        let mine = rows(app, "notes")?[0]
+        assert p.can(person("Editor"), .Edit, mine) && !p.can(person("Editor", 8), .Edit, mine)
+        // Giving a record away or taking one is refused for the changed record.
+        assert !p.can(person("Editor"), .Edit, note_row("title=Mine&owner=8&team=Open"))
+        assert !p.can(person("Editor"), .Create, note_row("title=New&team=Open"))
+        assert p.can(person("Editor"), .Create, note_row("title=New&owner=7&team=Open"))
+        app.schema.trash("notes", [mine.clone()])?
+        assert p.guard(app.schema.query("notes").trashed(), person("Editor"), "notes").count()? == 1
+        assert p.guard(app.schema.query("notes").trashed(), person("Editor", 8), "notes").count()? == 0
+    }
+}
+
+test "a limit on one ability follows the record, for its own role only" {
+    let p = policy().allow_all("Administrator").allow("Editor", every_ability())
+        .unless("Editor", .Edit, "locked", "1")
+        .unless("Administrator", .Delete, "locked", "1")
+        .when("Editor", .Delete, "team", "Open").when_own("Editor", .Delete, "owner")
+        .when_own("Editor", .Run("publish"), "owner")
+    assert p.valid(note_resource())
+    let mine = note_row("title=A&owner=7&team=Open&locked=0")
+    let locked = note_row("title=A&owner=8&team=Open&locked=1")
+    assert p.can(person("Editor"), .Edit, mine) && !p.can(person("Editor"), .Edit, locked)
+    assert p.can(person("Administrator"), .Edit, locked) && !p.can(person("Administrator"), .Delete, locked)
+    // Both limits on deleting must hold.
+    assert p.can(person("Editor"), .Delete, mine) && !p.can(person("Editor"), .Delete, locked)
+    assert !p.can(person("Editor"), .Delete, note_row("title=A&owner=7&team=Private"))
+    assert p.can(person("Editor"), .Run("publish"), mine) && !p.can(person("Editor"), .Run("publish"), locked)
+    assert p.can(person("Editor"), .Run("hide"), locked) && p.can(person("Editor"), .View, locked)
+    // Buttons that do not know the record yet follow the role alone.
+    assert p.offers(person("Editor"), .Delete)
+    // A limit cannot grant what the role lacks.
+    assert !policy().when("Viewer", .Edit, "team", "Open").can(person("Viewer"), .Edit, mine)
+}
+
+test "a policy names only roles, columns and actions that exist" {
+    let r = note_resource()
+    assert policy().valid(r) && r.default_policy().valid(r)
+    assert !policy().allow("Owner", [.List]).valid(r) && !policy().allow_all("editor").valid(r)
+    assert !policy().allow("Editor", [.Run("erase")]).valid(r)
+    assert !policy().when_own("Editor", .Run("erase"), "owner").valid(r)
+    assert !policy().only("Editor", "missing", "x").valid(r) && !policy().own("Editor", "again").valid(r)
+    assert !policy().unless("Owner", .Edit, "team", "Open").valid(r) && !policy().unless("Editor", .Edit, "missing", "x").valid(r)
+    // Lists, counts and exports are read in SQL, where such a rule would be missed.
+    for ability in [Ability.List, Ability.View, Ability.Export] { assert !policy().when("Editor", ability, "team", "Open").valid(r) }
+}
+
+test "the default policy matches the options of the resource in every combination" {
+    for bits in 0u64..32 {
+        let r = Resource {
+            admins_only: bits & 1 > 0, read_only: bits & 2 > 0, allow_delete: bits & 4 > 0, soft_delete: bits & 8 > 0,
+            scope_key: if bits & 16 > 0 { "team" } else { "" }, scope_value: "Open", ..note_resource()
+        }
+        let p = r.default_policy()
+        assert p.valid(r)
+        for role in ["Administrator", "Editor", "Viewer", "Owner"] {
+            let s = panel_actor(role)
+            let who = person(role)
+            let known = role != "Owner"
+            for ability in every_ability() {
+                let expected = match ability {
+                    .List | .View | .Export => known && r.allowed(s),
+                    .Create | .Edit => r.writable(s),
+                    .Delete | .Restore | .Purge => r.deletable(s),
+                    .History => r.allowed(s) && role == "Administrator",
+                    .Run(name) => r.writable(s) && r.actions.any({ a => a.name == name && permitted(a, s) }),
+                }
+                assert p.offers(who, ability) == expected
+                for data in ["title=A&team=Open", "title=A&team=Private", "title=A"] {
+                    let row = note_row(data)
+                    assert p.can(who, ability, row) == (expected && r.visible(s, row))
+                }
+            }
+        }
+    }
+}
+
+test "a policy may be shared with the threads of the server" {
+    let shared = std.sync.Mutex.new(note_resource().default_policy())
+    defer { let _ = shared.into_inner() }
+    assert shared.with { mut p => p.offers(person("Editor"), .Edit) }
+}

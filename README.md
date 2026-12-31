@@ -39,6 +39,10 @@ Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one accoun
 | `FILAMENT_PORT` | Port, 8789 by default |
 | `FILAMENT_DATA` | Path of the SQLite database |
 | `FILAMENT_SEED` | Set to `0` to start without demo data and demo accounts |
+| `FILAMENT_AI_KEY` | Key of your AI provider. Without one the assistant is off |
+| `FILAMENT_AI_PROVIDER` | `gemini`, `anthropic` or `openai`, `gemini` by default. `openai` also covers servers that speak its chat completions format |
+| `FILAMENT_AI_MODEL` | Model to ask. Only `openai` has no default |
+| `FILAMENT_AI_URL` | Address to post requests to, if it is not the provider's own. It must use HTTPS |
 
 ## Accounts and roles
 
@@ -62,6 +66,12 @@ policy: .Some(policy().allow_all("Administrator")
 ```
 
 Use `.only("Editor", "owner", .Me)` to show people nothing but records that hold their own account ID.
+
+## The assistant
+
+Set `FILAMENT_AI_KEY` and the panel gets an Assistant page. It reads what the signed-in account may read, and the policies above decide every step. A change waits as a proposal that shows each field before and after, and only the person who asked can confirm it, once and within ten minutes. Conversations stay in memory and end with the session.
+
+Questions, and the records needed to answer them, go to the provider you chose. Your account ID and role go along. Passwords, hidden inputs, other accounts, sessions and notifications never do.
 
 ## A resource
 
@@ -97,6 +107,7 @@ app.schema.query("projects").filter("status", "Active").between("budget", "5000"
 - **Resources:** relation tables with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
 - **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
+- **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key.
 - **Panel:** notifications, navigation groups and badges, accent color, light and dark themes, and search across all resources
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 

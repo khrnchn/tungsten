@@ -184,6 +184,7 @@ test "queries filter, search and sort by what a list shows" {
         assert ids_of(all.clone().filter("tags", "a\"b").get()?) == [1]
         assert ids_of(all.clone().filter("author", "").get()?) == [3]
         assert ids_of(all.clone().any_of("shelf", ["f", "n"]).sort("id").limit(1, 1).get()?) == [2]
+        assert all.clone().any_of("shelf", ["f", "n"]).sort("id").limit(5, 1).first()?.get()?.id == 2
         assert ids_of(all.clone().between("price", "9.5", "").get()?) == [2]
         assert ids_of(all.clone().between("price", "9", "10").get()?) == [2, 1]
         assert ids_of(all.clone().between("price", "9.5", "10").get()?) == [2]

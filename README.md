@@ -101,10 +101,10 @@ app.schema.query("projects").filter("status", "Active").between("budget", "5000"
 
 ## What works
 
-- **Tables:** search, sort, filters, grouping, totals, inline editing, column types, paging and CSV export
+- **Tables:** search, sort, filters, list tabs, groups that collapse, totals, inline editing, reordering, column types, paging and CSV export
 - **Forms:** tabs, sections, repeaters, tags, multi-selects, markdown, fields that depend on other fields, and validation on the server
-- **Actions:** custom actions that ask for input, bulk actions, replicate and CSV import
-- **Resources:** relation tables with attach and detach, trash and restore, and a policy per role and record
+- **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate and CSV import
+- **Resources:** relation tables in tabs with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
 - **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters

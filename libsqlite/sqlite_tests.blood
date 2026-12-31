@@ -1,0 +1,126 @@
+namespace libsqlite
+
+@derive(sql.Row)
+struct Note { id: i64, body: str }
+
+fn count() -> i64 needs { sql.Db } fails { sql.Error } { sql"select count(*) from notes".scalar<i64>()? }
+
+fn memory() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("create table notes (id integer primary key, body text unique, parent integer references notes(id));")?
+}
+
+test "values come back as they went in" {
+    provide { Library, Open(":memory:") } {
+        let long = "é".repeat(5000)
+        let given: Vec<sql.Val> = [.Null, .Int(-9223372036854775807), .Real(0.1), .Text(""), .Text("a\0b"), .Text(long), .Bytes([0, 255, 0]), .Bytes([])]
+        for id in [0u64, 9, 9] {
+            let .Rows { rows } = sql.Db.run(.Auto, .Query, "select ?, ?, ?, ?, ?, ?, ?, ?", given, id)? else { fail sql.Error.Internal }
+            assert rows.items[0].vals == given
+        }
+        let .Rows { rows } = sql.Db.run(.Auto, .Query, "select 1 as one, 'x' as two where 0", [], 0)? else { fail sql.Error.Internal }
+        assert rows.columns == ["one", "two"] && rows.items.is_empty()
+    }
+}
+
+test "errors have their kind and refused statements do nothing" {
+    provide { Library, Open(":memory:") } {
+        memory()?
+        assert sql"insert into notes (body) values ('a')".exec()? == 1
+        assert (try sql"insert into notes (body) values ('a')".exec()) == .Err(.UniqueViolation)
+        assert (try sql"insert into notes (body, parent) values ('b', 9)".exec()) == .Err(.ForeignKeyViolation)
+        for text in ["select 1; delete from notes", "nonsense", "", "select ?", "select 1\0; delete from notes"] {
+            assert (try sql.Db.run(.Auto, .Query, text, [], 0)) == .Err(.Usage)
+        }
+        assert (try sql.exec_script("delete from notes; nonsense; ")) == .Err(.Usage)
+        assert count()? == 0
+    }
+}
+
+test "a write whose rows cannot be read is taken back" {
+    provide { Library, Open(":memory:") } {
+        memory()?
+        let broken = "insert into notes (body) values ('a'), (cast(x'ff' as text)), ('c') returning body"
+        assert (try sql.Db.run(.Auto, .Returning, broken, [], 5)) == .Err(.Decode)
+        assert count()? == 0
+        let tx = sql.Db.begin(.Immediate)?
+        assert (try sql.Db.run(.In(tx), .Returning, broken, [], 5)) == .Err(.Decode)
+        let _ = try sql.Db.rollback(tx)
+        assert count()? == 0
+        assert sql"insert into notes (body) values ('a') returning id, body".returning_one<Note>()?.body == "a"
+    }
+}
+
+test "transactions end once and nothing runs after them" {
+    provide { Library, Open(":memory:") } {
+        memory()?
+        let insert = "insert into notes (body) values (?)"
+        let kept = sql.Db.begin(.Immediate)?
+        let _ = sql.Db.run(.In(kept), .Exec, insert, [.Text("a")], 1)?
+        sql.Db.commit(kept)?
+        let undone = sql.Db.begin(.Deferred)?
+        let _ = sql.Db.run(.In(undone), .Exec, insert, [.Text("b")], 1)?
+        assert (try sql.Db.run(.In(kept), .Exec, insert, [.Text("c")], 1)) == .Err(.Transaction)
+        sql.Db.rollback(undone)?
+        assert (try sql.Db.commit(undone)) == .Err(.Transaction)
+        assert count()? == 1
+
+        // SQLite rolls the whole transaction back here.
+        let broken = sql.Db.begin(.Immediate)?
+        let _ = sql.Db.run(.In(broken), .Exec, insert, [.Text("d")], 1)?
+        assert (try sql.Db.run(.In(broken), .Exec, "insert or rollback into notes (body) values ('a')", [], 0)) == .Err(.UniqueViolation)
+        assert (try sql.Db.run(.In(broken), .Exec, insert, [.Text("e")], 1)) == .Err(.Transaction)
+        assert count()? == 1
+
+        let reading = sql.Db.begin(.ReadOnly)?
+        assert (try sql.Db.run(.In(reading), .Exec, insert, [.Text("f")], 1)) == .Err(.Transaction)
+        sql.Db.commit(reading)?
+        assert (try sql.Db.run(.Auto, .Exec, "begin", [], 0)) == .Err(.Transaction)
+        assert (try sql.exec_script("begin; delete from notes")) == .Err(.Transaction)
+        assert sql.Db.run(.Auto, .Exec, insert, [.Text("g")], 1)? == .Exec { changes: 1 }
+        assert count()? == 2
+    }
+}
+
+test "prepared statements follow the schema and make room for others" {
+    provide { Library, Open(":memory:") } {
+        memory()?
+        for round in 0..3 {
+            for i in 0u64..100 {
+                let .Rows { rows } = sql.Db.run(.Auto, .Query, "select $i, * from notes", [], i + 1)? else { fail sql.Error.Internal }
+                assert rows.columns.len() == 4 + round
+            }
+            // The same number with another text is another statement.
+            assert sql.Db.run(.Auto, .Exec, "delete from notes where id = $round", [], 7)? == .Exec { changes: 0 }
+            sql.exec_script("alter table notes add column extra$round text")?
+        }
+    }
+}
+
+fn add_twenty(from: u64) needs { sql.Db } fails { sql.Error } {
+    for i in from..from + 20 {
+        let tx = sql.Db.begin(.Immediate)?
+        for part in ["a", "b"] { let _ = sql.Db.run(.In(tx), .Exec, "insert into notes (body) values (?)", [.Text("$i$part")], 1)? }
+        if i % 2 == 0 { sql.Db.commit(tx)? } else { sql.Db.rollback(tx)? }
+        // Nobody sees half of a transaction.
+        assert count()? % 2 == 0
+    }
+}
+
+test "tasks share a file with durable settings and it can be opened again" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, Library } {
+        let dir = std.r#test.TempDir.with_prefix("libsqlite")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(std.r#test.TempDir.path(dir), "notes.db")
+        provide { Open(path) } {
+            memory()?
+            assert sql"pragma journal_mode".scalar<str>()? == "wal"
+            assert sql"pragma synchronous".scalar<i64>()? == 1
+            assert sql"pragma foreign_keys".scalar<i64>()? == 1
+            all { add_twenty(0)?, add_twenty(100)?, add_twenty(200)?, add_twenty(300)? }
+            assert count()? == 80
+        }
+        provide { Open(path) } {
+            assert count()? == 80 && sql"pragma integrity_check".scalar<str>()? == "ok"
+        }
+    }
+}

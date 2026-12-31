@@ -107,7 +107,7 @@ app.schema.query("projects").filter("status", "Active").between("budget", "5000"
 - **Resources:** relation tables with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
 - **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
-- **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key.
+- **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters
 - **Panel:** notifications, navigation groups and badges, accent color, light and dark themes, and search across all resources
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 

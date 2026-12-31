@@ -1,0 +1,79 @@
+namespace filament
+
+priv fn chosen(arguments: str) -> ModelReply { assistant_reply("gemini", calls("set_filters", arguments)) }
+
+test "a sentence becomes the address of a filtered list" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = seeded_app(demo_panel(), demo_data())?
+        let s = asker("Viewer")
+        let r = app.panel.resources[app.panel.resources.find_index({ r => r.slug == "tasks" }) ?? 0].clone()
+        let fields = schema(app, r, s)?
+        let (rules, tool) = sentence_request(app, r, s, fields)?
+        assert rules.contains("The time is 2027-01-01") && std.json.Value.parse(tool.parameters)?.is_object()
+        assert tool.parameters.contains("\"enum\":[\"Low\",") && tool.parameters.contains("\"due_date\"")
+        let view = "?q=old&sort=name&per_page=25&group=status&filter_status=Done&page=3"[1..].clone()
+        let url = sentence_view(app, r, s, fields, view, chosen("{\"filters\":{\"priority\":\"High\",\"due_date\":{\"max\":\"2026-12-31\"}}}"))?
+        let .Ok(address) = url else { fail marrow.Error.Invalid }
+        assert address.starts_with("/admin/tasks?") && address.contains("filter_priority=High") && address.contains("2026-12-31")
+        assert address.contains("per_page=25") && address.contains("group=status") && address.contains("sort=name")
+        assert !address.contains("old") && !address.contains("filter_status") && !address.contains("page=3")
+        // The list opens there with the filters filled in.
+        let list = panel_body(served(mut app, s, "/admin/tasks", false, panel_values(address.split("?")[1].clone())))
+        assert list.contains("value=\"2026-12-31\"") && list.contains("action=\"/admin/tasks/ask\"")
+
+        for bad in [
+            "{\"filters\":{\"priority\":\"Enormous\"}}", "{\"filters\":{\"owner\":\"1\"}}", "{\"filters\":{\"due_date\":{\"max\":\"tomorrow\"}}}",
+            "{\"filters\":{}}", "{}", "[]", "7", "{\"sort\":\"password\"}", "{\"delete\":true}",
+        ] {
+            assert sentence_view(app, r, s, fields, "", chosen(bad))? is .Err(_)
+        }
+        assert sentence_view(app, r, s, fields, "", chosen("{\"filters\":{\"priority\":[\"Low\",\"High\"]}}"))? == .Err("The filter for Priority did not get a value it can use. Describe it another way.")
+        let .Ok(several) = sentence_view(app, r, s, fields, "", chosen("{\"filters\":{\"status\":[\"To do\",\"In progress\"]}}"))? else { fail marrow.Error.Invalid }
+        assert several.contains("filter_status.0=To") && several.contains("filter_status.1=In")
+        for reply in [
+            assistant_reply("gemini", calls("delete_record", "{\"id\":1}")), assistant_reply("gemini", says("There is no such column.")),
+            ModelReply { problem: "The key was refused." },
+        ] {
+            assert sentence_view(app, r, s, fields, "", reply)? is .Err(_)
+        }
+    }
+}
+
+test "a sentence needs a key and the list, waits, and never changes data" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = seeded_app(demo_panel(), demo_data())?
+        let s = asker("Viewer")
+        let before = [(row.id, row.revision) for row in rows(app, "tasks")?]
+        assert !panel_body(served(mut app, Session { assistant: false, ..s.clone() }, "/admin/tasks", false, [])).contains("/admin/tasks/ask")
+        assert served(mut app, s, "/admin/tasks/ask", true, panel_values("text=done")).status == 404
+        app.assistant.config = provider_config("gemini")
+        for text in ["", "+", "${std.text.join([ "words+" for _ in 0..60 ], "")}"] {
+            assert served(mut app, s, "/admin/tasks/ask", true, panel_values("text=$text")).status == 422
+        }
+        assert app.assistant.next_job().is_none()
+        for (reply, status) in [(chosen("{\"filters\":{\"priority\":\"High\"}}"), 303u16), (assistant_reply("gemini", says("No <b>column</b> says that.")), 422u16)] {
+            assert (served(mut app, s, "/admin/tasks/ask", true, panel_values("text=urgent+%3Cb%3E")).header("Location") ?? "") == "/admin/tasks/ask"
+            let wait = served(mut app, s, "/admin/tasks/ask", false, [])
+            assert wait.header("Refresh").is_some() && panel_body(wait).contains("urgent &lt;b&gt;")
+            // Neither another session nor another list picks it up.
+            assert (served(mut app, asker("Viewer", 2), "/admin/tasks/ask", false, []).header("Location") ?? "") == "/admin/tasks"
+            let .Some(job) = app.assistant.next_job() else { fail NotFound {} }
+            assert job.body.contains("set_filters") && !job.body.contains("update_record")
+            app.assistant.deliver(job, reply.clone())
+            let end = served(mut app, s, "/admin/tasks/ask", false, [])
+            assert end.status == status
+            if status == 422 {
+                let html = panel_body(end)
+                assert html.contains("No &lt;b&gt;column&lt;/b&gt; says that.") && html.contains("value=\"urgent &lt;b&gt;\"") && html.contains("aria-invalid=\"true\"")
+            } else { assert (end.header("Location") ?? "").contains("filter_priority=High") }
+            assert (served(mut app, s, "/admin/tasks/ask", false, []).header("Location") ?? "") == "/admin/tasks"
+        }
+        // A role without the list has no such page, and silence ends.
+        let _ = served(mut app, s, "/admin/tasks/ask", true, panel_values("text=urgent"))
+        assert panel_body(served(mut app, Session { now: "2027-01-01T08:01:01Z", ..s.clone() }, "/admin/tasks/ask", false, [])).contains("took too long")
+        let at = app.panel.resources.find_index({ r => r.slug == "tasks" }) ?? 0
+        app.panel.resources[at].policy = .Some(policy().allow_all("Administrator"))
+        for post in [true, false] { assert served(mut app, s, "/admin/tasks/ask", post, panel_values("text=urgent")).status == 403 }
+        assert [(row.id, row.revision) for row in rows(app, "tasks")?] == before
+    }
+}

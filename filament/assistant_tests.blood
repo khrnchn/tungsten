@@ -427,7 +427,7 @@ test "a conversation ends with its session" {
         let enter_as: fn(str) -> str = { name => "email=$name%40example.com&password=correct+horse+battery" }
         let admin = cookie_pair(exchange(state, "POST", "/login", "", enter_as("administrator")), "filament_9000")
         let token = csrf_of(exchange(state, "GET", "/admin", admin, "").body)
-        // Without a key there is no link and no page.
+        // Without a key there is no link, no page and no sentence.
         assert !exchange(state, "GET", "/admin/posts", admin, "").body.contains("/admin/assistant")
         assert exchange(state, "GET", "/admin/assistant", admin, "").status == 404
         state.with { mut run => run.app.assistant.config = provider_config("gemini") }
@@ -438,8 +438,10 @@ test "a conversation ends with its session" {
             let me = cookie_pair(exchange(state, "POST", "/login", "", enter_as("editor")), "filament_9000")
             let csrf = csrf_of(exchange(state, "GET", "/admin", me, "").body)
             assert exchange(state, "POST", "/admin/assistant", me, "csrf=$csrf&do=ask&text=Private+question").status == 303
+            assert exchange(state, "POST", "/admin/posts/ask", me, "csrf=$csrf&text=drafts").status == 303
             assert exchange(state, "GET", "/admin/assistant", me, "").body.contains("Private question")
             assert !exchange(state, "GET", "/admin/assistant", admin, "").body.contains("Private question")
+            assert state.with { mut run => run.app.assistant.sentences.len() } == 1
             let own = "csrf=$csrf&name=Ed&email=editor%40example.com&current=correct+horse+battery&password=another+long+one&confirmation=another+long+one"
             let done = match ending {
                 "/logout" => exchange(state, "POST", ending, me, "csrf=$csrf"),
@@ -449,6 +451,7 @@ test "a conversation ends with its session" {
             assert done.status == 303
             // Only the conversation of the administrator is left.
             assert state.with { mut run => run.app.assistant.conversations.len() } == 1
+            assert state.with { mut run => run.app.assistant.sentences.is_empty() }
             assert exchange(state, "GET", "/admin/assistant", me, "").location == "/login"
             if ending == "/admin/profile" {
                 let next = cookie_pair(done, "filament_9000")

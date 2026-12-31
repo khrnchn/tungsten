@@ -1,0 +1,140 @@
+namespace filament
+
+const SENTENCE_LENGTH: u64 = 300
+const SENTENCE_TIME: i64 = 60
+const SENTENCE_OPTIONS: u64 = 60
+
+// A description of records that waits to become the filters of a list.
+priv struct Sentence {
+    account: u64
+    role: str
+    slug: str
+    text: str
+    // The list it was written on, as the query of its address.
+    view: str
+    run: u64
+    deadline: i64
+    reply: Option<ModelReply> = .None
+}
+
+/// The input above a list. `inputs` are its hidden ones: the token and the view.
+priv fn sentence_form(base: str, inputs: str, text: str, error: str) -> str {
+    let (state, about, message) = if error.is_empty() { ("", "", "") } else {
+        (" fi-invalid", " aria-invalid=\"true\" aria-describedby=\"sentence-error\"", "<p id=\"sentence-error\" role=\"alert\" class=\"fi-fo-field-wrp-error-message\">${esc(error)}</p>")
+    }
+    "<form method=\"post\" action=\"${esc(base)}/ask\" class=\"fi-fo-field\" style=\"margin-bottom: 1rem\">$inputs<label class=\"fi-sr-only\" for=\"sentence\">Describe the records to show</label><div class=\"fi-fo-field-content-col\"><div class=\"fi-input-wrp$state\"><div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-inline\">${icon("m-sparkles")}</div><div class=\"fi-input-wrp-content-ctn\"><input class=\"fi-input fi-input-has-inline-prefix\" id=\"sentence\" name=\"text\" autocomplete=\"off\" required maxlength=\"$SENTENCE_LENGTH\" placeholder=\"Describe the records to show\" value=\"${esc(text)}\"$about></div><div class=\"fi-input-wrp-suffix\"><button class=\"${table_colors("primary", "link")}fi-link fi-size-sm\">Set filters</button></div></div>$message</div></form>"
+}
+
+/// Turn a sentence into the filters of a list. POST takes it, and GET waits for
+/// the provider and then opens the list. This only ever reads.
+priv fn sentence_page(mut a: Assistant, app: Application, r: Resource, s: Session, post: bool, params: Map<str, str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
+    if !a.config.ready() { return problem(app.panel, s, 404, "The assistant is not set up.") }
+    let now: i64 = if (try std.time.parse_rfc3339(s.now)).ok() is .Some(at) { at.ns / 1000000000 } else { 0 }
+    let fields = schema(app, r, s)?
+    if post {
+        let text = (params.get("text") ?? "").trim()
+        let view = params.get("view") ?? ""
+        let error = if text.is_empty() { "Describe the records to show." }
+            else if std.text.char_count(text) > SENTENCE_LENGTH { "Use at most $SENTENCE_LENGTH characters." } else { "" }
+        if !error.is_empty() { return sentence_answer(app, r, s, view, text, error) }
+        a.last_id += 1
+        let (rules, tool) = sentence_request(app, r, s, fields)?
+        a.jobs.retain { job => job.session != s.id || job.step > 0 }
+        a.jobs.push(AssistantJob { session: s.id, run: a.last_id, step: 0, body: assistant_body(a.config, rules, [tool], [AssistantTurn { kind: .Person, text: text.clone() }]) })
+        if a.sentences.len() >= CONVERSATIONS { let _ = a.sentences.shift_remove(a.sentences.keys_view()[0]) }
+        a.sentences.insert(s.id, Sentence { account: s.account.id, role: s.account.role.clone(), slug: r.slug.clone(), text, view, run: a.last_id, deadline: now + SENTENCE_TIME })
+        return redirect("${r.base()}/ask")
+    }
+    let .Some(asked) = a.sentences.remove(s.id) else { return redirect(r.base()) }
+    if asked.account != s.account.id || asked.role != s.account.role || asked.slug != r.slug { return redirect(r.base()) }
+    let reply = asked.reply.clone() ?? {
+        if now <= asked.deadline {
+            a.sentences.insert(s.id, asked.clone())
+            let wait = page_section(asked.text, "Setting the filters...", "", "<div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"${r.base()}\">Cancel</a></div>")
+            return page(200, shell(app.panel, s, r.slug, r.plural, "", "<div role=\"status\">$wait</div>", [("Filters", "")])).with_header("Refresh", "1")
+        }
+        ModelReply { problem: "The answer took too long. Try again." }
+    }
+    match sentence_view(app, r, s, fields, asked.view, reply)? {
+        .Ok(url) => redirect(url),
+        .Err(why) => sentence_answer(app, r, s, asked.view, asked.text, why),
+    }
+}
+
+priv fn sentence_answer(app: Application, r: Resource, s: Session, view: str, text: str, error: str) -> http.Response {
+    let form = sentence_form(r.base(), "${hidden("csrf", s.csrf)}${hidden("view", view)}", text, error)
+    let back = "<a class=\"${btn("gray")}\" href=\"${r.base()}\">Back to ${esc(std.text.lower(r.plural))}</a>"
+    page(422, shell(app.panel, s, r.slug, r.plural, back, form, [("Filters", "")]))
+}
+
+// The arguments are those of table_arguments, limited to the columns of this list.
+priv fn sentence_request(app: Application, r: Resource, s: Session, fields: Vec<Field>) -> (str, AssistantTool)
+    needs { sql.Db } fails { marrow.Error } {
+    let filters: Vec<str> = []
+    let sorts: Vec<str> = []
+    let search = ""
+    for c in r.columns {
+        let name = std.json.encode(c.name)
+        if c.can_sort { sorts.push(name.clone()) }
+        if c.can_search { search = ",\"search\":{\"type\":\"string\",\"description\":\"Words to find in the text of the records. Only for names and words that no filter covers.\"}" }
+        if !c.can_filter { continue }
+        let about = std.json.encode(c.label)
+        let range = "\"type\":\"object\",\"properties\":{\"min\":{\"type\":\"string\"},\"max\":{\"type\":\"string\"}}"
+        filters.push("$name:{\"description\":$about,${match c.filter_kind {
+            .Ternary => "\"type\":\"boolean\"",
+            .Number | .Date => range,
+            .Select | .Multiple => {
+                let labels: Vec<str> = []
+                for choice in table_choices(visible(app, r, s), c, fields, [])? {
+                    if !choice.label.is_empty() && !labels.contains(choice.label) { labels.push(choice.label.clone()) }
+                }
+                let one = if labels.is_empty() || labels.len() > SENTENCE_OPTIONS { "\"type\":\"string\"" } else { "\"type\":\"string\",\"enum\":${std.json.encode(labels)}" }
+                if c.filter_kind == .Select { one } else { "\"type\":\"array\",\"items\":{$one}" }
+            },
+        }}}")
+    }
+    let order = if sorts.is_empty() { "" } else { ",\"sort\":{\"type\":\"string\",\"enum\":[${std.text.join(sorts, ",")}]},\"direction\":{\"type\":\"string\",\"enum\":[\"asc\",\"desc\"]}" }
+    let rules = "You set the filters of the list \"${r.plural}\" in an admin panel. The user describes the records to show. Call set_filters once with the filters that show exactly those.\n"
+    rules.push("- The time is ${s.now}. Write dates as 2027-01-31. Both ends of a range are included, so leave out the end that does not matter.\n")
+    rules.push("- Every filter must match. A list of values matches any of them, and a filter for one value takes only one. Overdue means that the due date is before today and the work is not finished.\n")
+    rules.push("- Leave out whatever the user did not ask for. If these filters cannot say what the user wants, do not call the function. Say in one short sentence, in the language of the user, what is missing.\n")
+    (rules, AssistantTool {
+        name: "set_filters", about: "Show the matching records.",
+        parameters: "{\"type\":\"object\",\"properties\":{\"filters\":{\"type\":\"object\",\"properties\":{${std.text.join(filters, ",")}}}$search$order}}",
+    })
+}
+
+/// The address of the list with the filters the model chose, or why there is
+/// none. It keeps the columns, grouping and page size of the list it came from.
+priv fn sentence_view(app: Application, r: Resource, s: Session, fields: Vec<Field>, view: str, reply: ModelReply)
+    -> Result<str, str> needs { sql.Db } fails { marrow.Error } {
+    let unusable = "This did not become a filter. Name the columns and values to look for."
+    if !reply.problem.is_empty() { return .Err(reply.problem.clone()) }
+    if reply.calls.is_empty() { return .Err(shortened(reply.text.trim(), 300)) }
+    let call = reply.calls[0]
+    if reply.calls.len() > 1 || call.name != "set_filters" || call.arguments.len() > TOOL_ARGUMENTS || (try std.json.Value.parse(call.arguments)).ok().is_none() { return .Err(unusable) }
+    let chosen = match table_arguments(r.columns, std.json.Cursor.new(call.arguments)) {
+        .Ok(accepted) => accepted.clone(),
+        .Err(path) => {
+            for c in r.columns { if path.starts_with("arguments.filters.${c.name}") { return .Err("The filter for ${c.label} did not get a value it can use. Describe it another way.") } }
+            return .Err(unusable)
+        },
+    }
+    let params = params_of(std.bytes.of_str(view)) ?? []
+    for key in params.keys() {
+        let kept = key == "per_page" || key == "group" || key == "group_dir" || key.starts_with("hide_") || (!chosen.contains("sort") && (key == "sort" || key == "dir"))
+        if !kept { let _ = params.remove(key) }
+    }
+    for key in chosen.keys_view() { params.insert(key.clone(), chosen.get(key) ?? "") }
+    let state = table_state(r.columns, fields, params)
+    if state.filters.is_empty() && state.search.is_empty() && !chosen.contains("sort") { return .Err(unusable) }
+    for f in state.filters {
+        if f.column.filter_kind != .Select && f.column.filter_kind != .Multiple { continue }
+        let choices = table_choices(visible(app, r, s), f.column, fields, [])?
+        for value in f.values {
+            if !choices.any({ choice => choice.value == value }) { return .Err("${f.column.label} has no option \"${shortened(value, 100)}\".") }
+        }
+    }
+    .Ok(table_url(r.base(), state, 1, state.sort, state.descending))
+}

@@ -9,6 +9,8 @@ pub struct TableAccess {
     // A titled table shows its own header with these trusted links.
     pub heading: str = ""
     pub tools: str = ""
+    // Offer to describe the records in words. The resource must answer at /ask.
+    pub sentence: bool = false
     pub singular: str = "record"
     pub plural: str = "records"
 }
@@ -256,7 +258,9 @@ pub fn render_table(
     }
     let view = table_url("", page, page.page, page.sort, page.descending)[1..].clone()
     let hidden_inputs = "<input name=\"csrf\" type=\"hidden\" value=\"${esc(csrf)}\">${hidden("view", view)}"
-    html.push("</form><div class=\"$frame\">")
+    html.push("</form>")
+    if access.sentence { html.push(sentence_form(base, hidden_inputs, "", "")) }
+    html.push("<div class=\"$frame\">")
     html.push(if bulk { "<form class=\"fi-ta-main\" method=\"post\">$hidden_inputs" } else { "<div class=\"fi-ta-main\">" })
     html.push("$top${table_indicators(cols, page, base)}<div class=\"fi-ta-content-ctn\"><table class=\"fi-ta-table\" aria-label=\"${esc(plural)}\">")
     let visible: Vec<Column> = []

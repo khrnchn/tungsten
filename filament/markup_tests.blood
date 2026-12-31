@@ -59,7 +59,7 @@ priv fn sample_pages() -> Vec<str> needs { sql.Db } fails { marrow.Error, std.sy
     for path in ["/admin/tasks/12/history", "/admin/tasks/12/history/2", "/admin/tasks/trash", "/admin/notifications"] {
         out.push(panel_body(served(mut app, admin, path, false, [])))
     }
-    // The assistant while it waits, and with an answer, a proposal and a problem.
+    // The assistant while it waits, and with an answer, a proposal, a problem and a wrong sentence.
     app.assistant.config = provider_config("gemini")
     let s = asker("Administrator")
     out.push(panel_body(served(mut app, s, "/admin/assistant", false, [])))
@@ -74,6 +74,10 @@ priv fn sample_pages() -> Vec<str> needs { sql.Db } fails { marrow.Error, std.sy
         out.push(panel_body(served(mut app, s, "/admin/assistant", false, [])))
     }
     out.push(panel_body(served(mut app, s, "/admin/assistant", true, panel_values("do=ask&text="))))
+    out.push(panel_body(served(mut app, s, "/admin/tasks", false, [])))
+    out.push(panel_body(served(mut app, s, "/admin/tasks/ask", true, panel_values("text="))))
+    let _ = served(mut app, s, "/admin/tasks/ask", true, panel_values("text=Late"))
+    out.push(panel_body(served(mut app, s, "/admin/tasks/ask", false, [])))
     let fields: Vec<Field> = []
     let errors: Map<str,str> = []
     for kind in ["text", "email", "url", "tel", "password", "number", "range", "date", "time", "datetime-local", "color", "toggle", "checkbox", "textarea", "markdown", "tags"] {

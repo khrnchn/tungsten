@@ -61,6 +61,7 @@ priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let access = TableAccess {
         writable: r.offers(s, .Edit), deletable: r.offers(s, .Delete), exportable: r.offers(s, .Export), bulk: bulk_buttons(r, s),
+        sentence: s.assistant && r.columns.any({ c => c.can_filter || c.can_search }),
         singular: r.singular.clone(), plural: r.plural.clone(),
     }
     let content = render_table(visible(app, r, s), r.columns, params, r.base(), s.csrf, access, schema(app, r, s)?)?

@@ -106,7 +106,7 @@ priv fn task_resource() -> Resource {
             column("name", "Task").searchable().sortable().limit(60).editable(),
             column("project_id", "Project").searchable().filterable().groupable(),
             column("priority", "Priority").badge().tone("High", "danger").tone("Medium", "info").filterable().groupable(),
-            column("status", "Status").badge().filterable().groupable(),
+            column("status", "Status").badge().multi_filter().groupable(),
             column("hours", "Estimate").numeric().suffix(" h").sortable().summarize(),
             column("due_date", "Due date").sortable().date("%d %b %Y").date_filter(),
         ],

@@ -31,18 +31,21 @@ cd tungsten
 make run
 ```
 
-Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one account per role and prints their passwords in the terminal, once. They go with the demo data in `.build/panel.db`. Delete that file to start again with new ones.
+Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one account per role and prints their passwords in the terminal, once. They go with the demo data in `.build/panel.db`. Delete that file and the folder `.build/panel.db.uploads` to start again with new ones.
 
 | Variable | What it sets |
 | --- | --- |
 | `FILAMENT_ADMIN_KEY` | Setup key for the first administrator, see below. One is made up and printed if this is empty |
 | `FILAMENT_PORT` | Port, 8789 by default |
 | `FILAMENT_DATA` | Path of the SQLite database |
+| `FILAMENT_UPLOADS` | Folder of uploaded files, the database path with `.uploads` added by default |
 | `FILAMENT_SEED` | Set to `0` to start without demo data and demo accounts |
 | `FILAMENT_AI_KEY` | Key of your AI provider. Without one the assistant is off |
 | `FILAMENT_AI_PROVIDER` | `gemini`, `anthropic` or `openai`, `gemini` by default. `openai` also covers servers that speak its chat completions format |
 | `FILAMENT_AI_MODEL` | Model to ask. Only `openai` has no default |
 | `FILAMENT_AI_URL` | Address to post requests to, if it is not the provider's own. It must use HTTPS |
+
+The database stores the names of uploaded files, and the folder holds the files themselves. To back up, stop the panel and copy the database and that folder together. Restore both from the same copy: the panel deletes files at the start that no record names.
 
 ## Accounts and roles
 
@@ -101,9 +104,9 @@ app.schema.query("projects").filter("status", "Active").between("budget", "5000"
 
 ## What works
 
-- **Tables:** search, sort, filters, grouping, totals, inline editing, column types, paging and CSV export
-- **Forms:** tabs, sections, repeaters, tags, multi-selects, markdown, fields that depend on other fields, and validation on the server
-- **Actions:** custom actions that ask for input, bulk actions, replicate and CSV import
+- **Tables:** search, sort, filters, grouping, totals, inline editing, column types, paging, and CSV or Excel export with the columns you choose
+- **Forms:** tabs, sections, repeaters, tags, multi-selects, markdown, file and image uploads, fields that depend on other fields, and validation on the server
+- **Actions:** custom actions that ask for input, bulk actions, replicate, and import from CSV or Excel with a preview
 - **Resources:** relation tables with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
 - **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
@@ -111,7 +114,7 @@ app.schema.query("projects").filter("status", "Active").between("budget", "5000"
 - **Panel:** notifications, navigation groups and badges, accent color, light and dark themes, and search across all resources
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
-Not here yet: file uploads, a rich text editor, nested repeaters, password reset by email, two-factor sign-in, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
+Not here yet: a rich text editor, nested repeaters, password reset by email, two-factor sign-in, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
 
 ## Before you use it
 

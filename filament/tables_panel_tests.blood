@@ -198,3 +198,17 @@ test "list arguments translate each filter kind" {
     let bad = table_arguments(filter_cols(), std.json.Cursor.new("{\"filters\":{\"due\":{\"max\":\"soon\"}}}"))
     assert bad.err() == .Some("arguments.filters.due.max")
 }
+
+test "the data endpoint needs the same ability as the export" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        let items = app.panel.resources[1].clone()
+        items.scope_key = ""
+        items.policy = .Some(policy().allow("Editor", [.List, .View]).allow("Viewer", [.List, .View, .Export]))
+        app.panel.resources[1] = items
+        for path in ["/admin/items/export", "/admin/items/data"] {
+            assert served(mut app, panel_actor("Editor"), path, false, []).status == 403
+            assert served(mut app, panel_actor("Viewer"), path, false, []).status == 200
+        }
+    }
+}

@@ -504,7 +504,10 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
         app.assistant = move assistant
         return response?
     }
-    if key == "data" && !post && parts.len() == 4 { return table_data(app,r,s,params)? }
+    if key == "data" && !post && parts.len() == 4 {
+        if !r.offers(s, .Export) { return denied(app.panel,s) }
+        return table_data(app,r,s,params)?
+    }
     if key == "create" && parts.len() == 4 {
         if !r.offers(s, .Create) { return denied(app.panel,s) }
         let row = marrow.Record { id: 0, revision: 0, values: [] }

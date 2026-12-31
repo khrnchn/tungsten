@@ -89,12 +89,17 @@ priv fn workbook(title: str, cols: Vec<Column>, fields: Vec<Field>, rows: Vec<ma
                 }
             }
             let units: u64 = 0
+            let shown = ""
             for ch in text.chars() {
+                // XML has no way to write these, not even escaped.
+                if ch == 0xfffe || ch == 0xffff || (ch < 32 && ch != 9 && ch != 10 && ch != 13) { continue }
                 units += if ch > 65535 { 2 } else { 1 }
-                if units > 32767 || ch == 0xfffe || ch == 0xffff || (ch < 32 && ch != 9 && ch != 10 && ch != 13) { fail .Malformed }
+                if units > 32767 { fail .Malformed }
+                std.text.push_char(mut shown, ch)
             }
+            if shown.is_empty() { continue }
             sheet.push_str("<c r=\"$ref\" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
-            xml.escape_text(mut sheet, text)
+            xml.escape_text(mut sheet, shown)
             sheet.push_str("</t></is></c>")
         }
         sheet.push_str("</row>")

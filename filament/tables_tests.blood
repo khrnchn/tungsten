@@ -362,3 +362,22 @@ test "Summary rows name the page and the whole list only when they differ" {
         assert whole.contains("Summary") && !whole.contains("This page") && !whole.contains("All posts") && whole.contains("14.00")
     }
 }
+
+test "collapsible day groups summarize filtered records beyond the page" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let data: Vec<marrow.Record> = [
+            sample_row(1,"Test","2027-01-01T08:00","3"),
+            sample_row(2,"Test","2027-01-01T12:00","5"),
+            sample_row(3,"Test","2027-01-01T15:00","7"),
+            sample_row(4,"Test","2027-01-02T10:00","10"),
+            sample_row(5,"Other","2027-01-01T14:00","100"),
+        ]
+        let cols = sample_cols()
+        cols[1] = column("status","When").group_by_day()
+        let html = render_table(sample(data)?,cols,panel_values("q=test&group=status&per_page=2&page=2"),"/x","",TableAccess {})?
+        assert html.split("<details open data-collapse>").len() == 3
+        assert html.contains(">When: 2027-01-01</h2>") && html.contains(">When: 2027-01-02</h2>")
+        assert html.contains(">15.00</span>") && html.contains(">10.00</span>") && html.contains(">25.00</span>")
+        assert !html.contains("115.00") && html.contains("Showing 3 to 4 of 4 results")
+    }
+}

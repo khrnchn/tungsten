@@ -1,0 +1,64 @@
+namespace filament
+
+// A move names just two records. The server reconstructs the permutation of
+// the whole visible list and checks that its order and revisions still match.
+priv fn reorder_records(mut app: Application, r: Resource, s: Session, post: bool, params: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
+    if r.order_column.is_empty() { return http.Response.status(404) }
+    if !r.offers(s,.Edit) { return denied(app.panel,s) }
+    let rows = visible(app,r,s).sort(r.order_column).sort("id").get()?
+    let path = "${r.base()}/reorder"
+    let snapshot = "$path\n"
+    for row in rows { snapshot.push("${row.id}:${row.revision}\n") }
+    let stamp = digest(snapshot)
+    if post {
+        if params.lookup("order") != .Some(stamp.clone()) { return failed_write(app.panel,s,.Conflict) }
+        let move_to = (params.get("move") ?? "").split(":")
+        if move_to.len() != 2 { return http.Response.status(400) }
+        let .Some(from) = rows.find_index({ row => "${row.id}" == move_to[0] }) else { return http.Response.status(400) }
+        let .Some(to) = rows.find_index({ row => "${row.id}" == move_to[1] }) else { return http.Response.status(400) }
+        if from == to { return http.Response.status(400) }
+        let item = rows.remove(from) ?? { fail .Invalid }
+        let id = item.id
+        rows.insert(to,move item) ?? { fail .Invalid }
+        let writes: Vec<marrow.Write> = []
+        for i in 0..rows.len() {
+            let row = rows[i]
+            let position = "${i + 1}"
+            if row.values.lookup(r.order_column) == .Some(position.clone()) { continue }
+            if !r.can(s,.Edit,row) { return denied(app.panel,s) }
+            let changed = row.clone()
+            changed.values.insert(r.order_column.clone(),position)
+            if !r.can(s,.Edit,changed) { return denied(app.panel,s) }
+            writes.push(marrow.Write {
+                table: r.slug.clone(), id: row.id, revision: row.revision,
+                values: changed.values.clone(), actor: s.account.email.clone(), at: s.now.clone(),
+            })
+        }
+        let _ = app.schema.save_all(writes) catch { e => return failed_write(app.panel,s,e) }
+        return finish(mut app,"saved","${record_title(r,rows[to])} moved to position ${to + 1} of ${rows.len()}.","$path#record-$id")
+    }
+    let tools = "<a class=\"${btn("primary")}\" href=\"${r.base()}?configured=1&amp;sort=${r.order_column}\">Finish reordering records</a>"
+    let html = "<div class=\"fi-ta fi-ta-reordering\"><div class=\"fi-ta-ctn\"><form class=\"fi-ta-main\" data-reorder method=\"post\" action=\"$path\">${hidden("csrf",s.csrf)}${hidden("order",stamp)}"
+    html.push("<div class=\"fi-ta-reorder-indicator\" role=\"status\"><span>Drag and drop the records into order.</span> Use the up and down buttons to move one position.</div>")
+    html.push("<div class=\"fi-ta-content-ctn\"><table class=\"fi-ta-table\" aria-label=\"${esc(r.plural)}\"><tbody class=\"fi-ta-records\">")
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let title = esc(record_title(r,row))
+        let editable = r.can(s,.Edit,row)
+        let drag = if editable { " draggable=\"true\"" } else { "" }
+        html.push("<tr id=\"record-${row.id}\" tabindex=\"-1\" class=\"fi-ta-row\" data-position=\"${row.id}\"$drag><td class=\"fi-ta-cell\">")
+        if editable {
+            html.push("<span class=\"fi-ta-reorder-handle fi-icon-btn\" aria-hidden=\"true\"><svg class=\"fi-icon fi-size-md\" viewBox=\"0 0 20 20\" stroke=\"currentColor\" stroke-width=\"1.5\"><path d=\"M3 7h14M3 13h14\"/></svg></span>")
+        }
+        html.push("</td><td class=\"fi-ta-cell\"><span class=\"fi-ta-text fi-size-sm\">$title</span><span class=\"fi-sr-only\" id=\"position-$i\">$title, position ${i + 1} of ${rows.len()}.</span></td><td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\">")
+        for direction in ["up","down"] {
+            let target = if direction == "up" { if i == 0 { i } else { i - 1 } } else { std.num.min(i + 1,rows.len() - 1) }
+            let off = if !editable || target == i || !r.can(s,.Edit,rows[target]) { " disabled" } else { "" }
+            html.push("<button class=\"fi-icon-btn fi-size-md\" name=\"move\" value=\"${row.id}:${rows[target].id}\" aria-label=\"Move $title $direction\" aria-describedby=\"position-$i\" data-table-reorder-direction=\"$direction\"$off>${icon("m-chevron-$direction")}</button>")
+        }
+        html.push("</div></td></tr>")
+    }
+    html.push("</tbody></table></div></form></div></div>")
+    page(200,shell(app.panel,s,r.slug,"Reorder records",tools,html,[("Reorder records","")]))
+}

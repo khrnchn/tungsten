@@ -14,6 +14,11 @@ pub struct Action {
     pub danger: bool = false
     pub when_key: str = ""
     pub when_value: str = ""
+    pub symbol: str = ""
+    pub color: str = "gray"
+    pub hint: str = ""
+    pub hidden_if: Option<(str,str)> = .None
+    pub disabled_if: Option<(str,str)> = .None
     pub for_selection: bool = false
 }
 
@@ -36,6 +41,21 @@ pub fn Action.destructive(move a: Action) -> Action { Action { danger: true, ..a
 pub fn Action.admin_only(move a: Action) -> Action { Action { admins_only: true, ..a } }
 pub fn Action.bulk(move a: Action) -> Action { Action { for_selection: true, ..a } }
 
+pub fn Action.icon(move a: Action, name: str) -> Action { Action { symbol: name.clone(), ..a } }
+pub fn Action.tone(move a: Action, color: str) -> Action { Action { color: color.clone(), ..a } }
+pub fn Action.tooltip(move a: Action, hint: str) -> Action { Action { hint: hint.clone(), ..a } }
+pub fn Action.hidden_when(move a: Action, key: str, value: str) -> Action {
+    Action { hidden_if: .Some((key.clone(),value.clone())), ..a }
+}
+pub fn Action.disabled_when(move a: Action, key: str, value: str) -> Action {
+    Action { disabled_if: .Some((key.clone(),value.clone())), ..a }
+}
+
+priv fn disabled(a: Action, row: marrow.Record) -> bool {
+    let .Some(rule) = a.disabled_if else { return false }
+    (row.values.get(rule.0) ?? "") == rule.1
+}
+
 /// Offer the action only while the record holds this value.
 pub fn Action.only_when(move a: Action, key: str, value: str) -> Action {
     a.when_key = key.clone()
@@ -49,6 +69,7 @@ pub fn Action.changes(a: Action) -> Map<str,str> {
 }
 
 priv fn applies(a: Action, row: marrow.Record) -> bool {
+    if a.hidden_if is .Some(rule) && (row.values.get(rule.0) ?? "") == rule.1 { return false }
     if !a.when_key.is_empty() && (row.values.get(a.when_key) ?? "") != a.when_value { return false }
     if !a.inputs.is_empty() { return true }
     let changes = a.changes()
@@ -60,6 +81,11 @@ priv fn applies(a: Action, row: marrow.Record) -> bool {
 
 priv fn valid_action(a: Action, names: Set<str>) -> bool {
     let changes = a.changes()
+    if !a.symbol.is_empty() && icon_shape(a.symbol).is_empty() { return false }
+    if !["gray","primary","success","danger","info","warning"].to_vec().contains(a.color) { return false }
+    for rule in [a.hidden_if.clone(),a.disabled_if.clone()] {
+        if rule is .Some(pair) && !names.contains(pair.0) { return false }
+    }
     if changes.is_empty() && a.inputs.is_empty() { return false }
     for key in changes.keys_view() {
         if !names.contains(key) { return false }
@@ -128,10 +154,13 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     }
     // An action may leave the state that its own rule asks for.
     if !r.can(s, if event == "action" { Ability.View } else { ability }, updated) { return denied(app.panel, s) }
+    let creating_another = event == "created" && params.lookup("@another") == .Some("1")
     let saved = app.schema.save(r.slug, row.id, row.revision, updated.values, s.account.email, s.now) catch {
         e => return failed_write(app.panel, s, e),
     }
-    finish(mut app, event, "${r.singular} #${saved.id}", "${r.base()}/${saved.id}")
+    let result = finish(mut app, event, "${r.singular} #${saved.id}", "${r.base()}/${saved.id}")
+    if creating_another { return redirect("${r.base()}/create") }
+    result
 }
 
 /// The classes of a button. The shades follow Filament's own contrast rules for its default palettes.
@@ -188,10 +217,12 @@ priv fn modal(m: Modal) -> str {
     out
 }
 
-priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<marrow.Record>) -> http.Response {
+priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<marrow.Record>, scope: str = "") -> http.Response {
     let inputs = hidden("csrf",s.csrf)
+    inputs.push(scope)
     let list = ""
     for row in selection {
+        if !scope.is_empty() { break }
         inputs.push(hidden("row_${row.id}", "${row.revision}"))
         list.push("<li class=\"fi-in-text-item fi-size-sm\">${esc(record_title(r,row))}</li>")
     }
@@ -199,7 +230,8 @@ priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<mar
         target: "${r.base()}/bulk/delete", cancel: r.base(), inputs, danger: true, symbol: "trash",
         heading: if selection.len() == 1 { "Delete ${record_title(r,selection[0])}" } else { "Delete selected ${r.plural}" },
         description: if r.soft_delete { "Move these records to the trash?" } else { "Delete these records permanently?" },
-        content: if selection.len() == 1 { "" } else { "<ul class=\"fi-in-text fi-bulleted\">$list</ul>" },
+        eyebrow: if scope.is_empty() { "" } else { "${selection.len()} matching records" },
+        content: if !scope.is_empty() || selection.len() == 1 { "" } else { "<ul class=\"fi-in-text fi-bulleted\">$list</ul>" },
         submit: "Confirm deletion",
     })
     page(200, shell(panel, s, r.slug, "Delete selection", "", form))
@@ -209,12 +241,30 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let ability: Ability = if step == "export" { .Export } else { .Delete }
     if !r.offers(s, ability) { return denied(app.panel,s) }
+    let chosen = params.clone()
+    let all = params.contains("@all")
+    let export = step == "export"
+    let confirmed = step == "delete" || (export && params.contains("@confirm"))
+    if all {
+        let query = visible(app,r,s)
+        let target = if export { "${r.base()}/bulk/export" } else { "${r.base()}/bulk/delete" }
+        if across_pages(mut app,r,s,query,r.columns,target,ability,confirmed,mut chosen,{ _ => true })? is .Some(response) { return response }
+        if export {
+            if confirmed { return csv_download(app,r,s,params_of(std.bytes.of_str(chosen.get("@scope") ?? "")) ?? [])? }
+            let form = modal(Modal {
+                target, cancel: r.base(), inputs: "${hidden("csrf",s.csrf)}${selection_inputs(chosen)}",
+                heading: "Export ${chosen.get("@all") ?? ""} matching records?", submit: "Export selected",
+            })
+            return page(200,shell(app.panel,s,r.slug,"Export selected","",form))
+        }
+    }
     let selected: Vec<marrow.Record> = []
-    for key in params.keys_view() {
+    for key in chosen.keys_view() {
+        if all && key.starts_with("@") { continue }
         if key == "csrf" || key == "view" { continue }
         if !key.starts_with("row_") { return http.Response.status(400) }
         let id = std.num.parse_u64(key[4..]) ?? 0
-        let v = std.num.parse_u64(params.get(key) ?? "") ?? 0
+        let v = std.num.parse_u64(chosen.get(key) ?? "") ?? 0
         if key != "row_$id" || id == 0 { return http.Response.status(400) }
         let .Some(row) = app.schema.query(r.slug).find(id)? else { return failed_write(app.panel,s,.Conflict) }
         if !r.can(s,ability,row) { return denied(app.panel,s) }
@@ -227,7 +277,7 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
         let extent = if r.soft_delete { "" } else { ", including any in the trash" }
         return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first$extent.")
     }
-    if step != "delete" { return confirm_delete(app.panel,r,s,selected) }
+    if step != "delete" { return confirm_delete(app.panel,r,s,selected,selection_inputs(chosen)) }
     if r.soft_delete {
         app.schema.trash(r.slug, selected, s.account.email, s.now) catch { e => return failed_write(app.panel,s,e) }
         return finish(mut app, "trashed", "${selected.len()} from ${r.plural}", r.base())
@@ -241,13 +291,13 @@ priv fn bulk_buttons(r: Resource, s: Session) -> str {
     let out = ""
     for a in r.actions {
         if !a.for_selection || !r.offers(s, .Run(a.name.clone())) { continue }
-        out.push("<button class=\"${btn(if a.danger { "danger" } else { "gray" })}\" formaction=\"${r.base()}/bulk/ask/${a.name}\" data-modal>${esc(a.label)}</button>")
+        out.push(bulk_item("${r.base()}/bulk/ask/${a.name}", a.label, if a.danger { "danger" } else { a.color.clone() }, a.symbol, true))
     }
     out
 }
 
 priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, selection: Vec<marrow.Record>, bulk: bool,
-    input: Map<str,str>, errors: Map<str,str>) -> http.Response needs { sql.Db } fails { marrow.Error } {
+    input: Map<str,str>, errors: Map<str,str>, scope: str = "") -> http.Response needs { sql.Db } fails { marrow.Error } {
     let cancel = if bulk { r.base() } else { "${r.base()}/${selection[0].id}" }
     let target = if bulk { "$cancel/bulk/action/${a.name}" } else { "$cancel/action/${a.name}" }
     let inputs = hidden("csrf",s.csrf)
@@ -261,7 +311,9 @@ priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, sel
         }
     }
     let content = ""
-    if bulk {
+    if !scope.is_empty() {
+        inputs.push(scope)
+    } else if bulk {
         content.push("<ul class=\"fi-in-text fi-bulleted\">")
         for row in selection {
             inputs.push(hidden("row_${row.id}","${row.revision}"))
@@ -306,7 +358,7 @@ priv fn run_action(mut app: Application, r: Resource, s: Session, row: marrow.Re
     for a in r.actions {
         if a.name != key { continue }
         if !r.can(s, .Run(key.clone()), row) { return denied(app.panel,s) }
-        if !applies(a, row) { return problem(app.panel,s,409,"This action does not apply to the record's current state.") }
+        if !applies(a, row) || disabled(a,row) { return problem(app.panel,s,409,"This action does not apply to the record's current state.") }
         if !post { return confirm_action(app,r,s,a,[row.clone()],false,row.values,[])? }
         let inputs = action_inputs(app,r,s,a)?
         let submitted = form_input(inputs,params,"")
@@ -436,14 +488,19 @@ priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, pa
     } else {
         for f in inputs { pending.push(f.name.clone()) }
     }
-    let batch = plan_batch(app,r,s,params,changes,pending,.Run(name.clone()), { row =>
-        if applies(a,row) { "" } else { "This action does not apply to its current state." }
+    let chosen = params.clone()
+    if params.contains("@all") {
+        let query = visible(app,r,s)
+        if across_pages(mut app,r,s,query,r.columns,"${r.base()}/bulk/action/$name",.Run(name.clone()),confirmed,mut chosen,{ row => applies(a,row) && !disabled(a,row) })? is .Some(response) { return response }
+    }
+    let batch = plan_batch(app,r,s,chosen,changes,pending,.Run(name.clone()), { row =>
+        if applies(a,row) && !disabled(a,row) { "" } else { "This action does not apply to its current state." }
     })?
     if !batch.refused.is_empty() {
         return refused_batch(app,r,s,batch,a.label,"${r.base()}/bulk/ask/$name",r.base())
     }
     if batch.records.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
-    if !ready { return confirm_action(app,r,s,a,batch.records,true,input,errors)? }
+    if !ready { return confirm_action(app,r,s,a,batch.records,true,input,errors,selection_inputs(chosen))? }
     let _ = app.schema.save_all(batch.writes) catch { e => return failed_write(app.panel,s,e) }
     finish(mut app,"action","${a.label}: ${batch.records.len()} from ${r.plural}",r.base())
 }
@@ -465,6 +522,15 @@ priv fn replica(app: Application, r: Resource, s: Session, row: marrow.Record) -
 
 priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
+    if post && (!app.table_views.is_empty() || !app.selections.is_empty()) && session.id != 0 {
+        let live = app.accounts.live_sessions()?
+        for id in app.table_views.keys() {
+            if !live.contains(id) { let _ = app.table_views.remove(id) }
+        }
+        for id in app.selections.keys() {
+            if !live.contains(id) { let _ = app.selections.remove(id) }
+        }
+    }
     let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id)?, ..session.clone() }
     if path == "/admin" && !post { return dashboard(app,s,params)? }
     if path == "/admin/search" && !post { return search_page(app,s,params)? }
@@ -491,9 +557,10 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     if !r.offers(s, .List) { return denied(app.panel,s) }
     if parts.len() == 3 {
         if post { return http.Response.status(405) }
-        return list_page(app,r,s,params)?
+        return list_page(mut app,r,s,params)?
     }
     let key = parts[3]
+    if key == "reorder" && parts.len() == 4 { return reorder_records(mut app,r,s,post,params)? }
     if key == "export" && !post && parts.len() == 4 {
         if !r.offers(s, .Export) { return denied(app.panel,s) }
         return csv_download(app,r,s,params)?
@@ -548,7 +615,7 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     if post && revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
     if parts.len() == 5 {
         if parts[4] == "edit" {
-            if !post { return edit_page(app,r,s,row,row.values,[])? }
+            if !post { return edit_page(app,r,s,row,row.values,[],params)? }
             return write_row(mut app,r,s,row,params,"saved",.Edit)?
         }
         if parts[4] == "replicate" && !post && r.replicable {

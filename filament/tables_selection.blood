@@ -1,0 +1,47 @@
+namespace filament
+
+/// Resolve the same guarded query on both requests. Keep the confirmation small
+/// even when the matching rows would exceed the HTTP form's parameter limit.
+priv fn across_pages(mut app: Application, r: Resource, s: Session, query: marrow.Query, cols: Vec<Column>,
+    target: str, ability: Ability, confirmed: bool, mut params: Map<str,str>, allowed: marrow.Record -> bool)
+    -> Option<http.Response> needs { sql.Db } fails { marrow.Error } {
+    let view = params.get(if confirmed { "@scope" } else { "view" }) ?? ""
+    let .Some(state) = params_of(view) else { return .Some(http.Response.status(400)) }
+    let page = table_state(cols, schema(app,r,s)?, state, if ability == .Edit { [] } else { r.tabs.clone() })
+    if view != table_url("", page, page.page, page.sort, page.descending)[1..] { return .Some(http.Response.status(400)) }
+    let matches = table_matches(query, cols, page).get()?
+    if matches.is_empty() || params.lookup("@all") != .Some("${matches.len()}") {
+        return .Some(problem(app.panel,s,409,"The number of matching records changed. Select them again."))
+    }
+    let keys = params.keys_view().to_vec()
+    for key in keys {
+        if key.starts_with("row_") { let _ = params.remove(key) }
+    }
+    let snapshot = "${s.account.id}:${s.csrf}:$target:$view\n"
+    let count: u64 = 0
+    for row in matches {
+        if !r.can(s,ability,row) || !allowed(row) { continue }
+        params.insert("row_${row.id}", "${row.revision}")
+        snapshot.push("${row.id}:${row.revision}\n")
+        count += 1
+    }
+    if count == 0 { return .Some(problem(app.panel,s,422,"This action does not apply to any matching records.")) }
+    let stamp = digest(snapshot)
+    if confirmed {
+        if params.lookup("@confirm") != .Some(stamp.clone()) || app.selections.lookup(s.id) != .Some(stamp.clone()) {
+            return .Some(problem(app.panel,s,409,"The selection changed. Review it again before confirming."))
+        }
+    } else {
+        app.selections.insert(s.id, stamp.clone())
+        params.insert("@scope", view.clone())
+        params.insert("@confirm", stamp)
+    }
+    .None
+}
+
+priv fn selection_inputs(params: Map<str,str>) -> str {
+    if !params.contains("@all") { return "" }
+    let out = ""
+    for name in ["@scope", "@all", "@confirm"] { out.push(hidden(name, params.get(name) ?? "")) }
+    out
+}

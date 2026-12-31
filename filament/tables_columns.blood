@@ -26,7 +26,7 @@ priv fn table_colors(color: str, part: str) -> str {
         "info badge" => (600, 200),
         "primary icon" | "warning icon" | "success icon" => (600, 600),
         "danger icon" | "info icon" => (500, 600),
-        "primary link" => (700, 400),
+        "success link" | "warning link" | "info link" | "primary link" => (700, 400),
         "danger link" => (600, 300),
         _ => return "",
     }

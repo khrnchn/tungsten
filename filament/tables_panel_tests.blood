@@ -136,6 +136,8 @@ test "selected rows export for every role without granting deletion" {
         let viewer = panel_actor("Viewer")
         let html = panel_body(served(mut app, viewer, "/admin/items", false, []))
         assert html.contains("action=\"/admin/items/bulk/export\"") && html.contains("name=\"row_1\"")
+        assert html.split(">Bulk actions</span>").len() == 2
+        assert html.contains("<details class=\"fi-dropdown\" data-menu>") && html.contains("fi-dropdown-list-item-label\">Export selected</span></button>")
         assert html.contains("Export selected") && !html.contains("Delete selected")
         assert panel_body(served(mut app, panel_actor("Administrator"), "/admin/items", false, [])).contains("Delete selected")
         let export = "/admin/items/bulk/export"
@@ -197,4 +199,119 @@ test "list arguments translate each filter kind" {
     assert table_url("", page, 1, "", false) == "?page=1&filter_size.min=2&filter_size.max=9.5&filter_due.min=2027-01-01&filter_on=0&filter_state.0=draft&filter_state.1=live"
     let bad = table_arguments(filter_cols(), std.json.Cursor.new("{\"filters\":{\"due\":{\"max\":\"soon\"}}}"))
     assert bad.err() == .Some("arguments.filters.due.max")
+}
+
+test "row menus use stored values and enforce hidden and disabled rules on direct requests" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        app.panel.resources[1].group_actions = true
+        app.panel.resources[1].actions = [
+            action("publish","Publish").set("state","live").disabled_when("state","draft").icon("check").tone("success").tooltip("<publish>"),
+            action("hide","Hide").set("state","live").hidden_when("state","draft"),
+            action("audit","Audit").set("code","ok").admin_only(),
+        ]
+        assert app.panel.valid()
+        let user = panel_actor("Editor")
+        let html = panel_body(served(mut app,user,"/admin/items",false,[]))
+        assert html.contains("popovertarget=\"actions-items-1\"") && html.contains("fi-color-success")
+        assert html.contains("disabled title=\"&lt;publish&gt;\"") && !html.contains("/action/publish")
+        assert !html.contains("/action/hide") && !html.contains("/action/audit") && !html.contains("/1/delete")
+        for name in ["publish","hide"] {
+            assert served(mut app,user,"/admin/items/1/action/$name",true,panel_values("revision=1")).status == 409
+        }
+        assert rows(app,"items")?[0].revision == 1
+        let admin = panel_body(served(mut app,panel_actor("Administrator"),"/admin/items",false,[]))
+        assert admin.contains("/1/action/audit") && admin.contains("/1/delete")
+    }
+}
+
+test "list tabs, defaults and row destinations respect the current scope" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        app.panel.resources[1].tabs = [
+            TableTab { name: "all", label: "All" },
+            TableTab { name: "drafts", label: "<Drafts>", column: "state", value: "draft", symbol: "clock" },
+        ]
+        app.panel.resources[1].default_sort = "name"
+        app.panel.resources[1].default_filters = panel_values("hot=0")
+        app.panel.resources[1].edit_on_click = true
+        assert app.panel.valid()
+        let editor = panel_actor("Editor")
+        let list = panel_body(served(mut app,editor,"/admin/items",false,[]))
+        assert list.contains("aria-sort=\"ascending\"") && list.contains("data-record=\"/admin/items/1/edit\"")
+        assert !list.contains("data-record=\"/admin/items/2") && !list.contains("data-record=\"/admin/items/3")
+        assert list.contains("&lt;Drafts&gt;") && list.contains("tab=drafts&amp;sort=name&amp;filter_hot=0")
+        let viewer = panel_actor("Viewer")
+        let clear = panel_values("configured=1&tab=all")
+        let html = panel_body(served(mut app,viewer,"/admin/items",false,clear))
+        assert html.contains("data-record=\"/admin/items/2\"") && !html.contains("/2/edit")
+        assert html.contains("fi-badge-label\">2</span>") && html.contains("fi-badge-label\">1</span>")
+        let csv = panel_body(served(mut app,viewer,"/admin/items/export",false,panel_values("configured=1&tab=drafts")))
+        assert csv.contains("One") && !csv.contains("Two") && !csv.contains("Three")
+        app.panel.resources[1].tabs[1].column = "secret"
+        assert !app.panel.valid()
+    }
+}
+
+test "sort cycles and remembered table state stays within a session and resource" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        app.panel.resources[1].remember_table = true
+        let user = Session { id: 10, ..panel_actor("Administrator") }
+        let base = "/admin/items"
+        let first = panel_body(served(mut app,user,base,false,[]))
+        assert first.contains("?page=1&amp;configured=1&amp;sort=name\"")
+        let asc = panel_body(served(mut app,user,base,false,panel_values("sort=name")))
+        assert asc.contains("aria-sort=\"ascending\"") && asc.contains("sort=name&amp;dir=desc")
+        let desc = panel_body(served(mut app,user,base,false,panel_values("sort=name&dir=desc&per_page=2&filter_state=draft&q=One")))
+        assert desc.contains("aria-sort=\"descending\"") && desc.contains("?page=1&amp;configured=1&amp;per_page=2&amp;q=One&amp;filter_state=draft\">Name")
+        assert panel_body(served(mut app,user,base,false,[])) == desc
+        let other = Session { id: 11, ..user.clone() }
+        assert panel_body(served(mut app,other,base,false,[])) == first
+        assert !panel_body(served(mut app,user,"/admin/owners",false,[])).contains("Search: One")
+        let reset = panel_body(served(mut app,user,base,false,panel_values("configured=1&page=1")))
+        assert reset == first && panel_body(served(mut app,user,base,false,[])) == first
+    }
+}
+
+test "relation tabs on view and edit retain parent scope, badges and separate forms" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = relation_fixture()?
+        app.panel.resources[0].read_only = false
+        let editor = panel_actor("Editor")
+        for path in ["/admin/people/1","/admin/people/1/edit"] {
+            let html = panel_body(served(mut app,editor,path,false,panel_values("cards.owner.page=2")))
+            assert html.contains("aria-label=\"Relations\"") && html.contains("href=\"#cards.owner\"") && html.contains("href=\"#cards.checker\"")
+            assert html.contains("fi-badge-label\">12</span>") && html.contains("fi-badge-label\">1</span>")
+            assert html.contains("action=\"$path#cards.owner\"") && html.contains("Showing 11 to 12 of 12 results")
+            assert html.contains("/admin/people/1/detach/cards.owner") && !html.contains("Private card")
+            if path.ends_with("edit") {
+                let form = html[html.find("<form class=\"fi-sc-form\"")?..].clone()
+                assert form.find("</form>")? < form.find("data-relations")?
+            }
+        }
+        app.panel.resources[1].admins_only = true
+        assert !panel_body(served(mut app,editor,"/admin/people/1/edit",false,[])).contains("<div data-relations>")
+    }
+}
+
+test "create another validates before redirecting to an empty form and keeps record notifications" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = release_fixture()?
+        let user = panel_actor("Editor")
+        let path = "/admin/jobs/create"
+        let html = panel_body(served(mut app,user,path,false,[]))
+        assert html.contains("data-record-form") && html.contains("name=\"@another\" value=\"1\">Create &amp; create another")
+        let invalid = served(mut app,user,path,true,panel_values("@another=1&team=Open"))
+        assert invalid.status == 422 && panel_body(invalid).contains("data-unsaved")
+        let data = panel_values("@another=1&name=Test&state=Active&team=Open")
+        assert served(mut app,panel_actor("Viewer"),path,true,data).status == 403
+        let saved = served(mut app,user,path,true,data)
+        assert saved.status == 303 && saved.header("Location") == .Some(path.clone())
+        assert app.outbox[0].url == "/admin/jobs/6" && rows(app,"jobs")?.len() == 6
+        assert !panel_body(served(mut app,user,path,false,[])).contains("value=\"Test\"")
+        let edit = panel_body(served(mut app,user,"/admin/jobs/6/edit",false,[]))
+        assert edit.contains("data-record-form") && !edit.contains("@another")
+        assert panel_script().contains("addEventListener('beforeunload'") && panel_script().contains("recordValues(form) !== form.initialValues")
+    }
 }

@@ -11,6 +11,7 @@ pub struct Column {
     pub show_summary: bool = false
     pub can_sort: bool = false
     pub can_filter: bool = false
+    pub by_day: bool = false
     pub can_group: bool = false
     pub as_badge: bool = false
     pub as_boolean: bool = false
@@ -45,6 +46,7 @@ pub fn Column.summarize(move c: Column) -> Column {
 }
 pub fn Column.filterable(move c: Column) -> Column { Column { can_filter: true, ..c } }
 pub fn Column.groupable(move c: Column) -> Column { Column { can_group: true, ..c } }
+pub fn Column.group_by_day(move c: Column) -> Column { Column { can_group: true, by_day: true, ..c } }
 pub fn Column.badge(move c: Column) -> Column { Column { as_badge: true, ..c } }
 pub fn Column.boolean(move c: Column) -> Column { Column { as_boolean: true, ..c } }
 pub fn Column.numeric(move c: Column) -> Column { Column { is_numeric: true, ..c } }
@@ -90,9 +92,40 @@ pub fn Column.grouped_under(move c: Column, heading: str) -> Column { Column { h
 /// Edit the value in the list. The control follows the kind of the field.
 pub fn Column.editable(move c: Column) -> Column { Column { can_edit: true, ..c } }
 
+/// The first tab opens by default. Leave the column empty for an unfiltered tab.
+pub struct TableTab {
+    pub name: str
+    pub label: str
+    pub column: str = ""
+    pub value: str = ""
+    pub symbol: str = ""
+}
+
+// A submitted table can intentionally have neither filters nor a sort.
+priv fn table_params(r: Resource, params: Map<str,str>) -> Map<str,str> {
+    let data = params.clone()
+    let order = if r.default_sort.is_empty() { r.order_column.clone() } else { r.default_sort.clone() }
+    if data.contains("configured") || (r.default_filters.is_empty() && order.is_empty()) { return data }
+    data.insert("configured","1")
+    if !data.contains("sort") && !order.is_empty() {
+        data.insert("sort",order)
+        if r.default_descending { data.insert("dir","desc") }
+    }
+    for key in r.default_filters.keys_view() {
+        let name = "filter_${key.split(".")[0]}"
+        if !params.keys_view().to_vec().any({ k => k == name || k.starts_with("$name.") }) {
+            data.insert("filter_$key",r.default_filters.get(key) ?? "")
+        }
+    }
+    data
+}
+
 /// The accepted list state and the records of the current page, which are the
 /// matches first..last out of `total`. Records carry the labels a list shows.
 pub struct TableSelection {
+    pub tab: Option<TableTab> = .None
+    priv configured: bool = false
+    priv originals: Vec<marrow.Record> = []
     pub rows: Vec<marrow.Record> = []
     pub total: u64 = 0
     pub page: u64 = 1
@@ -107,6 +140,7 @@ pub struct TableSelection {
     pub filters: Vec<TableFilter> = []
     pub targeted: Map<str,str> = []
     pub hidden: Vec<str> = []
+    priv by_day: bool = false
     pub group_descending: bool = false
     // Every number behind a total, and the options of each choice filter.
     priv amounts: Map<str,Vec<str>> = []
@@ -151,8 +185,11 @@ priv fn table_terms(query: str) -> Vec<str> {
 priv fn table_sizes() -> Vec<u64> { [2, 5, 10, 25, 50, 100] }
 
 /// Read the list state from a query string. Unknown or disabled operations are ignored.
-priv fn table_state(cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> TableSelection {
-    let page = TableSelection {}
+priv fn table_state(cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>, tabs: Vec<TableTab> = []) -> TableSelection {
+    let page = TableSelection { configured: params.contains("configured"), tab: tabs.get_cloned(0) }
+    for tab in tabs {
+        if params.lookup("tab") == .Some(tab.name.clone()) { page.tab = .Some(tab.clone()) }
+    }
     for c in cols {
         if c.can_sort && (params.get("sort") ?? "") == c.name {
             page.sort = c.name.clone()
@@ -160,6 +197,7 @@ priv fn table_state(cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>)
         }
         if c.can_group && (params.get("group") ?? "") == c.name {
             page.group = c.name.clone()
+            page.by_day = c.by_day
             page.group_descending = (params.get("group_dir") ?? "") == "desc"
         }
         if c.can_search { page.search = (params.get("q") ?? "").trim() }
@@ -182,6 +220,7 @@ priv fn table_state(cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>)
 // Every record that matches the list state, in its order.
 priv fn table_matches(query: marrow.Query, cols: Vec<Column>, page: TableSelection) -> marrow.Query {
     let q = query.clone()
+    if page.tab is .Some(tab) && !tab.column.is_empty() { q = q.filter(tab.column,tab.value) }
     for f in page.filters { q = table_narrow(q, f) }
     for name in page.targeted.keys_view() { q = q.containing([name.clone()], page.targeted.get(name) ?? "") }
     let searched: Vec<str> = []
@@ -195,18 +234,28 @@ priv fn table_matches(query: marrow.Query, cols: Vec<Column>, page: TableSelecti
     q.sort("id", page.sort.is_empty() || page.descending)
 }
 
+priv fn group_label(page: TableSelection, row: marrow.Record) -> str {
+    let label = row.values.get(page.group) ?? ""
+    if page.by_day && label.len() >= 10 && label.is_char_boundary(10) {
+        let day = label[0..10].clone()
+        if (try std.time.parse_date(day)).is_ok() { return day }
+    }
+    label
+}
+
 /// Run a list. The query holds the records its reader may see, and `fields`
 /// supply the labels of options and parents.
-pub fn select_table(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> TableSelection
+pub fn select_table(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>, tabs: Vec<TableTab> = []) -> TableSelection
     needs { sql.Db } fails { marrow.Error } {
-    let page = table_state(cols, fields, params)
+    let page = table_state(cols, fields, params, tabs)
     let matches = table_matches(query, cols, page)
     page.total = matches.count()?
     if page.total > 0 { page.pages = 1 + (page.total - 1) / page.per_page }
     page.page = std.num.min(page.page, page.pages)
     page.first = (page.page - 1) * page.per_page
     page.last = std.num.min(page.first + page.per_page, page.total)
-    page.rows = labelled(query, fields, matches.clone().limit(page.per_page, page.first).get()?)
+    page.originals = matches.clone().limit(page.per_page, page.first).get()?
+    page.rows = labelled(query, fields, page.originals)
     for c in cols {
         if c.has_sum && page.total > 0 { page.amounts.insert(c.name.clone(), matches.values(c.name)?) }
         if c.can_filter && (c.filter_kind == .Select || c.filter_kind == .Multiple) {

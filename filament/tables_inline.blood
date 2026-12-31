@@ -63,6 +63,6 @@ priv fn save_cell(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let response = write_row(mut app, r, s, row, input, "cell", .Edit, name)?
     if response.status != 303 { return response }
     // Rebuild the list address from accepted options. The submitted text is never used as a URL.
-    let page = table_state(r.columns, fields, params_of(std.bytes.of_str(params.get("view") ?? "")) ?? [])
+    let page = table_state(r.columns, fields, params_of(std.bytes.of_str(params.get("view") ?? "")) ?? [], r.tabs)
     redirect("${table_url(r.base(), page, page.page, page.sort, page.descending)}#row-${row.id}")
 }

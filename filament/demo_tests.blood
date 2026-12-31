@@ -12,12 +12,16 @@ test "demo seed reloads with valid relationships and actions" {
         let data: Map<str, Vec<Record>> = []
         for r in app.panel.resources {
             let fields = schema(app, r, session)
+            // Stored rows never hold confirmation fields.
+            fields.retain { f => f.saved }
             for row in rows(app.store, r.slug) {
                 assert validate(fields, row.values).is_empty()
                 assert row.revision == 1
                 for action in r.actions {
                     let changed = row.values.clone()
-                    changed.insert(action.key.clone(), action.value.clone())
+                    let changes = action.changes()
+                    for key in changes.keys_view() { changed.insert(key.clone(), changes.get(key) ?? "") }
+                    for f in action.inputs { changed.insert(f.name.clone(), "Example") }
                     assert validate(fields, changed).is_empty()
                 }
             }

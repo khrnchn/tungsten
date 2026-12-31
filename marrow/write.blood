@@ -1,0 +1,124 @@
+namespace marrow
+
+pub struct Write {
+    pub table: str
+    pub id: u64 = 0
+    pub revision: u64 = 0
+    pub values: Map<str, str>
+    /// Who made the change, and when in whole UTC seconds such as
+    /// 2027-01-01T08:00:00Z. An empty time takes the clock of the database.
+    pub actor: str = ""
+    pub at: str = ""
+}
+
+priv fn write_time(at: str) -> sql.Query fails { Error } {
+    if at.is_empty() { return sql"strftime('%Y-%m-%dT%H:%M:%SZ', 'now')" }
+    if at.len() != 20 || !at.ends_with("Z") || (try std.time.parse_rfc3339(at)).is_err() { fail .Invalid }
+    sql"$at"
+}
+
+/// Create a record with (0, 0) or replace every field of a specific revision.
+/// Validate and authorize the values first.
+pub fn Schema.save(s: Schema, table: str, id: u64, revision: u64, values: Map<str, str>, actor: str = "", at: str = "")
+    -> Record needs { sql.Db } fails { Error } {
+    let item = Write { table: table.clone(), id, revision, values: values.clone(), actor: actor.clone(), at: at.clone() }
+    let saved = s.save_all([item])?
+    saved[0].clone()
+}
+
+/// Create and update records together, or change nothing. Results follow the input.
+pub fn Schema.save_all(s: Schema, batch: Vec<Write>) -> Vec<Record> needs { sql.Db } fails { Error } {
+    if batch.is_empty() { fail .Invalid }
+    in_transaction { scope =>
+        let out: Vec<Record> = []
+        for row in batch { out.push(write_one(s, scope, row)?) }
+        out
+    }?
+}
+
+priv fn write_one(s: Schema, scope: sql.TxScope, row: Write) -> Record needs { sql.Db } fails { Error } {
+    let .Some(m) = s.model(row.table) else { fail .Invalid }
+    if (row.id == 0) != (row.revision == 0) { fail .Invalid }
+    let table = quoted(m.table)
+    let at = write_time(row.at)?
+    let names = stored_names(m)
+    let columns: Vec<sql.Query> = []
+    let values: Vec<sql.Query> = []
+    let sets: Vec<sql.Query> = []
+    for c in m.columns {
+        let value = value_for(c, row.values.get(c.name) ?? "")?
+        columns.push(quoted(c.name))
+        values.push(sql"$value")
+        sets.push(sql"${quoted(c.name)} = $value")
+    }
+    let result = sql"returning id, revision, ${sql.join_queries(columns, ", ")}, created_at, updated_at"
+    let before: Map<str, str> = []
+    let items = if row.id == 0 {
+        run(scope, .Returning, sql"insert into $table (${sql.join_queries(columns, ", ")}, created_at, updated_at) values (${sql.join_queries(values, ", ")}, $at, $at) $result")?
+    } else {
+        for key in m.withheld {
+            for item in run(scope, .Query, sql"select ${quoted(key)} from $table where id = ${row.id}")? {
+                before.insert(key.clone(), text_of(item.vals[0]))
+            }
+        }
+        run(scope, .Returning, sql"update $table set ${sql.join_queries(sets, ", ")}, revision = revision + 1, updated_at = $at where id = ${row.id} and revision = ${row.revision} and deleted_at is null $result")?
+    }
+    if items.is_empty() { fail .Conflict }
+    let saved = record_from(names, items[0])
+    let withheld = m.withheld.filter { key => (before.get(key) ?? "") != (saved.values.get(key) ?? "") }
+    keep_revision(scope, m, saved, if row.id == 0 { "created" } else { "updated" }, row.actor, withheld)?
+    saved
+}
+
+priv fn keep_revision(scope: sql.TxScope, m: Model, row: Record, event: str, actor: str, withheld: Vec<str>)
+    needs { sql.Db } fails { Error } {
+    if !m.history { return }
+    let kept = row.values.clone()
+    for name in ["created_at", "updated_at"] { let _ = kept.remove(name) }
+    for name in m.withheld { let _ = kept.remove(name) }
+    let _ = run(scope, .Exec, sql"insert into ${quoted(REVISIONS)} (resource, record_id, revision, event, actor, at, snapshot, withheld) values (${m.table}, ${row.id}, ${row.revision}, $event, $actor, ${row.values.get("updated_at") ?? ""}, ${std.json.encode(kept)}, ${std.json.encode(withheld)})")?
+}
+
+/// Erase records and their history, live or in the trash. This and the two
+/// functions below check the ID and revision of every record first.
+pub fn Schema.delete(s: Schema, table: str, selection: Vec<Record>) needs { sql.Db } fails { Error } {
+    if selection.is_empty() || s.model(table).is_none() { fail .Invalid }
+    in_transaction { scope =>
+        for row in selection {
+            let gone = run(scope, .Returning, sql"delete from ${quoted(table)} where id = ${row.id} and revision = ${row.revision} returning id")?
+            if gone.is_empty() { fail Error.Conflict }
+            let _ = run(scope, .Exec, sql"delete from ${quoted(REVISIONS)} where resource = $table and record_id = ${row.id}")?
+        }
+    }?
+}
+
+/// Move live records to the trash. This adds a revision, so a form opened
+/// earlier conflicts even after the record is restored.
+pub fn Schema.trash(s: Schema, table: str, selection: Vec<Record>, actor: str = "", at: str = "")
+    needs { sql.Db } fails { Error } {
+    move_records(s, table, selection, "trashed", actor, at)?
+}
+
+pub fn Schema.restore(s: Schema, table: str, selection: Vec<Record>, actor: str = "", at: str = "")
+    needs { sql.Db } fails { Error } {
+    move_records(s, table, selection, "restored", actor, at)?
+}
+
+priv fn move_records(s: Schema, table: str, selection: Vec<Record>, event: str, actor: str, at: str)
+    needs { sql.Db } fails { Error } {
+    let .Some(m) = s.model(table) else { fail .Invalid }
+    if selection.is_empty() { fail .Invalid }
+    let time = write_time(at)?
+    let deleted = if event == "trashed" { time.clone() } else { sql"null" }
+    let state = sql.unsafe_raw(if event == "trashed" { "is null" } else { "is not null" })
+    let names = stored_names(m)
+    let columns: Vec<sql.Query> = []
+    for name in names { columns.push(quoted(name)) }
+    in_transaction { scope =>
+        for row in selection {
+            let items = run(scope, .Returning, sql"update ${quoted(table)} set deleted_at = $deleted, updated_at = $time, revision = revision + 1 where id = ${row.id} and revision = ${row.revision} and deleted_at $state returning id, revision, ${sql.join_queries(columns, ", ")}")?
+            if items.is_empty() { fail Error.Conflict }
+            keep_revision(scope, m, record_from(names, items[0]), event, actor, [])?
+        }
+    }?
+}

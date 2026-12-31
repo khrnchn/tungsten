@@ -1,11 +1,11 @@
 namespace filament
 
-priv fn widget_record(id: u64, status: str, amount: str) -> Record {
+priv fn widget_record(id: u64, status: str, amount: str) -> marrow.Record {
     let values: Map<str, str> = Map.new()
     values.insert("title", "Item <$id>")
     values.insert("status", status.clone())
     values.insert("amount", amount.clone())
-    Record { id, revision: 1, values }
+    marrow.Record { id, revision: 1, values }
 }
 
 test "widget decimal formatting keeps exact values" {

@@ -93,7 +93,7 @@ pub fn Column.editable(move c: Column) -> Column { Column { can_edit: true, ..c 
 /// The accepted list state and the records of the current page, which are the
 /// matches first..last out of `total`. Records carry the labels a list shows.
 pub struct TableSelection {
-    pub rows: Vec<Record> = []
+    pub rows: Vec<marrow.Record> = []
     pub total: u64 = 0
     pub page: u64 = 1
     pub pages: u64 = 1
@@ -115,7 +115,7 @@ pub struct TableSelection {
 
 // labelled replaces stored option values with labels and keeps the original
 // under an "@" key, which can never be a field name.
-priv fn table_stored(row: Record, name: str) -> str {
+priv fn table_stored(row: marrow.Record, name: str) -> str {
     row.values.get("@$name") ?? row.values.get(name) ?? ""
 }
 
@@ -126,7 +126,7 @@ priv fn table_tags(value: str) -> Option<Vec<str>> {
 }
 
 // The complete text of a cell, before formatting or truncation.
-priv fn table_text(c: Column, row: Record) -> str {
+priv fn table_text(c: Column, row: marrow.Record) -> str {
     let value = row.values.get(c.name) ?? ""
     if c.as_tags && table_tags(value) is .Some(tags) { return std.text.join(tags, ", ") }
     value
@@ -180,7 +180,7 @@ priv fn table_state(cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>)
 }
 
 // Every record that matches the list state, in its order.
-priv fn table_matches(query: Query, cols: Vec<Column>, page: TableSelection) -> Query {
+priv fn table_matches(query: marrow.Query, cols: Vec<Column>, page: TableSelection) -> marrow.Query {
     let q = query.clone()
     for f in page.filters { q = table_narrow(q, f) }
     for name in page.targeted.keys_view() { q = q.containing([name.clone()], page.targeted.get(name) ?? "") }
@@ -197,8 +197,8 @@ priv fn table_matches(query: Query, cols: Vec<Column>, page: TableSelection) -> 
 
 /// Run a list. The query holds the records its reader may see, and `fields`
 /// supply the labels of options and parents.
-pub fn select_table(query: Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> TableSelection
-    needs { sql.Db } fails { StoreError } {
+pub fn select_table(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> TableSelection
+    needs { sql.Db } fails { marrow.Error } {
     let page = table_state(cols, fields, params)
     let matches = table_matches(query, cols, page)
     page.total = matches.count()?
@@ -206,7 +206,7 @@ pub fn select_table(query: Query, cols: Vec<Column>, fields: Vec<Field>, params:
     page.page = std.num.min(page.page, page.pages)
     page.first = (page.page - 1) * page.per_page
     page.last = std.num.min(page.first + page.per_page, page.total)
-    page.rows = labelled(query.resource, fields, matches.clone().limit(page.per_page, page.first).get()?)
+    page.rows = labelled(query, fields, matches.clone().limit(page.per_page, page.first).get()?)
     for c in cols {
         if c.has_sum && page.total > 0 { page.amounts.insert(c.name.clone(), matches.values(c.name)?) }
         if c.can_filter && (c.filter_kind == .Select || c.filter_kind == .Multiple) {

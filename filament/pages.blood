@@ -17,7 +17,7 @@ priv fn create_link(r: Resource, s: Session, query: str) -> str {
 }
 
 priv fn dashboard(app: Application, s: Session, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let top = ""
     let content = widget_area(app, s, app.panel.widgets, app.panel.filter, "/admin", params)?
     let empty = content.is_empty()
@@ -32,7 +32,7 @@ priv fn dashboard(app: Application, s: Session, params: Map<str,str>)
 }
 
 priv fn search_page(app: Application, s: Session, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let q = (params.get("q") ?? "").trim()
     let out = ""
     if !q.is_empty() {
@@ -56,7 +56,7 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
 }
 
 priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let access = TableAccess {
         writable: r.writable(s), deletable: r.deletable(s), exportable: true, bulk: bulk_buttons(r, s),
     }
@@ -67,8 +67,8 @@ priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str
     page(200, shell(app.panel, s, r.slug, r.plural, tools, content))
 }
 
-priv fn detail(app: Application, r: Resource, s: Session, row: Record, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let path = "${r.base()}/${row.id}"
     let tools = if s.role == "Administrator" { "<a class=\"btn\" href=\"$path/history\">History</a>" } else { "" }
     if r.writable(s) {
@@ -87,8 +87,8 @@ priv fn detail(app: Application, r: Resource, s: Session, row: Record, params: M
     page(200, shell(app.panel, s, r.slug, record_title(r,row), tools, body))
 }
 
-priv fn edit_page(app: Application, r: Resource, s: Session, row: Record, input: Map<str,str>, errors: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record, input: Map<str,str>, errors: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let creating = row.id == 0
     let base = r.base()
     let cancel = if creating { base.clone() } else { "$base/${row.id}" }

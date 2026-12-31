@@ -19,7 +19,7 @@ priv fn inline_field(c: Column, fields: Vec<Field>, values: Map<str,str>) -> Opt
 
 // The surrounding table may already sit in the selection form, so controls name
 // their own form by ID. That form is rendered after the table.
-priv fn inline_control(c: Column, f: Field, id: str, row: Record) -> str {
+priv fn inline_control(c: Column, f: Field, id: str, row: marrow.Record) -> str {
     let value = table_stored(row, c.name)
     let label = "${esc(c.label)} for record ${row.id}"
     if f.kind == "toggle" || f.kind == "checkbox" {
@@ -49,8 +49,8 @@ priv fn inline_control(c: Column, f: Field, id: str, row: Record) -> str {
     html
 }
 
-priv fn save_cell(mut app: Application, r: Resource, s: Session, row: Record, name: str, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn save_cell(mut app: Application, r: Resource, s: Session, row: marrow.Record, name: str, params: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let fields = schema(app, r, s)?
     if !r.columns.any({ c => c.name == name && inline_field(c, fields, row.values).is_some() }) { return denied(app.panel, s) }
     let .Some(value) = params.lookup("value") else { return http.Response.status(400) }

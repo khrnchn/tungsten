@@ -1,0 +1,61 @@
+namespace marrow
+
+/// One saved state of a record. `withheld` names changed fields whose values
+/// were not kept. The host applies access rules before showing any of it.
+pub struct Revision {
+    pub number: u64
+    /// created, updated, trashed or restored
+    pub event: str
+    pub actor: str
+    pub at: str
+    pub values: Map<str, str>
+    pub withheld: Vec<str>
+}
+
+/// Oldest first.
+pub fn Schema.history(s: Schema, table: str, id: u64) -> Vec<Revision> needs { sql.Db } fails { Error } {
+    let out: Vec<Revision> = []
+    for item in run(.Auto, .Query, sql"select revision, event, actor, at, snapshot, withheld from ${quoted(REVISIONS)} where resource = $table and record_id = $id order by revision")? {
+        let values: Map<str, str> = std.json.decode(text_of(item.vals[4])) catch { _ => fail .Io }
+        let withheld: Vec<str> = std.json.decode(text_of(item.vals[5])) catch { _ => fail .Io }
+        out.push(Revision {
+            number: std.num.parse_u64(text_of(item.vals[0])) ?? 0, event: text_of(item.vals[1]),
+            actor: text_of(item.vals[2]), at: text_of(item.vals[3]), values, withheld,
+        })
+    }
+    out
+}
+
+/// A field changed by one revision. A conflict means it was edited again later.
+@derive(std.Json, std.Eq)
+pub struct RecoveryField {
+    pub name: str
+    pub previous: Option<str>
+    pub current: Option<str>
+    pub conflict: bool
+}
+
+/// Pass only fields that the caller may currently view and update.
+pub fn recovery_preview(history: Vec<Revision>, change: u64, keys: Vec<str>) -> Vec<RecoveryField> fails { Error } {
+    if history.is_empty() { fail .Conflict }
+    if change < 2 || change > history.len() || keys.is_empty() { fail .Invalid }
+    let result: Vec<RecoveryField> = []
+    for key in keys {
+        let previous = history[change - 2].values.lookup(key)
+        let after = history[change - 1].values.lookup(key)
+        if previous == after { continue }
+        let current = history[history.len() - 1].values.lookup(key)
+        result.push(RecoveryField { name: key.clone(), previous, current, conflict: current != after })
+    }
+    result
+}
+
+/// All values of the live record with the selected fields put back, ready to
+/// validate and save. This includes private fields, so never display it.
+pub fn recovery_values(live: Record, history: Vec<Revision>, change: u64, keys: Vec<str>) -> Map<str, str> fails { Error } {
+    let fields = recovery_preview(history, change, keys)?
+    if fields.is_empty() { fail .Invalid }
+    let result = live.values.clone()
+    for f in fields { result.insert(f.name.clone(), f.previous.clone() ?? "") }
+    result
+}

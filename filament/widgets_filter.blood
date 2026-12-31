@@ -70,7 +70,7 @@ priv fn filter_html(form: DashboardFilter, f: FilterValues, path: str) -> str {
 
 // The filter form and widgets of one page, over the records this user may see.
 priv fn widget_area(app: Application, s: Session, items: Vec<Widget>, form: Option<DashboardFilter>, path: str, params: Map<str,str>)
-    -> str needs { sql.Db } fails { StoreError } {
+    -> str needs { sql.Db } fails { marrow.Error } {
     let .Some(f) = form else { return widgets(app, s, items, FilterValues {})? }
     let applied = filter_values(f, params)
     let content = widgets(app, s, items, applied)?

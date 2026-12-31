@@ -1,14 +1,14 @@
 namespace filament
 
-priv fn filter_rows() -> Vec<Record> {
-    let rows: Vec<Record> = []
+priv fn filter_rows() -> Vec<marrow.Record> {
+    let rows: Vec<marrow.Record> = []
     for text in [
         "name=A&size=1.5&due=2027-01-01&on=1&state=draft&tags=%5B%22x%22%2C%22y%22%5D",
         "name=B&size=10&due=2027-01-02T23%3A59&on=0&state=live&tags=%5B%22y%22%5D",
         "name=C&size=9&due=2027-01-03&state=done&tags=%5B%22z%22%5D",
         "name=D&due=soon&on=0&state=draft",
     ] {
-        rows.push(Record { id: rows.len() + 1, revision: 1, values: panel_values(text) })
+        rows.push(marrow.Record { id: rows.len() + 1, revision: 1, values: panel_values(text) })
     }
     rows
 }
@@ -31,7 +31,7 @@ priv fn filter_cols() -> Vec<Column> {
     ]
 }
 
-priv fn filtered(query: str) -> str needs { sql.Db } fails { StoreError, std.sys.IoError, sql.Error } {
+priv fn filtered(query: str) -> str needs { sql.Db } fails { marrow.Error, std.sys.IoError, sql.Error } {
     let params = panel_values("$query&sort=name")
     let out = ""
     let page = select_table(items(filter_fields(), filter_rows())?, filter_cols(), filter_fields(), params)?
@@ -81,8 +81,8 @@ test "Table links, export and indicators carry every filter" {
 
 test "Table range filters keep the page links and reject hostile bounds" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        let rows: Vec<Record> = []
-        for i in 1..=9 { rows.push(Record { id: i, revision: 1, values: panel_values("size=$i") }) }
+        let rows: Vec<marrow.Record> = []
+        for i in 1..=9 { rows.push(marrow.Record { id: i, revision: 1, values: panel_values("size=$i") }) }
         let params = panel_values("filter_size.min=3&filter_size.max=%22%3E%3Cscript%3E&per_page=5")
         let html = render_table(items(filter_fields(), rows)?, [column("size", "Size").range_filter()], params, "/x", "", TableAccess {})?
         assert html.contains("rel=\"next\" href=\"/x?page=2&amp;per_page=5&amp;filter_size.min=3\"")

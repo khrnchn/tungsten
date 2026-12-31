@@ -73,7 +73,7 @@ priv fn table_filter(c: Column, fields: Vec<Field>, params: Map<str,str>) -> Opt
     .Some(TableFilter { column: c.clone(), values })
 }
 
-priv fn table_narrow(move q: Query, f: TableFilter) -> Query {
+priv fn table_narrow(move q: marrow.Query, f: TableFilter) -> marrow.Query {
     match f.column.filter_kind {
         .Select | .Multiple | .Ternary => q.any_of(f.column.name, f.values),
         .Number | .Date => q.between(f.column.name, f.values[0], f.values[1]),
@@ -94,8 +94,8 @@ priv fn table_filter_params(mut url: str, f: TableFilter) {
 
 // A field's own options come first, so a choice stays available when no record
 // uses it. Other columns offer the values present in the records of this reader.
-priv fn table_choices(query: Query, c: Column, fields: Vec<Field>, active: Vec<str>) -> Vec<TableChoice>
-    needs { sql.Db } fails { StoreError } {
+priv fn table_choices(query: marrow.Query, c: Column, fields: Vec<Field>, active: Vec<str>) -> Vec<TableChoice>
+    needs { sql.Db } fails { marrow.Error } {
     let choices: Vec<TableChoice> = []
     for f in fields {
         if f.name != c.name { continue }

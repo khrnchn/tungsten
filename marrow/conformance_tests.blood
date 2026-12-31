@@ -1,4 +1,4 @@
-namespace filament
+namespace marrow
 
 // fixtures/recovery.json is copied unchanged from filamentphp/filament
 // at 717e83030b5de62bd5329d728227a1d62a224d4f (MIT, Copyright (c) Filament,
@@ -16,45 +16,47 @@ priv struct RecoveryCase {
     history: Vec<Map<str, str>>
 }
 
-priv fn contact_edit(panel: Panel, row: Record, patch: Map<str, str>) -> Record
-    needs { sql.Db } fails { StoreError } {
+priv fn contact_edit(db: Schema, row: Record, patch: Map<str, str>) -> Record
+    needs { sql.Db } fails { Error } {
     let updated = row.values.clone()
     for key in patch.keys_view() { updated.insert(key.clone(), patch.get(key) ?? "") }
-    save_record(panel, "contacts", row.id, row.revision, updated)?
+    db.save("contacts", row.id, row.revision, updated)?
 }
 
 test "Filament recovery fixture preserves later edits, excludes private values and detects conflicts" {
     let scenario: RecoveryCase = provide { std.sys.Host } {
-        std.json.decode(std.sys.Fs.read_text("../fixtures/recovery.json")?)?
+        std.json.decode(std.sys.Fs.read_text("fixtures/recovery.json")?)?
     }
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        let contacts = Resource {
-            slug: "contacts", title: "address", singular: "Contact", plural: "Contacts", columns: [], history_excludes: ["code"],
-            fields: [field("address", "Address", "text"), field("phone", "Phone", "tel"), field("code", "Code", "text")],
+        let contacts = Model {
+            table: "contacts", title: "address", history: true, withheld: ["code"],
+            columns: [column("address"), column("phone"), column("code")],
         }
-        let app = seeded_app(Panel { brand: "Contacts", resources: [contacts] }, [])?
-        let created = save_record(app.panel, "contacts", 0, 0, scenario.original)?
-        let changed = contact_edit(app.panel, created, scenario.change)?
-        let later = contact_edit(app.panel, changed, scenario.later)?
+        let db = Schema { models: [contacts] }
+        db.create_tables()?
+        let created = db.save("contacts", 0, 0, scenario.original)?
+        let changed = contact_edit(db, created, scenario.change)?
+        let later = contact_edit(db, changed, scenario.later)?
         let id = created.id
         let rev = changed.revision
         let allowed: Vec<str> = ["address", "phone", "code"]
-        let history = record_history("contacts", id)?
+        let history = db.history("contacts", id)?
         assert recovery_preview(history, rev, allowed)? == scenario.preview
         assert history[rev - 1].withheld == ["code"]
-        let kept: Vec<str> = sql.column(sql"select snapshot from tungsten_revisions")?
+        let kept: Vec<str> = sql.column(sql"select snapshot from marrow_revisions")?
         assert !std.text.join(kept, "").contains(scenario.original.get("code")?)
         let proposed = recovery_values(later, history, rev, scenario.restore)?
-        let current = contact_edit(app.panel, later, scenario.duringReview)?
-        let stale = try save_record(app.panel, "contacts", id, later.revision, proposed)
+        let current = contact_edit(db, later, scenario.duringReview)?
+        let stale = try db.save("contacts", id, later.revision, proposed)
         assert stale.err() == .Some(.Conflict)
-        history = record_history("contacts", id)?
+        history = db.history("contacts", id)?
         assert recovery_preview(history, rev, allowed)? == scenario.conflict
         let refreshed = recovery_values(current, history, rev, scenario.restore)?
-        let restored = save_record(app.panel, "contacts", id, current.revision, refreshed)?
+        let restored = db.save("contacts", id, current.revision, refreshed)?
         assert restored.revision == current.revision + 1
-        assert rows(app, "contacts")?[0].values == scenario.result
-        history = record_history("contacts", id)?
+        let saved = db.query("contacts").pick(["address", "phone", "code"]).get()?
+        assert saved[0].values == scenario.result
+        history = db.history("contacts", id)?
         assert history.len() == restored.revision
         for item in history { assert !item.values.contains("code") }
         assert history[restored.revision - 1].withheld.is_empty()

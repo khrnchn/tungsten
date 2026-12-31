@@ -1,16 +1,15 @@
 namespace filament
 
-priv fn seeded_app(panel: Panel, seeds: Vec<Write>) -> Application
-    needs { sql.Db } fails { StoreError, std.sys.IoError } {
-    assert panel.valid()
-    create_tables(panel)?
-    if !seeds.is_empty() { let _ = save_records(panel, seeds)? }
-    Application { panel: panel.clone() }
+priv fn seeded_app(panel: Panel, seeds: Vec<marrow.Write>) -> Application
+    needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    let app = panel.clone().start()?
+    if !seeds.is_empty() { let _ = app.schema.save_all(seeds)? }
+    app
 }
 
 /// Live records, oldest first, with the fields of the resource only.
-priv fn rows(app: Application, slug: str) -> Vec<Record> needs { sql.Db } fails { StoreError } {
-    let out = app.panel.query(slug).sort("id").get()?
+priv fn rows(app: Application, slug: str) -> Vec<marrow.Record> needs { sql.Db } fails { marrow.Error } {
+    let out = app.schema.query(slug).sort("id").get()?
     for row in mut out {
         for name in ["created_at", "updated_at"] { let _ = row.values.remove(name) }
     }
@@ -24,33 +23,32 @@ priv fn served(mut app: Application, s: Session, path: str, post: bool, params: 
 }
 
 /// A fresh "items" table with exactly these records, whatever they hold.
-priv fn table_of(fields: Vec<Field>, records: Vec<Record>) -> Application
-    needs { sql.Db } fails { StoreError, std.sys.IoError, sql.Error } {
+priv fn table_of(fields: Vec<Field>, records: Vec<marrow.Record>) -> Application
+    needs { sql.Db } fails { marrow.Error, std.sys.IoError, sql.Error } {
     sql.exec_script("drop table if exists items")?
     let r = Resource { slug: "items", title: fields[0].name.clone(), singular: "Item", plural: "Items", fields: fields.clone(), columns: [] }
-    let panel = Panel { brand: "Items", resources: [r] }
-    create_tables(panel)?
+    let app = Panel { brand: "Items", resources: [r] }.start()?
     for row in records {
         let names = [sql"id", sql"revision"].to_vec()
         let values = [sql"${row.id}", sql"${row.revision}"].to_vec()
         for key in row.values.keys_view() {
             let value = row.values.get(key) ?? ""
-            names.push(quoted(key))
+            names.push(sql"${sql.ident(key)}")
             values.push(if value.is_empty() { sql"null" } else { sql"$value" })
         }
-        let _ = run_sql(.Auto, .Exec, sql"insert into items (${sql.join_queries(names, ", ")}) values (${sql.join_queries(values, ", ")})")?
+        let _ = sql"insert into items (${sql.join_queries(names, ", ")}) values (${sql.join_queries(values, ", ")})".exec()?
     }
-    Application { panel }
+    app
 }
 
-priv fn ids_of(rows: Vec<Record>) -> Vec<u64> {
+priv fn ids_of(rows: Vec<marrow.Record>) -> Vec<u64> {
     let out: Vec<u64> = []
     for row in rows { out.push(row.id) }
     out
 }
 
-priv fn items(fields: Vec<Field>, records: Vec<Record>) -> Query
-    needs { sql.Db } fails { StoreError, std.sys.IoError, sql.Error } {
+priv fn items(fields: Vec<Field>, records: Vec<marrow.Record>) -> marrow.Query
+    needs { sql.Db } fails { marrow.Error, std.sys.IoError, sql.Error } {
     let app = table_of(fields, records)?
-    app.panel.query("items")
+    app.schema.query("items")
 }

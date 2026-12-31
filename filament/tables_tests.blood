@@ -1,12 +1,12 @@
 namespace filament
 
-priv fn sample_row(id: u64, title: str, status: str, total: str) -> Record {
+priv fn sample_row(id: u64, title: str, status: str, total: str) -> marrow.Record {
     let m: Map<str,str> = []
     m.insert("title", title.clone())
     m.insert("status", status.clone())
     m.insert("total", total.clone())
     m.insert("hidden_key", "internal")
-    Record { id, revision: id + 100, values: m }
+    marrow.Record { id, revision: id + 100, values: m }
 }
 
 priv fn sample_cols() -> Vec<Column> {
@@ -21,11 +21,11 @@ priv fn sample_fields() -> Vec<Field> {
     [field("title", "Title", "text"), field("status", "Status", "text"), field("total", "Total", "number"), field("hidden_key", "Hidden", "text")]
 }
 
-priv fn sample(records: Vec<Record>) -> Query needs { sql.Db } fails { StoreError, std.sys.IoError, sql.Error } {
+priv fn sample(records: Vec<marrow.Record>) -> marrow.Query needs { sql.Db } fails { marrow.Error, std.sys.IoError, sql.Error } {
     items(sample_fields(), records)?
 }
 
-priv fn sample_rows() -> Vec<Record> {
+priv fn sample_rows() -> Vec<marrow.Record> {
     [
         sample_row(1, "École", "published", "12.40"),
         sample_row(2, "École", "draft", "2"),
@@ -109,7 +109,7 @@ test "Table escapes user input in cells, options, labels, group headings, and fo
         let params: Map<str,str> = []
         params.insert("group", "status")
         let hostile = "\"><script>alert('X')</script>"
-        let rows: Vec<Record> = [sample_row(1, hostile, hostile, "100.00")]
+        let rows: Vec<marrow.Record> = [sample_row(1, hostile, hostile, "100.00")]
         let html = render_table(sample(rows)?, sample_cols(), params, "/admin/posts", hostile, TableAccess { writable: true, deletable: true })?
         assert !html.contains("<script>")
         assert html.contains("ft-group")
@@ -124,7 +124,7 @@ test "Table escapes user input in cells, options, labels, group headings, and fo
 
 test "Table groups rows and summarizes the whole filtered selection across page boundaries" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        let rows: Vec<Record> = []
+        let rows: Vec<marrow.Record> = []
         for i in 1..=14 {
             rows.push(sample_row(i, "Test $i", if i % 2 == 0 { "published" } else { "draft" }, "1"))
         }
@@ -163,7 +163,7 @@ test "Table styles and formats booleans, badges, money, and empty values" {
 
 test "CSV selection includes later pages, respects filters and excludes private attributes" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        let rows: Vec<Record> = []
+        let rows: Vec<marrow.Record> = []
         for i in 1..=7 { rows.push(sample_row(i, "Author $i", "draft", "$i")) }
         rows.push(sample_row(8, "Secret", "archived", "999"))
         let params: Map<str,str> = []
@@ -186,7 +186,7 @@ test "CSV selection includes later pages, respects filters and excludes private 
 test "CSV quotes line breaks and separators, neutralizes spreadsheet expressions for headers and cells" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let cols: Vec<Column> = [column("title", "=title"), column("status", "Status")]
-        let rows: Vec<Record> = [
+        let rows: Vec<marrow.Record> = [
             sample_row(1, "one,two\n\"three\"", "draft", ""),
             sample_row(2, "=SUM(1,2)", " +2", ""),
             sample_row(3, "＠danger", "\n-2", ""),
@@ -212,7 +212,7 @@ test "Table empty states distinguish no records from a filter miss" {
 test "Table summary uses decimal sorting and aggregation before formatting" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let cols: Vec<Column> = [column("total", "Total").sortable().summarize().money("MYR")]
-        let rows: Vec<Record> = [
+        let rows: Vec<marrow.Record> = [
             sample_row(1, "", "", "9007199254740993"),
             sample_row(2, "", "", "9007199254740992"),
             sample_row(3, "", "", "0.01"),
@@ -261,10 +261,10 @@ test "Table visibility hides only toggleable column cells and never expands acce
     }
 }
 
-priv fn upstream_projects() -> Vec<Record> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let text = std.sys.Fs.read_text("../fixtures/reads.json")?
+priv fn upstream_projects() -> Vec<marrow.Record> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let text = std.sys.Fs.read_text("fixtures/reads.json")?
     let projects = std.json.Cursor.new(text).field("projects")?
-    let rows: Vec<Record> = []
+    let rows: Vec<marrow.Record> = []
     while projects.next_elem()? is .Some(item) {
         if item.field("organization_id")?.as_u64()? != 7 { continue }
         let values: Map<str,str> = []
@@ -272,17 +272,17 @@ priv fn upstream_projects() -> Vec<Record> needs { std.sys.Fs } fails { std.sys.
         values.insert("status", item.field("status")?.as_str()?)
         let budget = item.field("budget")?.as_u64()?
         values.insert("budget", "$budget")
-        rows.push(Record { id: item.field("id")?.as_u64()?, revision: 1, values })
+        rows.push(marrow.Record { id: item.field("id")?.as_u64()?, revision: 1, values })
     }
     rows
 }
 
 test "Filament conformance list-search.json, including rejected arguments" {
-    let records: Vec<Record> = []
+    let records: Vec<marrow.Record> = []
     let text = ""
     provide { std.sys.Host } {
         records = upstream_projects()?
-        text = std.sys.Fs.read_text("../fixtures/list-search.json")?
+        text = std.sys.Fs.read_text("fixtures/list-search.json")?
     }
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let fields: Vec<Field> = [field("name", "Name", "text"), field("status", "Status", "text"), field("budget", "Budget", "number")]

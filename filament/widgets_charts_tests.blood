@@ -1,11 +1,11 @@
 namespace filament
 
-priv fn dated_record(id: u64, date: str, amount: str, kind: str = "A") -> Record {
+priv fn dated_record(id: u64, date: str, amount: str, kind: str = "A") -> marrow.Record {
     let values: Map<str, str> = []
     values.insert("date", date.clone())
     values.insert("amount", amount.clone())
     values.insert("kind", kind.clone())
-    Record { id, revision: 1, values }
+    marrow.Record { id, revision: 1, values }
 }
 
 priv fn labels_of(data: ChartData) -> str {
@@ -15,15 +15,15 @@ priv fn labels_of(data: ChartData) -> str {
 }
 
 // Amounts and dates are text here, so that a chart can meet values no form accepts.
-priv fn draw(w: Widget, records: Vec<Record>, filter: FilterValues = FilterValues {}) -> str
-    needs { sql.Db } fails { StoreError, std.sys.IoError, sql.Error } {
+priv fn draw(w: Widget, records: Vec<marrow.Record>, filter: FilterValues = FilterValues {}) -> str
+    needs { sql.Db } fails { marrow.Error, std.sys.IoError, sql.Error } {
     let app = table_of([field("kind", "Kind", "text"), field("date", "Date", "text"), field("amount", "Amount", "text")], records)?
     widgets(app, panel_actor("Administrator"), [w.clone()], filter)?
 }
 
 test "dated charts add exact decimals and keep empty periods" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        let records: Vec<Record> = [
+        let records: Vec<marrow.Record> = [
             dated_record(1, "2026-11-30", "0.10"), dated_record(2, "2026-11-01T09:30", "0.20"),
             dated_record(3, "2027-02-28", "-1.05"), dated_record(4, "", "5"), dated_record(5, "2027-13-01", "5"),
         ]
@@ -36,7 +36,7 @@ test "dated charts add exact decimals and keep empty periods" {
         assert html.contains("Line chart by month, Nov 2026 to Feb 2027. Highest: Nov 2026, RM 0.30. Lowest: Feb 2027, RM -1.05.")
         assert html.contains("2 without a valid date, not shown.")
         assert labels_of(dated_points(w, records, .Year)) == "2026=0.30;2027=-1.05;"
-        let day: Vec<Record> = [dated_record(1, "2024-02-28", "1"), dated_record(2, "2024-03-01", "2")]
+        let day: Vec<marrow.Record> = [dated_record(1, "2024-02-28", "1"), dated_record(2, "2024-03-01", "2")]
         assert labels_of(dated_points(w, day, .Day)) == "2024-02-28=1;2024-02-29=0;2024-03-01=2;"
     }
 }
@@ -69,7 +69,7 @@ test "axis ticks are round, include zero and cover every value" {
 
 test "bars and doughnuts count every group and escape labels" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        let records: Vec<Record> = []
+        let records: Vec<marrow.Record> = []
         for i in 0..20 { records.push(dated_record(i + 1, "2027-01-01", "1", if i < 5 { "<Big>" } else { "Group $i" })) }
         records.push(dated_record(30, "2027-01-01", "1", ""))
         let bars = draw(bar_chart("items", "By kind", "kind"), records)?
@@ -128,7 +128,7 @@ test "table widgets show the newest records in their own columns" {
 test "dashboard filters apply only to widgets that opt in" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let form = DashboardFilter { label: "Kind", options: ["A", "B"] }
-        let records: Vec<Record> = [dated_record(1, "2027-01-01", "1"), dated_record(2, "2027-01-31T10:00", "1"), dated_record(3, "2027-02-01", "1"), dated_record(4, "", "1"), dated_record(5, "2027-01-10", "1", "B")]
+        let records: Vec<marrow.Record> = [dated_record(1, "2027-01-01", "1"), dated_record(2, "2027-01-31T10:00", "1"), dated_record(3, "2027-02-01", "1"), dated_record(4, "", "1"), dated_record(5, "2027-01-10", "1", "B")]
         let both = stat("items", "Both").filtered_by("date", "kind")
         let january = filter_values(form, panel_values("from=2027-01-01&until=2027-01-31&pick=A"))
         assert january.error.is_empty()
@@ -156,8 +156,8 @@ test "filters compare stored values while charts show labels" {
             field("amount", "Amount", "number"),
         ]
         let app = table_of(fields, [
-            Record { id: 1, revision: 1, values: panel_values("state=draft&amount=10") },
-            Record { id: 2, revision: 1, values: panel_values("state=live&colors=%5B%22r%22%2C%22b%22%5D&amount=2") },
+            marrow.Record { id: 1, revision: 1, values: panel_values("state=draft&amount=10") },
+            marrow.Record { id: 2, revision: 1, values: panel_values("state=live&colors=%5B%22r%22%2C%22b%22%5D&amount=2") },
         ])?
         let s = panel_actor("Administrator")
         let states = doughnut_chart("items", "States", "state").measure("amount", "").filtered_by("", "state")

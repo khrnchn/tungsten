@@ -13,7 +13,7 @@ priv struct Import {
     chosen: Map<str,str> = []
     mapping_errors: Map<str,str> = []
     // IDs are row numbers as a spreadsheet shows them, with the header as row 1.
-    records: Vec<Record> = []
+    records: Vec<marrow.Record> = []
     errors: Vec<str> = []
 }
 
@@ -26,7 +26,7 @@ priv fn csv_text(raw: str) -> str {
 /// Read, map and check the whole file. Nothing is saved here, and the caller
 /// may save only if there is no problem and no error.
 priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,str>) -> Import
-    needs { sql.Db } fails { StoreError } {
+    needs { sql.Db } fails { marrow.Error } {
     let result = Import {}
     let source = params.get("csv") ?? ""
     if source.trim().is_empty() { return Import { problem: "Paste a header line and at least one row.", ..result } }
@@ -163,7 +163,7 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
                 if key.split(".")[0] == f.name { result.errors.push("Row $number, ${f.label}: ${errors.get(key) ?? ""}") }
             }
         }
-        let record = Record { id: number, revision: 0, values: clean(fields, input) }
+        let record = marrow.Record { id: number, revision: 0, values: clean(fields, input) }
         if result.errors.len() == before && !r.visible(s, record) {
             result.errors.push("Row $number: Your account cannot create this record.")
         }
@@ -174,7 +174,7 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
 }
 
 priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<str,str>, post: bool, run: bool)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     if !r.importable { return http.Response.status(404) }
     if !r.writable(s) { return denied(app.panel, s) }
     if run && !post { return http.Response.status(405) }
@@ -182,9 +182,9 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
     let plan = if post { read_import(app, r, s, params)? } else { Import {} }
     let failed = !plan.problem.is_empty() || !plan.mapping_errors.is_empty() || !plan.errors.is_empty()
     if run && !failed {
-        let batch: Vec<Write> = []
-        for row in plan.records { batch.push(Write { slug: r.slug.clone(), values: row.values.clone(), actor: s.role.clone(), at: s.now.clone() }) }
-        let _ = save_records(app.panel, batch) catch { e => return failed_write(app.panel, s, e) }
+        let batch: Vec<marrow.Write> = []
+        for row in plan.records { batch.push(marrow.Write { table: r.slug.clone(), values: row.values.clone(), actor: s.role.clone(), at: s.now.clone() }) }
+        let _ = app.schema.save_all(batch) catch { e => return failed_write(app.panel, s, e) }
         return finish(mut app, "imported", "${plan.records.len()} added to ${r.plural}", r.base())
     }
     let out = "<form class=\"import\" novalidate method=\"post\" action=\"$base\">${hidden("csrf",s.csrf)}"

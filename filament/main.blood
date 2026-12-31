@@ -1,7 +1,7 @@
 namespace filament
 
 /// Bind to loopback and serve the example. Embedders may instead pass their own panel to serve().
-pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, StoreError, sql.Error, http.RouteConflict } {
+pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, marrow.Error, sql.Error, http.RouteConflict } {
     provide { std.sys.Host } {
         let path = std.sys.Env.var("FILAMENT_DATA") ?? "panel.db"
         let number = std.num.parse_u64(std.sys.Env.var("FILAMENT_PORT") ?? "8789") ?? 0
@@ -9,8 +9,6 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, StoreError, sql.Error
             std.sys.Stdio.eprintln("FILAMENT_PORT must be between 1 and 65535.")
             return 2
         }
-        let panel = demo_panel()
-        if !panel.valid() { fail StoreError.Invalid }
         let exists = std.sys.Fs.exists(path)?
         if !exists {
             // Only the owner may read the data. An empty file is a valid new database.
@@ -19,13 +17,13 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, StoreError, sql.Error
         provide { sql.sqlite.Open(path, .{}) } {
             // Wait for the disk on every commit, so a power cut loses nothing.
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
-            create_tables(panel)?
+            let app = demo_panel().start()?
             if !exists && (std.sys.Env.var("FILAMENT_SEED") ?? "1") == "1" {
-                let _ = save_records(panel, demo_data())?
+                let _ = app.schema.save_all(demo_data())?
             }
             let keys = access_keys()?
             std.sys.Stdio.write_out("Tungsten · http://127.0.0.1:$number/admin\n")?
-            serve(Application { panel: move panel }, move keys, number.to_u16())?
+            serve(move app, move keys, number.to_u16())?
         }
         0
     }

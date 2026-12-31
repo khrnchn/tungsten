@@ -15,7 +15,7 @@ priv fn history_value(r: Resource, f: Field, values: Map<str,str>) -> str {
     entry_text(f, value)
 }
 
-priv fn history_origin(origin: Revision) -> str {
+priv fn history_origin(origin: marrow.Revision) -> str {
     let who = if origin.actor.is_empty() { "Unknown user" } else { esc(origin.actor) }
     "$who, <time datetime=\"${esc(origin.at)}\">${esc(origin.at[0..10].clone())} ${esc(origin.at[11..16].clone())} UTC</time>"
 }
@@ -32,8 +32,8 @@ priv fn history_css() -> str {
 </style>"#
 }
 
-priv fn history(mut app: Application, r: Resource, s: Session, row: Record, step: str, post: bool, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Record, step: str, post: bool, params: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     if s.role != "Administrator" { return denied(app.panel,s) }
     if step.is_empty() {
         if post { return http.Response.status(405) }
@@ -48,14 +48,14 @@ priv fn history(mut app: Application, r: Resource, s: Session, row: Record, step
     let fields = schema(app,r,s)?
     // Stored values never include unsaved fields, so they cannot be checked here.
     fields.retain { f => f.saved }
-    let versions = record_history(r.slug,row.id)?
+    let versions = app.schema.history(r.slug,row.id)?
     let offered = undo_fields(fields,row,versions,change) catch { e => return failed_write(app.panel,s,e) }
     let selected: Vec<str> = []
     for item in offered {
         if (params.get("field_${item.name}") ?? "") == "1" { selected.push(item.name.clone()) }
     }
     if selected.is_empty() { return undo_page(app,r,s,row,change,.Some(selected),["Select at least one field to undo."])? }
-    let proposed = recovery_values(row,versions,change,selected) catch { e => return failed_write(app.panel,s,e) }
+    let proposed = marrow.recovery_values(row,versions,change,selected) catch { e => return failed_write(app.panel,s,e) }
     let errors: Vec<str> = []
     let state = form_state(fields,proposed,false)
     for f in fields {
@@ -70,10 +70,10 @@ priv fn history(mut app: Application, r: Resource, s: Session, row: Record, step
     write_row(mut app,r,s,row,proposed,"undone")?
 }
 
-priv fn history_page(app: Application, r: Resource, s: Session, row: Record, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let fields = schema(app,r,s)?
-    let versions = record_history(r.slug,row.id)?
+    let versions = app.schema.history(r.slug,row.id)?
     if versions.is_empty() { return problem(app.panel,s,404,"This record has no history.") }
     let path = "${r.base()}/${row.id}"
     let body = history_css()
@@ -116,16 +116,16 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: Record, par
 }
 
 // What undoing the whole change would alter on the record as it stands today.
-priv fn undo_fields(fields: Vec<Field>, row: Record, versions: Vec<Revision>, change: u64) -> Vec<RecoveryField>
-    fails { StoreError } {
+priv fn undo_fields(fields: Vec<Field>, row: marrow.Record, versions: Vec<marrow.Revision>, change: u64) -> Vec<marrow.RecoveryField>
+    fails { marrow.Error } {
     let keys: Vec<str> = []
     for f in fields {
         if in_history(f) && !f.locked { keys.push(f.name.clone()) }
     }
     if keys.is_empty() { return [] }
-    let result = recovery_preview(versions,change,keys)?
+    let result = marrow.recovery_preview(versions,change,keys)?
     if result.is_empty() { return result }
-    let proposed = recovery_values(row,versions,change,keys)?
+    let proposed = marrow.recovery_values(row,versions,change,keys)?
     let state = form_state(fields,proposed,false)
     result.retain { item =>
         let changes = false
@@ -139,10 +139,10 @@ priv fn undo_fields(fields: Vec<Field>, row: Record, versions: Vec<Revision>, ch
 
 // A missing selection is a first visit. Later edits then start unselected, so
 // replacing one always takes a deliberate choice.
-priv fn undo_page(app: Application, r: Resource, s: Session, row: Record, change: u64,
-    selected: Option<Vec<str>>, errors: Vec<str>) -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record, change: u64,
+    selected: Option<Vec<str>>, errors: Vec<str>) -> http.Response needs { sql.Db } fails { marrow.Error } {
     let fields = schema(app,r,s)?
-    let versions = record_history(r.slug,row.id)?
+    let versions = app.schema.history(r.slug,row.id)?
     let offered = undo_fields(fields,row,versions,change) catch { e => return failed_write(app.panel,s,e) }
     let before = versions[change - 2].values
     let after = versions[change - 1].values
@@ -181,14 +181,14 @@ priv fn undo_page(app: Application, r: Resource, s: Session, row: Record, change
     page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, "Undo revision $change", "", body))
 }
 
-priv fn trash_link(app: Application, r: Resource, s: Session) -> str needs { sql.Db } fails { StoreError } {
+priv fn trash_link(app: Application, r: Resource, s: Session) -> str needs { sql.Db } fails { marrow.Error } {
     let count = visible(app,r,s).trashed().count()?
     if !r.deletable(s) || (!r.soft_delete && count == 0) { return "" }
     "<a class=\"btn\" href=\"${r.base()}/trash\">Trash ($count)</a>"
 }
 
 priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bool, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     if !r.deletable(s) { return denied(app.panel,s) }
     let trashed = visible(app,r,s).trashed()
     let count = trashed.count()?
@@ -197,7 +197,7 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
     if step.is_empty() && !post { return trash_page(app,r,s,trashed,count,params)? }
     if !post || (step != "restore" && step != "delete" && step != "purge") { return http.Response.status(404) }
 
-    let selected: Vec<Record> = []
+    let selected: Vec<marrow.Record> = []
     for key in params.keys_view() {
         if key == "csrf" { continue }
         if !key.starts_with("row_") { return http.Response.status(400) }
@@ -212,19 +212,19 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
             for key in r.parents.keys_view() {
                 let value = row.values.get(key) ?? ""
                 if value.is_empty() { continue }
-                if app.panel.query(r.parents.get(key) ?? "").find(std.num.parse_u64(value) ?? 0)?.is_none() {
+                if app.schema.query(r.parents.get(key) ?? "").find(std.num.parse_u64(value) ?? 0)?.is_none() {
                     return problem(app.panel,s,409,"${record_title(r,row)} is linked to a record that is not available. Restore the linked record first.")
                 }
             }
         }
-        restore_records(app.panel,r.slug,selected,s.role,s.now) catch { e => return failed_write(app.panel,s,e) }
+        app.schema.restore(r.slug,selected,s.role,s.now) catch { e => return failed_write(app.panel,s,e) }
         return finish(mut app, "restored", "${selected.len()} from ${r.plural}", r.base())
     }
     if referenced(app,r,selected,true)? {
         return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first, including any in the trash.")
     }
     if step == "purge" {
-        delete_records(app.panel,r.slug,selected) catch { e => return failed_write(app.panel,s,e) }
+        app.schema.delete(r.slug,selected) catch { e => return failed_write(app.panel,s,e) }
         return finish(mut app, "purged", "${selected.len()} from ${r.plural}", "${r.base()}/trash")
     }
     let out = "<form class=\"card\" method=\"post\" action=\"${r.base()}/trash/purge\">${hidden("csrf",s.csrf)}<h2>Delete these records permanently?</h2><p>This also erases their history and cannot be undone.</p>"
@@ -236,8 +236,8 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
     page(200, shell(app.panel, s, r.slug, "Delete permanently", "", out))
 }
 
-priv fn trash_page(app: Application, r: Resource, s: Session, trashed: Query, count: u64, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn trash_page(app: Application, r: Resource, s: Session, trashed: marrow.Query, count: u64, params: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let body = ""
     let back = "<a class=\"btn\" href=\"${r.base()}\">Back to ${esc(r.plural)}</a>"
     if count == 0 {
@@ -251,7 +251,7 @@ priv fn trash_page(app: Application, r: Resource, s: Session, trashed: Query, co
     let pages = 1 + (count - 1) / 50
     let current = std.num.clamp(std.num.parse_u64(params.get("page") ?? "") ?? 1, 1, pages)
     for row in trashed.clone().limit(50, (current - 1) * 50).get()? {
-        let versions = record_history(r.slug,row.id)?
+        let versions = app.schema.history(r.slug,row.id)?
         let origin = if versions.is_empty() { "" } else { "<p class=\"muted\">Deleted by ${history_origin(versions[versions.len() - 1])}</p>" }
         body.push("<div class=\"fh-item\"><label><input type=\"checkbox\" name=\"row_${row.id}\" value=\"${row.revision}\">${esc(record_title(r,row))}</label>$origin<details><summary>Show details</summary>${infolist(fields,row.values)}</details></div>")
     }

@@ -48,7 +48,7 @@ pub fn Action.changes(a: Action) -> Map<str,str> {
     changes
 }
 
-priv fn applies(a: Action, row: Record) -> bool {
+priv fn applies(a: Action, row: marrow.Record) -> bool {
     if !a.when_key.is_empty() && (row.values.get(a.when_key) ?? "") != a.when_value { return false }
     if !a.inputs.is_empty() { return true }
     let changes = a.changes()
@@ -83,7 +83,7 @@ priv fn denied(p: Panel, s: Session) -> http.Response {
     problem(p, s, 403, "Your account cannot perform this action.")
 }
 
-priv fn failed_write(panel: Panel, s: Session, error: StoreError) -> http.Response {
+priv fn failed_write(panel: Panel, s: Session, error: marrow.Error) -> http.Response {
     match error {
         .Conflict => problem(panel, s, 409, "The record changed or was deleted. Open the latest version before trying again."),
         .Invalid => problem(panel, s, 422, "Check the selected records and try again."),
@@ -93,8 +93,8 @@ priv fn failed_write(panel: Panel, s: Session, error: StoreError) -> http.Respon
     }
 }
 
-priv fn write_row(mut app: Application, r: Resource, s: Session, row: Record,
-    params: Map<str,str>, event: str, only: str = "") -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Record,
+    params: Map<str,str>, event: str, only: str = "") -> http.Response needs { sql.Db } fails { marrow.Error } {
     if !r.writable(s) { return denied(app.panel, s) }
     let fields = schema(app, r, s)?
     let submitted = event == "saved" || event == "created"
@@ -113,7 +113,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: Record,
     for f in fields {
         let value = field_value(f, input, false)
         if !f.distinct || value.is_empty() || errors.contains(f.name) { continue }
-        let others = app.panel.query(r.slug).filter(f.name, value).where_sql(sql"t.id <> ${row.id}")
+        let others = app.schema.query(r.slug).filter(f.name, value).where_sql(sql"t.id <> ${row.id}")
         if others.count()? > 0 { errors.insert(f.name.clone(), "Another record already has this value.") }
     }
     if !errors.is_empty() {
@@ -127,13 +127,13 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: Record,
         updated.values.insert(key.clone(), changes.get(key) ?? "")
     }
     if !r.visible(s, updated) { return denied(app.panel, s) }
-    let saved = save_record(app.panel, r.slug, row.id, row.revision, updated.values, s.role, s.now) catch {
+    let saved = app.schema.save(r.slug, row.id, row.revision, updated.values, s.role, s.now) catch {
         e => return failed_write(app.panel, s, e),
     }
     finish(mut app, event, "${r.singular} #${saved.id}", "${r.base()}/${saved.id}")
 }
 
-priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<Record>) -> http.Response {
+priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<marrow.Record>) -> http.Response {
     let question = if r.soft_delete { "Move these records to the trash?" } else { "Delete these records permanently?" }
     let out = "<form class=\"card\" method=\"post\" action=\"${r.base()}/bulk/delete\">${hidden("csrf",s.csrf)}<h2>$question</h2>"
     for row in selection {
@@ -145,16 +145,16 @@ priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<Rec
 }
 
 priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>, step: str)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     if step != "export" && !r.deletable(s) { return denied(app.panel,s) }
-    let selected: Vec<Record> = []
+    let selected: Vec<marrow.Record> = []
     for key in params.keys_view() {
         if key == "csrf" || key == "view" { continue }
         if !key.starts_with("row_") { return http.Response.status(400) }
         let id = std.num.parse_u64(key[4..]) ?? 0
         let v = std.num.parse_u64(params.get(key) ?? "") ?? 0
         if key != "row_$id" || id == 0 { return http.Response.status(400) }
-        let .Some(row) = app.panel.query(r.slug).find(id)? else { return failed_write(app.panel,s,.Conflict) }
+        let .Some(row) = app.schema.query(r.slug).find(id)? else { return failed_write(app.panel,s,.Conflict) }
         if !r.visible(s,row) { return denied(app.panel,s) }
         if row.revision != v { return failed_write(app.panel,s,.Conflict) }
         selected.push(row.clone())
@@ -167,10 +167,10 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
     }
     if step != "delete" { return confirm_delete(app.panel,r,s,selected) }
     if r.soft_delete {
-        trash_records(app.panel, r.slug, selected, s.role, s.now) catch { e => return failed_write(app.panel,s,e) }
+        app.schema.trash(r.slug, selected, s.role, s.now) catch { e => return failed_write(app.panel,s,e) }
         return finish(mut app, "trashed", "${selected.len()} from ${r.plural}", r.base())
     }
-    delete_records(app.panel, r.slug, selected) catch { e => return failed_write(app.panel,s,e) }
+    app.schema.delete(r.slug, selected) catch { e => return failed_write(app.panel,s,e) }
     finish(mut app, "deleted", "${selected.len()} from ${r.plural}", r.base())
 }
 
@@ -188,8 +188,8 @@ priv fn bulk_buttons(r: Resource, s: Session) -> str {
     if out.is_empty() { "" } else { "<div class=\"ft-acts\">$out</div>" }
 }
 
-priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, selection: Vec<Record>, bulk: bool,
-    input: Map<str,str>, errors: Map<str,str>) -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, selection: Vec<marrow.Record>, bulk: bool,
+    input: Map<str,str>, errors: Map<str,str>) -> http.Response needs { sql.Db } fails { marrow.Error } {
     let cancel = if bulk { r.base() } else { "${r.base()}/${selection[0].id}" }
     let target = if bulk { "$cancel/bulk/action/${a.name}" } else { "$cancel/action/${a.name}" }
     let out = "<form class=\"card\" novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}"
@@ -225,7 +225,7 @@ priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, sel
 }
 
 priv fn action_inputs(app: Application, r: Resource, s: Session, a: Action) -> Vec<Field>
-    needs { sql.Db } fails { StoreError } {
+    needs { sql.Db } fails { marrow.Error } {
     let asked = r.clone()
     asked.fields = a.inputs.clone()
     schema(app, asked, s)?
@@ -240,8 +240,8 @@ priv fn unlocked(r: Resource, changes: Map<str,str>) -> Resource {
     open
 }
 
-priv fn run_action(mut app: Application, r: Resource, s: Session, row: Record, key: str, post: bool, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn run_action(mut app: Application, r: Resource, s: Session, row: marrow.Record, key: str, post: bool, params: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     if !r.writable(s) { return denied(app.panel,s) }
     for a in r.actions {
         if a.name != key { continue }
@@ -276,8 +276,8 @@ priv struct Refusal {
 }
 
 priv struct Batch {
-    records: Vec<Record> = []
-    writes: Vec<Write> = []
+    records: Vec<marrow.Record> = []
+    writes: Vec<marrow.Write> = []
     refused: Vec<Refusal> = []
 }
 
@@ -285,7 +285,7 @@ priv struct Batch {
 /// Errors on `pending` fields are left out: the next page asks for them.
 /// `rule` returns a reason to refuse a record, or an empty string.
 priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str,str>, changes: Map<str,str>,
-    pending: Vec<str>, rule: Record -> str) -> Batch needs { sql.Db } fails { StoreError } {
+    pending: Vec<str>, rule: marrow.Record -> str) -> Batch needs { sql.Db } fails { marrow.Error } {
     let batch = Batch {}
     let fields = schema(app, unlocked(r, changes), s)?
     // Stored values never include unsaved fields, so they cannot be checked here.
@@ -293,7 +293,7 @@ priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str,st
     for key in params.keys_view() {
         if !key.starts_with("row_") { continue }
         let id = std.num.parse_u64(key[4..]) ?? 0
-        let found = if key == "row_$id" { app.panel.query(r.slug).find(id)? } else { Option<Record>.None }
+        let found = if key == "row_$id" { app.schema.query(r.slug).find(id)? } else { Option<marrow.Record>.None }
         let .Some(row) = found else {
             batch.refused.push(Refusal { label: "Selected record", reason: "It is no longer available." })
             continue
@@ -330,7 +330,7 @@ priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str,st
             batch.refused.push(Refusal { label: record_title(r, row), reason })
             continue
         }
-        batch.writes.push(Write { slug: r.slug.clone(), id, revision: row.revision, values: updated.values.clone(), actor: s.role.clone(), at: s.now.clone() })
+        batch.writes.push(marrow.Write { table: r.slug.clone(), id, revision: row.revision, values: updated.values.clone(), actor: s.role.clone(), at: s.now.clone() })
         batch.records.push(row.clone())
     }
     batch
@@ -353,7 +353,7 @@ priv fn refused_batch(app: Application, r: Resource, s: Session, batch: Batch, t
 }
 
 priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, params: Map<str,str>, confirmed: bool)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     if !r.writable(s) { return denied(app.panel,s) }
     let .Some(index) = r.actions.find_index({ a => a.name == name && a.for_selection }) else { return http.Response.status(404) }
     let a = r.actions[index]
@@ -386,14 +386,14 @@ priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, pa
     }
     if batch.records.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
     if !ready { return confirm_action(app,r,s,a,batch.records,true,input,errors)? }
-    let _ = save_records(app.panel,batch.writes) catch { e => return failed_write(app.panel,s,e) }
+    let _ = app.schema.save_all(batch.writes) catch { e => return failed_write(app.panel,s,e) }
     finish(mut app,"action","${a.label}: ${batch.records.len()} from ${r.plural}",r.base())
 }
 
 /// Values for a create form that starts as a copy. Only fields this user could
 /// fill in are kept, so locked, inactive and unsaved values stay behind.
-priv fn replica(app: Application, r: Resource, s: Session, row: Record) -> Map<str,str>
-    needs { sql.Db } fails { StoreError } {
+priv fn replica(app: Application, r: Resource, s: Session, row: marrow.Record) -> Map<str,str>
+    needs { sql.Db } fails { marrow.Error } {
     let fields = schema(app,r,s)?
     let values = clean(fields,row.values)
     for f in fields {
@@ -416,7 +416,7 @@ priv fn action_css() -> str {
 }
 
 priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let s = Session { badges: nav_badges(app, session)?, unread: unread_count(app.inbox, session.role), ..session.clone() }
     if path == "/admin" && !post { return dashboard(app,s,params)? }
     if path == "/admin/search" && !post { return search_page(app,s,params)? }
@@ -444,7 +444,7 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     if key == "data" && !post && parts.len() == 4 { return table_data(app,r,s,params)? }
     if key == "create" && parts.len() == 4 {
         if !r.writable(s) { return denied(app.panel,s) }
-        let row = Record { id: 0, revision: 0, values: [] }
+        let row = marrow.Record { id: 0, revision: 0, values: [] }
         if !post {
             let defaults: Map<str,str> = []
             for field_name in r.parents.keys_view() {
@@ -466,7 +466,7 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     if key == "trash" && parts.len() < 6 { return trash(mut app,r,s,parts.get_cloned(4) ?? "",post,params)? }
     let id = std.num.parse_u64(key) ?? 0
     if id == 0 || key != "$id" { return http.Response.status(404) }
-    let .Some(row) = app.panel.query(r.slug).find(id)? else { return problem(app.panel,s,404,"Record unavailable.") }
+    let .Some(row) = app.schema.query(r.slug).find(id)? else { return problem(app.panel,s,404,"Record unavailable.") }
     if !r.visible(s,row) { return problem(app.panel,s,404,"Record unavailable.") }
     if parts.len() == 4 && !post { return detail(app,r,s,row,params)? }
     if parts.len() > 4 && parts[4] == "history" { return history(mut app,r,s,row,parts.get_cloned(5) ?? "",post,params)? }
@@ -481,7 +481,7 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
             return write_row(mut app,r,s,row,params,"saved")?
         }
         if parts[4] == "replicate" && !post && r.replicable {
-            return edit_page(app,r,s,Record { id: 0, revision: 0, values: [] },replica(app,r,s,row),[])?
+            return edit_page(app,r,s,marrow.Record { id: 0, revision: 0, values: [] },replica(app,r,s,row),[])?
         }
         if parts[4] == "delete" && !post {
             if !r.deletable(s) { return denied(app.panel,s) }

@@ -142,7 +142,7 @@ priv fn widget_valid(w: Widget, r: Resource) -> bool {
 }
 
 // Do not display a partial total if a stored number is malformed or overflows.
-priv fn widget_value(w: Widget, rows: Vec<Record>) -> str {
+priv fn widget_value(w: Widget, rows: Vec<marrow.Record>) -> str {
     let total = decimal.Decimal.ZERO
     for row in rows {
         let .Some(amount) = widget_amount(w, row) else { return "Unavailable" }
@@ -151,7 +151,7 @@ priv fn widget_value(w: Widget, rows: Vec<Record>) -> str {
     esc(widget_number(w, total))
 }
 
-priv fn widget_stat(w: Widget, rows: Vec<Record>, value: str) -> str {
+priv fn widget_stat(w: Widget, rows: Vec<marrow.Record>, value: str) -> str {
     let icon = if w.amount.is_empty() { widget_icon(w.slug) } else { widget_icon("total") }
     let html = "<dt><span class=\"fw-icon\">$icon</span>${esc(w.label)}</dt><dd>$value</dd>"
     if !w.about.is_empty() { html.push("<dd class=\"fw-about\">${esc(w.about)}</dd>") }
@@ -166,7 +166,7 @@ priv struct WidgetGroup {
 
 // Sort before grouping so category strings from records never act as hash
 // keys. Equal counts keep natural label order.
-priv fn widget_groups(w: Widget, rows: Vec<Record>) -> Vec<WidgetGroup> {
+priv fn widget_groups(w: Widget, rows: Vec<marrow.Record>) -> Vec<WidgetGroup> {
     let labels: Vec<str> = []
     for row in rows {
         labels.push(shown_value(row, w.key))
@@ -184,7 +184,7 @@ priv fn widget_groups(w: Widget, rows: Vec<Record>) -> Vec<WidgetGroup> {
     groups
 }
 
-priv fn widget_chart(w: Widget, rows: Vec<Record>) -> str {
+priv fn widget_chart(w: Widget, rows: Vec<marrow.Record>) -> str {
     let groups = widget_groups(w, rows)
     if groups.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
     let largest = groups[0].count
@@ -199,7 +199,7 @@ priv fn widget_chart(w: Widget, rows: Vec<Record>) -> str {
     bars
 }
 
-priv fn widget_latest(w: Widget, rows: Vec<Record>, path: str) -> str {
+priv fn widget_latest(w: Widget, rows: Vec<marrow.Record>, path: str) -> str {
     if rows.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
     let list = "<ol class=\"fw-latest\">"
     for row in rows {
@@ -215,7 +215,7 @@ priv fn widget_latest(w: Widget, rows: Vec<Record>, path: str) -> str {
     list
 }
 
-priv fn widget_table(w: Widget, rows: Vec<Record>, total: u64, path: str) -> str {
+priv fn widget_table(w: Widget, rows: Vec<marrow.Record>, total: u64, path: str) -> str {
     if rows.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
     let out = "<div class=\"fw-rows\" tabindex=\"0\" role=\"region\" aria-label=\"${esc(w.label)}\"><table><thead><tr>"
     for c in w.columns {
@@ -241,7 +241,7 @@ priv fn widget_table(w: Widget, rows: Vec<Record>, total: u64, path: str) -> str
 /// Without spans, consecutive small and large cards form rows. One explicit span
 /// puts every card on a 12 column grid.
 priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: FilterValues) -> str
-    needs { sql.Db } fails { StoreError } {
+    needs { sql.Db } fails { marrow.Error } {
     let html = ""
     let current = ""
     let spans = items.any({ w => w.span > 0 })
@@ -262,11 +262,11 @@ priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: Filter
         if !w.filter_date.is_empty() { query = query.between(w.filter_date, filter.from, filter.until) }
         let counted = w.kind is .Stat && w.amount.is_empty() && w.trend_key.is_empty()
         let newest = w.kind is .Latest | .Table
-        let rows: Vec<Record> = []
+        let rows: Vec<marrow.Record> = []
         if newest {
-            rows = labelled(r, fields, query.clone().pick([]).limit(w.limit).get()?)
+            rows = labelled(query, fields, query.clone().pick([]).limit(w.limit).get()?)
         } else if !counted {
-            rows = labelled(r, fields, query.get()?)
+            rows = labelled(query, fields, query.get()?)
         }
         let small = w.kind is .Stat
         let layout = if spans { "fw-cols" } else if small { "fw-stats" } else { "fw-panels" }
@@ -299,7 +299,7 @@ priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: Filter
             .Latest => widget_latest(w, rows, path),
             .Table => widget_table(w, rows, query.count()?, path),
             .Chart => widget_chart(w, rows),
-            _ => chart_html(w, rows, if w.kind is .Doughnut { labelled(r, fields, every.get()?) } else { [] }),
+            _ => chart_html(w, rows, if w.kind is .Doughnut { labelled(query, fields, every.get()?) } else { [] }),
         })
         html.push("</section>")
     }

@@ -1,6 +1,6 @@
 namespace filament
 
-priv fn items_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
+priv fn items_fixture() -> Application needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
     let owners = Resource {
         slug: "owners", title: "name", singular: "Owner", plural: "Owners",
         fields: [field("name", "Name", "text"), field("team", "Team", "text")],
@@ -31,12 +31,12 @@ priv fn items_fixture() -> Application needs { sql.Db } fails { StoreError, std.
         actions: [Action { name: "publish", label: "Publish", key: "state", value: "live" }],
         scope_key: "team", scope_value: "Open", parents: panel_values("owner=owners"),
     }
-    let seeds: Vec<Write> = [
-        Write { slug: "owners", values: panel_values("name=Ana&team=Open") },
-        Write { slug: "owners", values: panel_values("name=Hidden+Owner&team=Private") },
-        Write { slug: "items", values: panel_values("name=One&owner=1&state=draft&hot=0&team=Open&code=c1&extra=kept") },
-        Write { slug: "items", values: panel_values("name=Two&owner=2&state=live&hot=1&team=Open&code=c2") },
-        Write { slug: "items", values: panel_values("name=Three&owner=1&state=draft&hot=1&team=Private&code=c3") },
+    let seeds: Vec<marrow.Write> = [
+        marrow.Write { table: "owners", values: panel_values("name=Ana&team=Open") },
+        marrow.Write { table: "owners", values: panel_values("name=Hidden+Owner&team=Private") },
+        marrow.Write { table: "items", values: panel_values("name=One&owner=1&state=draft&hot=0&team=Open&code=c1&extra=kept") },
+        marrow.Write { table: "items", values: panel_values("name=Two&owner=2&state=live&hot=1&team=Open&code=c2") },
+        marrow.Write { table: "items", values: panel_values("name=Three&owner=1&state=draft&hot=1&team=Private&code=c3") },
     ]
     let panel = Panel {
         brand: "Items", resources: [owners, items],

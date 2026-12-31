@@ -1,0 +1,13 @@
+Package {
+    name: "marrow"
+    version: "0.1.0"
+    caps: [.Clock]
+    test_caps: [.Clock, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "decimal", source: .Blood },
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+    ]
+    test_deps: [
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
+    ]
+}

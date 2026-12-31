@@ -45,11 +45,62 @@ pub struct Panel {
     pub accent: str = ""
 }
 
+/// A panel with its tables in place. Make one with Panel.start.
 pub struct Application {
     pub panel: Panel
+    pub schema: marrow.Schema
     pub inbox: Inbox = Inbox {}
     // Messages from the current request. The server empties this after every request.
     priv outbox: Vec<Notification> = []
+}
+
+pub fn Panel.start(move panel: Panel) -> Application needs { sql.Db } fails { std.sys.IoError } {
+    if !panel.valid() { fail std.sys.io(.Invalid, "The panel has a missing, repeated or unknown name.") }
+    let schema = panel.schema()
+    schema.create_tables()?
+    Application { panel: move panel, schema }
+}
+
+/// The tables behind the resources.
+pub fn Panel.schema(panel: Panel) -> marrow.Schema {
+    let models: Vec<marrow.Model> = []
+    for r in panel.resources {
+        let columns: Vec<marrow.Column> = []
+        for f in r.fields {
+            if !f.saved { continue }
+            let kind: marrow.Kind = .Text
+            if f.multi() || f.kind == "tags" { kind = .List }
+            else if r.parents.lookup(f.name) is .Some(parent) { kind = .Link(parent) }
+            else if f.kind == "number" || f.kind == "range" { kind = .Number }
+            else if f.kind == "toggle" || f.kind == "checkbox" { kind = .Boolean }
+            let labels: Vec<(str, str)> = []
+            if !f.choice_labels.is_empty() {
+                for i in 0..f.choices.len() { labels.push((f.choices[i].clone(), f.option_label(i))) }
+            }
+            columns.push(marrow.Column { name: f.name.clone(), kind, distinct: f.distinct, labels })
+        }
+        models.push(marrow.Model {
+            table: r.slug.clone(), title: r.title.clone(), columns, history: true, withheld: r.history_excludes.clone(),
+        })
+    }
+    marrow.Schema { models }
+}
+
+/// The live records of a resource that this user may see. The same rules hide
+/// the titles of parents that they may not.
+priv fn visible(app: Application, r: Resource, session: Session) -> marrow.Query {
+    let q = app.schema.query(r.slug)
+    let tables: Vec<str> = [r.slug.clone()]
+    for key in r.parents.keys_view() { tables.push(r.parents.get(key) ?? "") }
+    for table in tables {
+        let .Some(target) = app.panel.resource(table) else { continue }
+        if !target.allowed(session) {
+            q = q.guard(table, .Nothing)
+        } else if !target.scope_key.is_empty() && session.role != "Administrator" {
+            q = q.guard(table, .Only { column: target.scope_key.clone(), value: target.scope_value.clone() })
+        }
+    }
+    q
 }
 
 pub fn Resource.base(r: Resource) -> str { "/admin/${r.slug}" }
@@ -71,21 +122,15 @@ priv fn identifier(s: str) -> bool {
 }
 
 pub fn Panel.valid(panel: Panel) -> bool {
-    let seen: Set<str> = Set.new()
     for r in panel.resources {
-        // SQLite ignores the case of ASCII letters in table and column names.
-        let table = std.text.lower(r.slug)
-        if !identifier(r.slug) || !seen.insert(table.clone()) || reserved_slug(r.slug) { return false }
-        if table == REVISIONS || table.starts_with("sqlite_") { return false }
+        if !identifier(r.slug) || reserved_slug(r.slug) { return false }
         let names: Set<str> = Set.new()
-        let columns: Set<str> = Set.new()
         for f in r.fields {
             if !identifier(f.name) || !names.insert(f.name.clone()) || f.name == "csrf" { return false }
-            if system_column(std.text.lower(f.name)) || !columns.insert(std.text.lower(f.name)) { return false }
         }
         for c in r.columns {
             let ranged = c.filter_kind == .Number && !r.fields.any({ f => f.name == c.name && (f.kind == "number" || f.kind == "range") })
-            if ranged || (!names.contains(c.name) && !system_column(c.name)) { return false }
+            if ranged || (!names.contains(c.name) && !marrow.system_column(c.name)) { return false }
         }
         if !r.scope_key.is_empty() && !names.contains(r.scope_key) { return false }
         if !names.contains(r.title) || !fields_valid(r.fields) { return false }
@@ -102,7 +147,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
             if !identifier(a.name) || !actions.insert(a.name.clone()) || !valid_action(a, names) { return false }
         }
     }
-    !panel.resources.is_empty() && extras_valid(panel)
+    panel.schema().valid() && extras_valid(panel)
 }
 
 pub fn Resource.allowed(r: Resource, session: Session) -> bool {
@@ -117,13 +162,13 @@ pub fn Resource.deletable(r: Resource, session: Session) -> bool {
     r.writable(session) && r.allow_delete && session.role == "Administrator"
 }
 
-pub fn Resource.visible(r: Resource, session: Session, row: Record) -> bool {
+pub fn Resource.visible(r: Resource, session: Session, row: marrow.Record) -> bool {
     if !r.allowed(session) { return false }
     if r.scope_key == "" || session.role == "Administrator" { return true }
     row.values.lookup(r.scope_key) == .Some(r.scope_value.clone())
 }
 
-priv fn record_title(r: Resource, row: Record) -> str {
+priv fn record_title(r: Resource, row: marrow.Record) -> str {
     let title = row.values.get(r.title) ?? ""
     if title.trim() == "" { return "#${row.id}" }
     title
@@ -131,7 +176,7 @@ priv fn record_title(r: Resource, row: Record) -> str {
 
 /// Resolve relationship choices for this user on every read AND every submit.
 priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field>
-    needs { sql.Db } fails { StoreError } {
+    needs { sql.Db } fails { marrow.Error } {
     let fields = r.fields.clone()
     for f in mut fields {
         let .Some(slug) = r.parents.lookup(f.name) else { continue }
@@ -149,10 +194,10 @@ priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field>
 // Show labels instead of stored option values and relationship IDs. The stored
 // value stays available to filters and inline controls under "@" and the name.
 // A related record this user cannot see leaves no trace of its ID.
-priv fn labelled(r: Resource, fields: Vec<Field>, rows: Vec<Record>) -> Vec<Record> {
+priv fn labelled(query: marrow.Query, fields: Vec<Field>, rows: Vec<marrow.Record>) -> Vec<marrow.Record> {
     let data = rows.clone()
     for f in fields {
-        let related = r.parents.contains(f.name)
+        let related = query.links(f.name)
         if !related && f.choice_labels.is_empty() { continue }
         let labels: Map<str,str> = []
         for i in 0..f.choices.len() { labels.insert(f.choices[i].clone(), f.option_label(i)) }
@@ -175,14 +220,14 @@ priv fn labelled(r: Resource, fields: Vec<Field>, rows: Vec<Record>) -> Vec<Reco
 
 // Restrict deletion even if the referring resource is not visible to the actor.
 // Permanent deletion must also count links from the trash, since those can be restored.
-priv fn referenced(app: Application, r: Resource, selected: Vec<Record>, include_trash: bool = false) -> bool
-    needs { sql.Db } fails { StoreError } {
+priv fn referenced(app: Application, r: Resource, selected: Vec<marrow.Record>, include_trash: bool = false) -> bool
+    needs { sql.Db } fails { marrow.Error } {
     let ids: Vec<str> = []
     for row in selected { ids.push("${row.id}") }
     for child in app.panel.resources {
         for key in child.parents.keys_view() {
             if child.parents.lookup(key) != .Some(r.slug.clone()) { continue }
-            let links = app.panel.query(child.slug).any_of(key, ids)
+            let links = app.schema.query(child.slug).any_of(key, ids)
             if include_trash { links = links.with_trashed() }
             if links.count()? > 0 { return true }
         }

@@ -56,8 +56,8 @@ priv fn embed_table(html: str, base: str, path: str, anchor: str, prefix: str, o
 }
 
 /// One table for each relationship that points at this record.
-priv fn related(app: Application, r: Resource, s: Session, row: Record, params: Map<str,str>) -> str
-    needs { sql.Db } fails { StoreError } {
+priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>) -> str
+    needs { sql.Db } fails { marrow.Error } {
     let prefixes: Vec<str> = []
     for child in app.panel.resources {
         for key in child.parents.keys_view() {
@@ -109,8 +109,8 @@ priv fn related(app: Application, r: Resource, s: Session, row: Record, params: 
 
 /// GET lists records without a parent. POST links or unlinks the selected ones.
 /// Only the child changes, so this needs write access to it and not to the parent.
-priv fn link_page(mut app: Application, r: Resource, s: Session, row: Record, relation: str, attach: bool,
-    params: Map<str,str>, post: bool) -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Record, relation: str, attach: bool,
+    params: Map<str,str>, post: bool) -> http.Response needs { sql.Db } fails { marrow.Error } {
     let names = relation.split(".")
     if names.len() != 2 { return http.Response.status(404) }
     let key = names[1]
@@ -142,6 +142,6 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: Record, re
         return refused_batch(app, r, s, batch, if attach { "Attach selection" } else { "Detach selection" }, path, parent)
     }
     if batch.writes.is_empty() { return problem(app.panel, s, 422, "Select at least one record.") }
-    let _ = save_records(app.panel, batch.writes) catch { e => return failed_write(app.panel, s, e) }
+    let _ = app.schema.save_all(batch.writes) catch { e => return failed_write(app.panel, s, e) }
     finish(mut app, if attach { "attached" } else { "detached" }, "${batch.records.len()} from ${child.plural}", parent)
 }

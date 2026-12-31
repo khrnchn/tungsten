@@ -1,6 +1,6 @@
 namespace filament
 
-priv fn import_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
+priv fn import_fixture() -> Application needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
     let clients = Resource {
         slug: "clients", title: "name", singular: "client", plural: "clients",
         fields: [field("name", "Name", "text").required(), field("team", "Team", "text")],
@@ -20,11 +20,11 @@ priv fn import_fixture() -> Application needs { sql.Db } fails { StoreError, std
         columns: [column("name", "Job"), column("client", "Client"), column("fee", "Fee")],
         parents: panel_values("client=clients"),
     }
-    let seeds: Vec<Write> = [
-        Write { slug: "clients", values: panel_values("name=Teras&team=Open") },
-        Write { slug: "clients", values: panel_values("name=Twin&team=Open") },
-        Write { slug: "clients", values: panel_values("name=Twin&team=Open") },
-        Write { slug: "clients", values: panel_values("name=Hidden&team=Private") },
+    let seeds: Vec<marrow.Write> = [
+        marrow.Write { table: "clients", values: panel_values("name=Teras&team=Open") },
+        marrow.Write { table: "clients", values: panel_values("name=Twin&team=Open") },
+        marrow.Write { table: "clients", values: panel_values("name=Twin&team=Open") },
+        marrow.Write { table: "clients", values: panel_values("name=Hidden&team=Private") },
     ]
     seeded_app(Panel { brand: "Import", resources: [clients, jobs] }, seeds)?
 }
@@ -113,7 +113,7 @@ test "import resolves lists and refuses fields it cannot fill" {
         ]
         app.panel.resources[1].columns = [column("name", "Job")]
         assert app.panel.valid()
-        create_tables(app.panel)?
+        app = app.panel.clone().start()?
         let editor = Session { now: "2027-01-01T08:00:00Z", ..panel_actor("Editor") }
         let good = csv_input("Name,Clients,Sizes,Tags,Steps\nA,Teras,\"Large, s\",\"x, y, x\",Dig\nB,,,\"[\"\"p\"\",\"\"q,r\"\"]\",\n")
         let html = panel_body(served(mut app, editor, "/admin/jobs/import", true, good))
@@ -123,7 +123,7 @@ test "import resolves lists and refuses fields it cannot fill" {
         assert saved[0].values.get("client")? == "[\"1\"]" && saved[0].values.get("size")? == "[\"l\",\"s\"]"
         assert saved[0].values.get("tags")? == "[\"x\",\"y\"]" && saved[1].values.get("tags")? == "[\"p\",\"q,r\"]"
         assert !saved[0].values.contains("again") && saved[0].values.get("steps")? == ""
-        assert record_history("jobs", 1)?[0].actor == "Editor"
+        assert app.schema.history("jobs", 1)?[0].actor == "Editor"
         let bad = panel_body(served(mut app, editor, "/admin/jobs/import/run", true, csv_input("Name,Clients,Sizes\nC,\"Teras, Twin, Nobody\",Huge\n")))
         assert bad.contains("titled “Twin”") && bad.contains("titled “Nobody”") && bad.contains("Row 2, Sizes: Choose from")
         assert rows(app, "jobs")?.len() == 2

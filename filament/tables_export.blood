@@ -22,8 +22,8 @@ priv fn table_csv_field(mut out: std.bytes.Bytes, text: str) {
 
 /// Export every matching record in the same order as the table. Use only
 /// configured columns and untruncated values. The caller controls export access.
-pub fn table_csv(query: Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> str
-    needs { sql.Db } fails { StoreError } {
+pub fn table_csv(query: marrow.Query, cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>) -> str
+    needs { sql.Db } fails { marrow.Error } {
     if cols.is_empty() { return "" }
     let matches = table_matches(query, cols, table_state(cols, fields, params)).get()?
     let out = std.bytes.Bytes.new()
@@ -32,7 +32,7 @@ pub fn table_csv(query: Query, cols: Vec<Column>, fields: Vec<Field>, params: Ma
         table_csv_field(mut out, cols[i].label)
     }
     out.push_str("\r\n")
-    for row in labelled(query.resource, fields, matches) {
+    for row in labelled(query, fields, matches) {
         for i in 0..cols.len() {
             if i > 0 { out.push_byte(',') }
             table_csv_field(mut out, table_text(cols[i], row))
@@ -42,8 +42,8 @@ pub fn table_csv(query: Query, cols: Vec<Column>, fields: Vec<Field>, params: Ma
     out.to_str() ?? ""
 }
 
-priv fn csv_download(app: Application, r: Resource, s: Session, params: Map<str,str>, selected: Vec<Record> = [])
-    -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn csv_download(app: Application, r: Resource, s: Session, params: Map<str,str>, selected: Vec<marrow.Record> = [])
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let query = visible(app, r, s)
     if !selected.is_empty() {
         let ids: Vec<str> = []
@@ -57,8 +57,8 @@ priv fn csv_download(app: Application, r: Resource, s: Session, params: Map<str,
 
 // Keep only the order of the submitting page. Its filters could drop a record
 // that the user explicitly selected.
-priv fn selected_csv(app: Application, r: Resource, s: Session, selected: Vec<Record>, view: str)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+priv fn selected_csv(app: Application, r: Resource, s: Session, selected: Vec<marrow.Record>, view: str)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let submitted = params_of(view) ?? []
     let order: Map<str,str> = []
     for key in ["sort", "dir", "group", "group_dir"] {

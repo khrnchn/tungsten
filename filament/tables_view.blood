@@ -144,7 +144,7 @@ priv fn table_header(cols: Vec<Column>, page: TableSelection, base: str, selecta
 }
 
 priv fn table_row(
-    cols: Vec<Column>, row: Record, base: str, writable: bool, selectable: bool,
+    cols: Vec<Column>, row: marrow.Record, base: str, writable: bool, selectable: bool,
     fields: Vec<Field>, hidden_inputs: str, mut forms: str,
 ) -> str {
     let path = "${esc(base)}/${row.id}"
@@ -200,9 +200,9 @@ priv fn table_paging(page: TableSelection, base: str) -> str {
 /// Fields supply filter options and are required for inline controls. Without
 /// them every cell is read-only.
 pub fn render_table(
-    query: Query, cols: Vec<Column>, params: Map<str,str>, base: str,
+    query: marrow.Query, cols: Vec<Column>, params: Map<str,str>, base: str,
     csrf: str, access: TableAccess, fields: Vec<Field> = [],
-) -> str needs { sql.Db } fails { StoreError } {
+) -> str needs { sql.Db } fails { marrow.Error } {
     let selectable = access.deletable || access.exportable || !access.bulk.is_empty()
     let page = select_table(query, cols, fields, params)?
     let html = "<section class=\"ft-table\" aria-label=\"Records\">"

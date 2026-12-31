@@ -1,6 +1,6 @@
 namespace filament
 
-priv fn relation_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
+priv fn relation_fixture() -> Application needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
     let people = Resource {
         slug: "people", title: "name", singular: "person", plural: "People", read_only: true,
         fields: [field("name", "Name", "text").required()], columns: [column("name", "Name")],
@@ -20,15 +20,15 @@ priv fn relation_fixture() -> Application needs { sql.Db } fails { StoreError, s
         ],
         parents: panel_values("owner=people&checker=people"), scope_key: "team", scope_value: "Open",
     }
-    let batch: Vec<Write> = [
-        Write { slug: "people", values: panel_values("name=Aminah") },
-        Write { slug: "people", values: panel_values("name=Bala") },
+    let batch: Vec<marrow.Write> = [
+        marrow.Write { table: "people", values: panel_values("name=Aminah") },
+        marrow.Write { table: "people", values: panel_values("name=Bala") },
     ]
     for i in 1..=12 {
-        batch.push(Write { slug: "cards", values: panel_values("title=Card+${i + 10}&owner=1&checker=2&team=Open") })
+        batch.push(marrow.Write { table: "cards", values: panel_values("title=Card+${i + 10}&owner=1&checker=2&team=Open") })
     }
-    batch.push(Write { slug: "cards", values: panel_values("title=Loose+%26+free&owner=&checker=1&team=Open") })
-    batch.push(Write { slug: "cards", values: panel_values("title=Private+card&owner=&checker=1&team=Private") })
+    batch.push(marrow.Write { table: "cards", values: panel_values("title=Loose+%26+free&owner=&checker=1&team=Open") })
+    batch.push(marrow.Write { table: "cards", values: panel_values("title=Private+card&owner=&checker=1&team=Private") })
     seeded_app(Panel { brand: "Cards", resources: [people, cards] }, batch)?
 }
 
@@ -81,7 +81,7 @@ test "attach and detach only move optional links the user may change" {
         assert rows(app, "cards")?[0].values.get("owner")? == ""
         assert rows(app, "cards")?[1].values.get("title")? == "Card 12"
         let trashed = rows(app, "cards")?[11]
-        trash_records(app.panel, "cards", [trashed.clone()])?
+        app.schema.trash("cards", [trashed.clone()])?
         assert served(mut app, editor, detach, true, panel_values("row_12=1")).status == 409
         assert panel_body(served(mut app, editor, "/admin/people/1", false, [])).contains("of <b>9</b>")
     }

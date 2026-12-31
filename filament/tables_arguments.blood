@@ -119,7 +119,7 @@ pub fn table_arguments(cols: Vec<Column>, args: std.json.Cursor) -> Result<Map<s
 
 @derive(std.Json)
 priv struct TableData {
-    data: Vec<Record>
+    data: Vec<marrow.Record>
     page: u64
     pages: u64
     per_page: u64
@@ -129,7 +129,7 @@ priv struct TableData {
 /// GET data?arguments={...}. Access matches the CSV export, and records carry
 /// configured columns only, with the same text as the export.
 priv fn table_data(app: Application, r: Resource, s: Session, query: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     let error = ""
     for key in query.keys_view() {
         if key != "arguments" { error = key.clone() }
@@ -149,11 +149,11 @@ priv fn table_data(app: Application, r: Resource, s: Session, query: Map<str,str
         },
     }
     let page = select_table(visible(app, r, s), r.columns, schema(app, r, s)?, params)?
-    let data: Vec<Record> = []
+    let data: Vec<marrow.Record> = []
     for row in page.rows {
         let values: Map<str,str> = []
         for c in r.columns { values.insert(c.name.clone(), table_text(c, row)) }
-        data.push(Record { id: row.id, revision: row.revision, values })
+        data.push(marrow.Record { id: row.id, revision: row.revision, values })
     }
     http.Response.json(200, TableData { data, page: page.page, pages: page.pages, per_page: page.per_page, total: page.total })
 }

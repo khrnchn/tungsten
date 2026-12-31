@@ -27,7 +27,7 @@ priv fn csrf_of(page: str) -> str {
     page[at..at + 64].clone()
 }
 
-priv fn server_fixture() -> std.sync.Mutex<Runtime> needs { sql.Db } fails { StoreError, std.sys.IoError } {
+priv fn server_fixture() -> std.sync.Mutex<Runtime> needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
     let app = action_fixture()?
     app.panel.brand = "Journal <&>"
     app.panel.accent = "#7c3aed"

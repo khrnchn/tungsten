@@ -13,7 +13,7 @@ priv fn panel_body(response: http.Response) -> str {
     ""
 }
 
-priv fn action_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
+priv fn action_fixture() -> Application needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
     let boards = Resource {
         slug: "boards", title: "name", singular: "Board", plural: "Boards",
         fields: [field("name", "Name", "text").required(), field("team", "Team", "text").required()],
@@ -50,13 +50,13 @@ priv fn action_fixture() -> Application needs { sql.Db } fails { StoreError, std
         admins_only: true, read_only: true,
     }
     let panel = Panel { brand: "Journal", resources: [boards, posts, log] }
-    let seeds: Vec<Write> = [
-        Write { slug: "boards", values: panel_values("name=Town+Hall&team=Open") },
-        Write { slug: "boards", values: panel_values("name=Secret+Board&team=Private") },
-        Write { slug: "posts", values: panel_values("title=Line+one&board=1&team=Open&state=Draft&note=Original&owner=Alex") },
-        Write { slug: "posts", values: panel_values("title=Secret+Post&board=1&team=Private&state=Draft") },
-        Write { slug: "posts", values: panel_values("title=%3DSUM%281%29&board=2&team=Open&state=Draft") },
-        Write { slug: "log", values: panel_values("name=Secret+Log") },
+    let seeds: Vec<marrow.Write> = [
+        marrow.Write { table: "boards", values: panel_values("name=Town+Hall&team=Open") },
+        marrow.Write { table: "boards", values: panel_values("name=Secret+Board&team=Private") },
+        marrow.Write { table: "posts", values: panel_values("title=Line+one&board=1&team=Open&state=Draft&note=Original&owner=Alex") },
+        marrow.Write { table: "posts", values: panel_values("title=Secret+Post&board=1&team=Private&state=Draft") },
+        marrow.Write { table: "posts", values: panel_values("title=%3DSUM%281%29&board=2&team=Open&state=Draft") },
+        marrow.Write { table: "log", values: panel_values("name=Secret+Log") },
     ]
     seeded_app(panel, seeds)?
 }
@@ -166,7 +166,7 @@ test "panel actions check access and revision again on submit" {
     }
 }
 
-priv fn release_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
+priv fn release_fixture() -> Application needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
     let jobs = Resource {
         slug: "jobs", title: "name", singular: "job", plural: "jobs",
         fields: [
@@ -191,12 +191,12 @@ priv fn release_fixture() -> Application needs { sql.Db } fails { StoreError, st
         ],
         scope_key: "team", scope_value: "Open", replicable: true, replicate_except: ["tag"],
     }
-    let seeds: Vec<Write> = [
-        Write { slug: "jobs", values: panel_values("name=First&team=Open&state=Active&stamp=Old&secret=hunter2&tag=red") },
-        Write { slug: "jobs", values: panel_values("name=Second&team=Open&state=Active") },
-        Write { slug: "jobs", values: panel_values("name=Third&team=Open&state=Done") },
-        Write { slug: "jobs", values: panel_values("name=Hidden+job&team=Private&state=Active") },
-        Write { slug: "jobs", values: panel_values("name=&team=Open&state=Active") },
+    let seeds: Vec<marrow.Write> = [
+        marrow.Write { table: "jobs", values: panel_values("name=First&team=Open&state=Active&stamp=Old&secret=hunter2&tag=red") },
+        marrow.Write { table: "jobs", values: panel_values("name=Second&team=Open&state=Active") },
+        marrow.Write { table: "jobs", values: panel_values("name=Third&team=Open&state=Done") },
+        marrow.Write { table: "jobs", values: panel_values("name=Hidden+job&team=Private&state=Active") },
+        marrow.Write { table: "jobs", values: panel_values("name=&team=Open&state=Active") },
     ]
     seeded_app(Panel { brand: "Jobs", resources: [jobs] }, seeds)?
 }
@@ -264,7 +264,7 @@ test "bulk actions check every row and save all or nothing" {
         let saved = rows(app, "jobs")?
         for i in 0..2 {
             assert saved[i].revision == 2 && saved[i].values.get("state")? == "On hold"
-            let origin = record_history("jobs", saved[i].id)?[1]
+            let origin = app.schema.history("jobs", saved[i].id)?[1]
             assert origin.actor == "Editor" && origin.at == "2027-01-01T08:00:00Z"
             assert saved[i].values.get("reason")? == "Rain" && saved[i].values.get("name")? != "Forged"
         }
@@ -312,8 +312,8 @@ test "actions ask for structured input" {
             fields: [field("name", "Name", "text"), tags.clone(), steps.clone()], columns: [column("name", "Name")],
             actions: [action("plan", "Plan").ask(tags).ask(steps).bulk()],
         }
-        let seeds: Vec<Write> = [
-            Write { slug: "tasks", values: panel_values("name=One") }, Write { slug: "tasks", values: panel_values("name=Two") },
+        let seeds: Vec<marrow.Write> = [
+            marrow.Write { table: "tasks", values: panel_values("name=One") }, marrow.Write { table: "tasks", values: panel_values("name=Two") },
         ]
         let app = seeded_app(Panel { brand: "Tasks", resources: [tasks] }, seeds)?
         assert app.panel.valid()
@@ -332,8 +332,8 @@ test "actions ask for structured input" {
             assert row.values.get("tags")? == "[\"red\",\"blue\"]" && row.values.get("steps")? == "[{\"what\":\"Dig\"}]"
         }
         // A broken value inside a stored row must also stop a batch.
-        let broken = Write { slug: "tasks", id: 1, revision: 2, values: panel_values("name=One&steps=%5B%7B%22what%22%3A%22%22%7D%5D") }
-        let _ = save_records(app.panel, [broken])?
+        let broken = marrow.Write { table: "tasks", id: 1, revision: 2, values: panel_values("name=One&steps=%5B%7B%22what%22%3A%22%22%7D%5D") }
+        let _ = app.schema.save_all([broken])?
         let batch = plan_batch(app, app.panel.resources[0], editor, panel_values("row_1=3"), panel_values("name=New"), [], { _ => "" })?
         assert batch.writes.is_empty() && batch.refused[0].reason == "Steps: What is required."
     }

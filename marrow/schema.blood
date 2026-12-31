@@ -1,0 +1,219 @@
+namespace marrow
+
+/// Why a read or write did not happen. A failed write changes nothing.
+@derive(Copy, std.Eq, std.Show)
+pub enum Error {
+    /// The record changed or was deleted after it was read.
+    Conflict,
+    /// The request names an unknown column or holds a value its column cannot keep.
+    Invalid,
+    /// A link points to a missing record, or another record still links to this one.
+    Linked,
+    /// Another live record already holds a value that must be unique.
+    Taken,
+    Io,
+}
+
+pub enum Kind {
+    Text,
+    Number,
+    Boolean,
+    /// Several strings, kept as a JSON array.
+    List,
+    /// The ID of a record in this table.
+    Link(str),
+}
+
+pub struct Column {
+    pub name: str
+    pub kind: Kind = .Text
+    pub distinct: bool = false
+    /// Stored values and the text that stands for them when sorting and searching.
+    pub labels: Vec<(str, str)> = []
+}
+
+pub fn column(name: str, kind: Kind = .Text) -> Column { Column { name: name.clone(), kind: kind.clone() } }
+
+/// No two live records may share a value. Records in the trash do not count.
+pub fn Column.unique(move c: Column) -> Column { Column { distinct: true, ..c } }
+
+pub fn Column.labelled(move c: Column, labels: Vec<(str, str)>) -> Column { Column { labels: labels.clone(), ..c } }
+
+/// One table. Every record also has id, revision, created_at, updated_at and deleted_at.
+pub struct Model {
+    pub table: str
+    /// The column that names a record wherever another one links to it.
+    pub title: str
+    pub columns: Vec<Column>
+    /// Keep every past state of every record.
+    pub history: bool = false
+    /// Columns whose old values must never be kept.
+    pub withheld: Vec<str> = []
+}
+
+pub struct Schema { pub models: Vec<Model> }
+
+const REVISIONS: str = "marrow_revisions"
+
+/// Columns that every table has.
+pub fn system_column(name: str) -> bool {
+    name is "id" | "revision" | "created_at" | "updated_at" | "deleted_at"
+}
+
+pub fn Schema.model(s: Schema, table: str) -> Option<Model> {
+    for m in s.models { if m.table == table { return .Some(m.clone()) } }
+    .None
+}
+
+priv fn identifier(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+pub fn Schema.valid(s: Schema) -> bool {
+    let tables: Set<str> = Set.new()
+    for m in s.models {
+        // SQLite ignores the case of ASCII letters in names.
+        let table = std.text.lower(m.table)
+        if !identifier(table) || !tables.insert(table.clone()) || table == REVISIONS || table.starts_with("sqlite_") { return false }
+        let names: Set<str> = Set.new()
+        for c in m.columns {
+            let name = std.text.lower(c.name)
+            if !identifier(name) || system_column(name) || !names.insert(name) { return false }
+            if c.kind is .Link(parent) && s.model(parent).is_none() { return false }
+        }
+        if !m.columns.any({ c => c.name == m.title }) { return false }
+        for name in m.withheld { if !m.columns.any({ c => c.name == name }) { return false } }
+    }
+    !s.models.is_empty()
+}
+
+// Names come from a valid schema, so they hold no quotes.
+priv fn quoted(name: str) -> sql.Query { sql.unsafe_raw("\"$name\"") }
+
+priv fn error_from(e: sql.Error) -> Error {
+    match e {
+        .Busy | .Timeout => .Conflict,
+        .ForeignKeyViolation => .Linked,
+        .UniqueViolation => .Taken,
+        .Constraint => .Invalid,
+        _ => .Io,
+    }
+}
+
+priv fn run(scope: sql.TxScope, kind: sql.BatchKind, q: sql.Query) -> Vec<sql.Record>
+    needs { sql.Db } fails { Error } {
+    let (text, params) = q.build(sql.Db.dialect()) catch { _ => fail .Invalid }
+    let out = sql.Db.run(scope, kind, text, params, 0) catch { e => fail error_from(e) }
+    match move out {
+        .Rows { rows } => rows.items,
+        .Exec { .. } => [],
+    }
+}
+
+priv fn in_transaction<T>(work: sql.TxScope -> T from { work } fails E) -> T needs { sql.Db } fails { Error, E } {
+    let id = sql.Db.begin(.Immediate) catch { e => fail error_from(e) }
+    let done = false
+    defer {
+        if !done { let _ = try sql.Db.rollback(id) }
+    }
+    let out = work(.In(id))?
+    sql.Db.commit(id) catch { e => fail error_from(e) }
+    done = true
+    out
+}
+
+priv fn text_of(v: sql.Val) -> str {
+    match v {
+        .Text(text) => text.clone(),
+        .Int(n) => "$n",
+        .Real(n) => {
+            let exact = decimal.Decimal.parse("$n") ?? { return "$n" }
+            exact.normalize().to_str()
+        },
+        .Bool(on) => if on { "1" } else { "0" },
+        _ => "",
+    }
+}
+
+// SQLite keeps about 15 digits of a fraction. Refuse a number that would come
+// back different instead of rounding it.
+priv fn value_for(c: Column, text: str) -> sql.Val fails { Error } {
+    if c.kind is .Boolean {
+        return .Int(if std.text.lower(text) is "1" | "true" | "yes" | "on" { 1 } else { 0 })
+    }
+    if text.is_empty() { return .Null }
+    match c.kind {
+        .Text | .List | .Boolean => .Text(text.clone()),
+        .Link(_) => .Int(std.num.parse_i64(text) ?? { fail .Invalid }),
+        .Number => {
+            if (try std.num.parse_i64(text)).ok() is .Some(n) { return .Int(n) }
+            let exact = decimal.Decimal.parse_exact(text) ?? { fail .Invalid }
+            let near = sql.Val.Real(std.num.parse_f64(text) ?? { fail .Invalid })
+            if text_of(near) != exact.normalize().to_str() { fail .Invalid }
+            near
+        },
+    }
+}
+
+/// Create missing tables, columns and indexes. Nothing is ever dropped or
+/// renamed. Run your own sql.migrate first for such changes. The error message
+/// names what has to be fixed.
+pub fn Schema.create_tables(s: Schema) needs { sql.Db } fails { std.sys.IoError } {
+    if !s.valid() { fail std.sys.io(.Invalid, "The schema has a missing, repeated or reserved name.") }
+    let step = "The database"
+    let work = try in_transaction { scope =>
+        let _ = run(scope, .Exec, sql.unsafe_raw("create table if not exists $REVISIONS (resource text not null, record_id integer not null, revision integer not null, event text not null, actor text not null, at text not null, snapshot text not null, withheld text not null, primary key (resource, record_id, revision)) without rowid"))?
+        for m in s.models {
+            step = "Table \"${m.table}\""
+            let present: Map<str, str> = []
+            for item in run(scope, .Query, sql.unsafe_raw("pragma table_info(\"${m.table}\")"))? {
+                present.insert(text_of(item.vals[1]), std.text.lower(text_of(item.vals[2])))
+            }
+            let fresh = present.is_empty()
+            let parts: Vec<str> = ["id integer primary key autoincrement", "revision integer not null default 1", "created_at text", "updated_at text", "deleted_at text"]
+            for c in m.columns {
+                let (kind, rest) = match c.kind {
+                    .Text | .List => ("text", ""),
+                    .Number => ("numeric", ""),
+                    .Boolean => ("integer", " not null default 0"),
+                    .Link(parent) => ("integer", " references \"$parent\"(id)"),
+                }
+                if present.lookup(c.name) is .Some(found) {
+                    if found == kind { continue }
+                    step = "Column \"${m.table}.${c.name}\" is $found, but its model needs $kind. It"
+                    fail Error.Invalid
+                }
+                let part = "\"${c.name}\" $kind$rest"
+                if fresh { parts.push(part) } else {
+                    let _ = run(scope, .Exec, sql.unsafe_raw("alter table \"${m.table}\" add column $part"))?
+                }
+            }
+            if fresh {
+                let _ = run(scope, .Exec, sql.unsafe_raw("create table \"${m.table}\" (${std.text.join(parts, ", ")})"))?
+            }
+            for c in m.columns {
+                if c.kind is .Link(_) {
+                    let _ = run(scope, .Exec, sql.unsafe_raw("create index if not exists \"${m.table}.${c.name}\" on \"${m.table}\" (\"${c.name}\")"))?
+                }
+                let name = "\"${m.table}.${c.name}.unique\""
+                let change = if c.distinct {
+                    step = "Column \"${m.table}.${c.name}\" must be unique, but some records share a value. It"
+                    "create unique index if not exists $name on \"${m.table}\" (\"${c.name}\") where deleted_at is null"
+                } else { "drop index if exists $name" }
+                let _ = run(scope, .Exec, sql.unsafe_raw(change))?
+            }
+            step = "The history of \"${m.table}\""
+            // This also covers values that were kept before the column was withheld.
+            for name in m.withheld {
+                let path = "$$.\"$name\""
+                let _ = run(scope, .Exec, sql"update ${quoted(REVISIONS)} set snapshot = json_remove(snapshot, $path) where resource = ${m.table} and json_type(snapshot, $path) is not null")?
+            }
+        }
+    }
+    if work.is_err() { fail std.sys.io(.Invalid, "$step could not be prepared.") }
+}

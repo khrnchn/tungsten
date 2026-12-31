@@ -399,7 +399,7 @@ test "row buttons, confirmations and locked values through the panel" {
 
         // Comparisons use the stored locked value, whatever the browser sends.
         restored.values.insert("opened", "2027-05-05")
-        let _ = save_record(app.panel, "orders", 1, 3, restored.values)?
+        let _ = app.schema.save("orders", 1, 3, restored.values)?
         typed.insert("revision", "4")
         typed.insert("opened", "2020-01-01")
         typed.insert("due", "2027-05-01")

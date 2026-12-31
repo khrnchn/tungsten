@@ -40,14 +40,14 @@ priv fn interval_name(interval: Interval) -> str {
 }
 
 // A list of tags reads as text, and a record counts once under its whole list.
-priv fn shown_value(row: Record, key: str) -> str {
+priv fn shown_value(row: marrow.Record, key: str) -> str {
     let value = row.values.get(key) ?? ""
     if table_tags(value) is .Some(tags) { return std.text.join(tags, ", ") }
     value
 }
 
 // What one record adds: 1, or the exact stored number. Nothing if it is malformed.
-priv fn widget_amount(w: Widget, row: Record) -> Option<decimal.Decimal> {
+priv fn widget_amount(w: Widget, row: marrow.Record) -> Option<decimal.Decimal> {
     if w.amount.is_empty() { return .Some(decimal.Decimal.ONE) }
     let text = table_stored(row, w.amount)
     if text.is_empty() { return .Some(decimal.Decimal.ZERO) }
@@ -63,7 +63,7 @@ priv fn widget_number(w: Widget, n: decimal.Decimal) -> str {
 
 // Periods without records count as zero, so gaps stay visible. A range too long
 // for the requested interval moves to the next longer one.
-priv fn dated_points(w: Widget, rows: Vec<Record>, wanted: Interval) -> ChartData {
+priv fn dated_points(w: Widget, rows: Vec<marrow.Record>, wanted: Interval) -> ChartData {
     let data = ChartData {}
     let days: Vec<std.time.Date> = []
     let amounts: Vec<decimal.Decimal> = []
@@ -114,7 +114,7 @@ priv fn dated_points(w: Widget, rows: Vec<Record>, wanted: Interval) -> ChartDat
 }
 
 // Labels sort before grouping, so stored text never acts as a hash key.
-priv fn category_points(w: Widget, rows: Vec<Record>) -> ChartData {
+priv fn category_points(w: Widget, rows: Vec<marrow.Record>) -> ChartData {
     let data = ChartData {}
     let entries: Vec<ChartPoint> = []
     for row in rows {
@@ -345,7 +345,7 @@ priv fn hundredths(x: f64) -> str {
 }
 
 // `rows` passed every filter. `all` ignores the dashboard filter.
-priv fn chart_html(w: Widget, rows: Vec<Record>, all: Vec<Record>) -> str {
+priv fn chart_html(w: Widget, rows: Vec<marrow.Record>, all: Vec<marrow.Record>) -> str {
     let data = if w.interval is .Some(i) { dated_points(w, rows, i) } else { category_points(w, rows) }
     if w.kind is .Bar && data.interval.is_none() {
         data.points.sort_by { a, b => b.value.cmp(a.value) }
@@ -363,7 +363,7 @@ priv fn chart_html(w: Widget, rows: Vec<Record>, all: Vec<Record>) -> str {
     "${plot_html(w, data)}$note"
 }
 
-priv fn trend_html(w: Widget, rows: Vec<Record>) -> str {
+priv fn trend_html(w: Widget, rows: Vec<marrow.Record>) -> str {
     let data = dated_points(Widget { key: w.trend_key.clone(), ..w.clone() }, rows, .Month)
     let n = data.points.len()
     if !data.problem.is_empty() || n == 0 { return "<dd class=\"fw-trend\">No trend available</dd>" }

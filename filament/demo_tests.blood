@@ -25,7 +25,7 @@ test "demo seed reloads with valid relationships and actions" {
         assert dashboard.contains("RM 212,000")
         assert dashboard.contains("Expedition planner")
         assert dashboard.contains("Kinabalu Trails")
-        let page = select_table(app.panel.query("projects"), app.panel.resources[0].columns, [], [])?
+        let page = select_table(app.schema.query("projects"), app.panel.resources[0].columns, [], [])?
         assert page.total == 15
         assert page.pages == 2
         assert page.last == 10

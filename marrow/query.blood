@@ -1,0 +1,348 @@
+namespace marrow
+
+@derive(std.Json)
+pub struct Record {
+    pub id: u64
+    pub revision: u64
+    pub values: Map<str, str>
+}
+
+/// What a query may read from one table.
+pub enum Guard {
+    Nothing,
+    /// Only records with this value in this column.
+    Only { column: str, value: str },
+}
+
+@derive(Copy)
+priv enum Trash { Without, Only, With }
+
+/// Records of one table, narrowed step by step and read by get, get_as, first,
+/// find, count or values. An unknown column makes the read fail with Invalid.
+pub struct Query {
+    priv model: Model
+    // The models that this one links to.
+    priv parents: Vec<Model> = []
+    priv guards: Vec<(str, Guard)> = []
+    priv trash: Trash = .Without
+    priv conditions: Vec<sql.Query> = []
+    priv order: Vec<sql.Query> = []
+    priv picked: Vec<str> = []
+    priv most: Option<u64> = .None
+    priv skipped: u64 = 0
+    priv unknown: bool = false
+}
+
+/// Every live record of a table.
+pub fn Schema.query(s: Schema, table: str) -> Query {
+    let .Some(model) = s.model(table) else {
+        return Query { model: Model { table: table.clone(), title: "", columns: [] }, unknown: true }
+    }
+    let parents: Vec<Model> = []
+    for c in model.columns {
+        if c.kind is .Link(slug) { if s.model(slug) is .Some(parent) { parents.push(parent) } }
+    }
+    Query { model, parents }
+}
+
+/// Limit what this query may read from a table, whether it is the queried one
+/// or one that it links to.
+pub fn Query.guard(move q: Query, table: str, rule: Guard) -> Query {
+    q.guards.push((table.clone(), rule.clone()))
+    q
+}
+
+pub fn Query.trashed(move q: Query) -> Query { Query { trash: .Only, ..q } }
+pub fn Query.with_trashed(move q: Query) -> Query { Query { trash: .With, ..q } }
+
+/// Read these columns only.
+pub fn Query.pick(move q: Query, names: Vec<str>) -> Query { Query { picked: names.clone(), ..q } }
+
+pub fn Query.limit(move q: Query, most: u64, skipped: u64 = 0) -> Query { Query { most: .Some(most), skipped, ..q } }
+
+/// Add a condition in SQL. The record is available as `t`.
+pub fn Query.where_sql(move q: Query, condition: sql.Query) -> Query {
+    q.conditions.push(sql"($condition)")
+    q
+}
+
+priv fn Query.column(mut q: Query, name: str) -> Column {
+    for c in q.model.columns { if c.name == name { return c.clone() } }
+    if !system_column(name) { q.unknown = true }
+    column(name, if name == "id" || name == "revision" { .Number } else { .Text })
+}
+
+/// Whether this column holds the ID of a record in another table.
+pub fn Query.links(q: Query, name: str) -> bool {
+    q.model.columns.any { c => c.name == name && c.kind is .Link(_) }
+}
+
+/// Match any of these stored values. "" matches a record without one, and a list
+/// matches if it contains one of them.
+pub fn Query.any_of(move q: Query, name: str, values: Vec<str>) -> Query {
+    let c = q.column(name)
+    let target = sql"t.${quoted(name)}"
+    let parts: Vec<sql.Query> = []
+    let plain: Vec<sql.Query> = []
+    for value in values {
+        if value.is_empty() && !(c.kind is .Boolean) {
+            parts.push(sql"$target is null")
+        } else if c.kind is .List {
+            // An unescaped quote only ever starts or ends an item, so these two
+            // openings find the exact item in an encoded array.
+            let item = std.json.encode(value)
+            parts.push(sql"instr($target, ${"[$item"}) > 0 or instr($target, ${",$item"}) > 0")
+        } else if (try value_for(c, value)).ok() is .Some(typed) {
+            plain.push(sql"$typed")
+        }
+    }
+    if plain.len() == 1 { parts.push(sql"$target = ${plain[0]}") }
+    if plain.len() > 1 { parts.push(sql"$target in (${sql.join_queries(plain, ", ")})") }
+    if parts.is_empty() { parts.push(sql"0") }
+    q.where_sql(sql.join_queries(parts, " or "))
+}
+
+pub fn Query.filter(move q: Query, name: str, value: str) -> Query { q.any_of(name, [value.clone()]) }
+
+/// Match a stored value or the text that stands for it.
+pub fn Query.reading(move q: Query, name: str, value: str) -> Query {
+    let typed = value_for(q.column(name), value) ?? .Null
+    let shown = q.shown(name)
+    q.where_sql(sql"t.${quoted(name)} = $typed or $shown = $value")
+}
+
+/// Inclusive bounds. Leave one empty to keep that side open. Dates compare by day.
+pub fn Query.between(move q: Query, name: str, low: str, high: str) -> Query {
+    if low.is_empty() && high.is_empty() { return q }
+    let c = q.column(name)
+    let value = sql"t.${quoted(name)}"
+    if !(c.kind is .Number) {
+        value = sql"substr($value, 1, 10)"
+        q = q.where_sql(sql"$value glob '????-??-??'")
+    }
+    for (bound, side) in [(low.clone(), ">="), (high.clone(), "<=")] {
+        if bound.is_empty() { continue }
+        let .Some(typed) = (try value_for(c, bound)).ok() else {
+            q.unknown = true
+            continue
+        }
+        q = q.where_sql(sql"$value ${sql.unsafe_raw(side)} $typed")
+    }
+    q
+}
+
+// Conditions on `row`, a record of this model.
+priv fn Query.guarded(q: Query, m: Model, row: str) -> Vec<sql.Query> {
+    let out: Vec<sql.Query> = []
+    for (table, rule) in q.guards {
+        if table != m.table { continue }
+        match rule {
+            .Nothing => out.push(sql"0"),
+            .Only { column, value } => {
+                let typed: Option<sql.Val> = .None
+                for c in m.columns { if c.name == column { typed = (try value_for(c, value)).ok() } }
+                out.push(if typed is .Some(v) { sql"${sql.unsafe_raw(row)}.${quoted(column)} is $v" } else { sql"0" })
+            },
+        }
+    }
+    out
+}
+
+// What stands for the value in a list: the title of a parent or a label.
+priv fn Query.shown(mut q: Query, name: str) -> sql.Query {
+    let c = q.column(name)
+    let target = sql"t.${quoted(name)}"
+    match c.kind {
+        .Link(table) => {
+            for parent in q.parents {
+                if parent.table != table { continue }
+                let title = sql"p.${quoted(parent.title)}"
+                let rules = q.guarded(parent, "p")
+                rules.push(sql"p.id = $target and p.deleted_at is null")
+                return sql"(select case when trim(coalesce($title, '')) = '' then '#' || p.id else $title end from ${quoted(table)} p where ${sql.join_queries(rules, " and ")})"
+            }
+            target
+        },
+        // Drop the brackets and quotes of ["a","b"].
+        .List => sql"replace(replace(replace($target, '[\"', ''), '\"]', ''), '\",\"', ', ')",
+        _ => {
+            if c.labels.is_empty() { return target }
+            let cases = sql"case $target"
+            for (value, label) in c.labels { cases = sql"$cases when $value then $label" }
+            sql"$cases else $target end"
+        },
+    }
+}
+
+// SQLite folds ASCII letters only, so fold the other letters of the term itself.
+priv fn contains_text(value: sql.Query, text: str) -> sql.Query {
+    let term = std.text.lower(text)
+    let folded = sql"lower($value)"
+    let seen: Set<str> = Set.new()
+    for ch in term.chars() {
+        let small = ""
+        small.push_char(ch)
+        let capital = std.text.upper(small)
+        if ch < 128 || capital == small || !seen.insert(small.clone()) { continue }
+        folded = sql"replace($folded, $capital, $small)"
+    }
+    sql"instr($folded, $term) > 0"
+}
+
+/// Find text in what stands for the values of these columns, in any letter case.
+pub fn Query.containing(move q: Query, names: Vec<str>, text: str) -> Query {
+    let parts: Vec<sql.Query> = [sql"0"]
+    for name in names {
+        parts.push(contains_text(q.shown(name), text))
+        let c = q.column(name)
+        if !(c.kind is .List) { continue }
+        for (value, label) in c.labels {
+            if !std.text.lower(label).contains(std.text.lower(text)) { continue }
+            parts.push(sql"instr(t.${quoted(name)}, ${std.json.encode(value)}) > 0")
+        }
+    }
+    q.where_sql(sql.join_queries(parts, " or "))
+}
+
+/// Sort by what stands for the values. Records without one come last. Call again
+/// for a second key. Without any, the newest record comes first.
+pub fn Query.sort(move q: Query, name: str, descending: bool = false) -> Query {
+    let direction = sql.unsafe_raw(if descending { "desc" } else { "asc" })
+    if name == "id" {
+        q.order.push(sql"t.id $direction")
+        return q
+    }
+    let shown = q.shown(name)
+    let value = if q.column(name).kind is .Number | .Boolean { shown } else { sql"lower($shown)" }
+    q.order.push(sql"$shown is null, $value $direction")
+    q
+}
+
+priv fn Query.statement(q: Query, head: sql.Query) -> sql.Query fails { Error } {
+    if q.unknown { fail .Invalid }
+    let conditions = q.guarded(q.model, "t")
+    for condition in q.conditions { conditions.push(condition.clone()) }
+    match q.trash {
+        .Without => conditions.push(sql"t.deleted_at is null"),
+        .Only => conditions.push(sql"t.deleted_at is not null"),
+        .With => (),
+    }
+    let base = sql"select $head from ${quoted(q.model.table)} t"
+    if conditions.is_empty() { return base }
+    sql"$base where ${sql.join_queries(conditions, " and ")}"
+}
+
+priv fn Query.tail(q: Query) -> sql.Query {
+    let order = q.order.clone()
+    order.push(sql"t.id desc")
+    let out = sql" order by ${sql.join_queries(order, ", ")}"
+    if q.most is .Some(most) { out = sql"$out limit $most offset ${q.skipped}" }
+    out
+}
+
+pub fn Query.get(q: Query) -> Vec<Record> needs { sql.Db } fails { Error } {
+    let names: Vec<str> = []
+    let checked = q.clone()
+    for name in q.picked { let _ = checked.column(name); names.push(name.clone()) }
+    if q.picked.is_empty() { names = stored_names(q.model) }
+    let head = sql"t.id, t.revision"
+    for name in names { head = sql"$head, t.${quoted(name)}" }
+    let out: Vec<Record> = []
+    for item in run(.Auto, .Query, sql"${checked.statement(head)?}${checked.tail()}")? { out.push(record_from(names, item)) }
+    out
+}
+
+/// Read into your own struct, which needs @derive(sql.Row). Its fields are matched by name.
+pub fn Query.get_as<T: sql.Row>(q: Query) -> Vec<T> needs { sql.Db } fails { Error } {
+    let checked = q.clone()
+    let parts: Vec<sql.Query> = []
+    for name in T.columns() {
+        let _ = checked.column(name)
+        parts.push(sql"t.${quoted(name)}")
+    }
+    let query = sql"${checked.statement(sql.join_queries(parts, ", "))?}${checked.tail()}"
+    query.query_as<T>() catch { e => fail error_from(e) }
+}
+
+pub fn Query.first(q: Query) -> Option<Record> needs { sql.Db } fails { Error } {
+    q.clone().limit(1).get()?.get_cloned(0)
+}
+
+pub fn Query.find(q: Query, id: u64) -> Option<Record> needs { sql.Db } fails { Error } {
+    q.clone().where_sql(sql"t.id = $id").first()?
+}
+
+pub fn Query.count(q: Query) -> u64 needs { sql.Db } fails { Error } {
+    let items = run(.Auto, .Query, q.statement(sql"count(*)")?)?
+    std.num.parse_u64(text_of(items[0].vals[0])) ?? 0
+}
+
+/// One column of every match, in order and without empty values.
+pub fn Query.values(q: Query, name: str, distinct: bool = false) -> Vec<str> needs { sql.Db } fails { Error } {
+    let checked = q.clone()
+    let _ = checked.column(name)
+    let target = sql"t.${quoted(name)}"
+    checked = checked.where_sql(sql"$target is not null")
+    let query = if distinct {
+        sql"${checked.statement(sql"distinct $target")?} order by $target"
+    } else {
+        sql"${checked.statement(target)?}${checked.tail()}"
+    }
+    let out: Vec<str> = []
+    for item in run(.Auto, .Query, query)? { out.push(text_of(item.vals[0])) }
+    out
+}
+
+/// The records of this query that `children` link to through one of their
+/// columns, by ID. This takes one read however many children there are.
+pub fn Query.parents_of(q: Query, children: Vec<Record>, name: str) -> Map<u64, Record>
+    needs { sql.Db } fails { Error } {
+    let seen: Set<str> = Set.new()
+    let ids: Vec<str> = []
+    for row in children {
+        let id = row.values.get(name) ?? ""
+        if !id.is_empty() && seen.insert(id.clone()) { ids.push(id) }
+    }
+    let out: Map<u64, Record> = []
+    if ids.is_empty() { return out }
+    for row in move q.clone().any_of("id", ids).get()? { out.insert(row.id, move row) }
+    out
+}
+
+/// The records of this query that link to `parents` through this column, by the ID of the parent.
+pub fn Query.children_of(q: Query, parents: Vec<Record>, name: str) -> Map<u64, Vec<Record>>
+    needs { sql.Db } fails { Error } {
+    let ids: Vec<str> = []
+    let out: Map<u64, Vec<Record>> = []
+    for row in parents {
+        ids.push("${row.id}")
+        out.insert(row.id, [])
+    }
+    if ids.is_empty() { return out }
+    for row in move q.clone().any_of(name, ids).get()? {
+        let id = std.num.parse_u64(row.values.get(name) ?? "") ?? 0
+        let group = out.remove(id) ?? []
+        group.push(move row)
+        out.insert(id, group)
+    }
+    out
+}
+
+// The names of a whole record, after its ID and revision.
+priv fn stored_names(m: Model) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(m.columns.len() + 2)
+    for c in m.columns { out.push(c.name.clone()) }
+    out.push("created_at")
+    out.push("updated_at")
+    out
+}
+
+priv fn record_from(names: Vec<str>, item: sql.Record) -> Record {
+    let values: Map<str, str> = []
+    for i in 0..names.len() { values.insert(names[i].clone(), text_of(item.vals[i + 2])) }
+    Record {
+        id: std.num.parse_u64(text_of(item.vals[0])) ?? 0,
+        revision: std.num.parse_u64(text_of(item.vals[1])) ?? 0,
+        values,
+    }
+}

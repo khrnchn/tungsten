@@ -77,7 +77,7 @@ priv fn extras_valid(panel: Panel) -> bool {
     true
 }
 
-priv fn nav_badges(app: Application, s: Session) -> Map<str,u64> needs { sql.Db } fails { StoreError } {
+priv fn nav_badges(app: Application, s: Session) -> Map<str,u64> needs { sql.Db } fails { marrow.Error } {
     let badges: Map<str,u64> = []
     for r in app.panel.resources {
         if (!r.nav_badge && r.badge_key.is_empty()) || !r.allowed(s) { continue }
@@ -167,7 +167,7 @@ priv fn user_menu(panel: Panel, s: Session) -> str {
 }
 
 priv fn custom_page(app: Application, s: Session, p: Page, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { StoreError } {
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
     if !role_allowed(p.roles, s) { return denied(app.panel, s) }
     let body = p.content.clone()
     body.push(widget_area(app, s, p.widgets, p.filter, "/admin/${p.slug}", params)?)

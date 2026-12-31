@@ -1,7 +1,7 @@
 namespace filament
 
 // Structured values pass through forms, tables and history, which decode them separately.
-priv fn course_fixture() -> Application needs { sql.Db } fails { StoreError, std.sys.IoError } {
+priv fn course_fixture() -> Application needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
     let courses = Resource {
         slug: "courses", title: "name", singular: "Course", plural: "Courses",
         fields: [
@@ -24,7 +24,7 @@ priv fn course_fixture() -> Application needs { sql.Db } fails { StoreError, std
     values.insert("size", "s")
     values.insert("dates", "[{\"day\":\"2027-02-01\"}]")
     values.insert("mail", "a@example.org")
-    let seeds: Vec<Write> = [Write { slug: "courses", values }]
+    let seeds: Vec<marrow.Write> = [marrow.Write { table: "courses", values }]
     let panel = Panel { brand: "School", resources: [courses] }
     assert panel.valid()
     seeded_app(panel, seeds)?

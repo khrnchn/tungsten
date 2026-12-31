@@ -152,16 +152,16 @@ pub fn demo_panel() -> Panel {
     }
 }
 
-priv fn demo_client(name: str, domain: str, phone: str) -> Write {
+priv fn demo_client(name: str, domain: str, phone: str) -> marrow.Write {
     let values: Map<str, str> = []
     values.insert("name", name.clone())
     values.insert("email", "hello@$domain.example")
     values.insert("website", "https://$domain.example")
     values.insert("phone", phone.clone())
-    Write { slug: "clients", values }
+    marrow.Write { table: "clients", values }
 }
 
-priv fn demo_project(name: str, client: u64, status: str, budget: u64, due: str, featured: bool, notes: str, reason: str = "") -> Write {
+priv fn demo_project(name: str, client: u64, status: str, budget: u64, due: str, featured: bool, notes: str, reason: str = "") -> marrow.Write {
     let values: Map<str, str> = []
     values.insert("name", name.clone())
     values.insert("client_id", "$client")
@@ -171,23 +171,23 @@ priv fn demo_project(name: str, client: u64, status: str, budget: u64, due: str,
     values.insert("featured", if featured { "1" } else { "0" })
     values.insert("notes", notes.clone())
     if !reason.is_empty() { values.insert("hold_reason", reason.clone()) }
-    Write { slug: "projects", values }
+    marrow.Write { table: "projects", values }
 }
 
-priv fn demo_task(name: str, project: u64, status: str, priority: str, due: str) -> Write {
+priv fn demo_task(name: str, project: u64, status: str, priority: str, due: str) -> marrow.Write {
     let values: Map<str, str> = []
     values.insert("name", name.clone())
     values.insert("project_id", "$project")
     values.insert("status", status.clone())
     values.insert("priority", priority.clone())
     values.insert("due_date", due.clone())
-    Write { slug: "tasks", values }
+    marrow.Write { table: "tasks", values }
 }
 
 /// For an empty store only. The store assigns IDs in insertion order within
 /// each resource. All references below point to preceding writes.
-pub fn demo_data() -> Vec<Write> {
-    let writes: Vec<Write> = [
+pub fn demo_data() -> Vec<marrow.Write> {
+    let writes: Vec<marrow.Write> = [
         demo_client("Pandan Studio", "pandan", "+1 202 555 0101"),
         demo_client("Teras Books", "teras", "+1 202 555 0102"),
         demo_client("Kinabalu Trails", "kinabalu", "+1 202 555 0103"),
@@ -230,12 +230,12 @@ pub fn demo_data() -> Vec<Write> {
     let tasks: u64 = 0
     for item in mut writes {
         item.actor = "Demo data"
-        if item.slug == "clients" {
+        if item.table == "clients" {
             clients += 1
             item.values.insert("country", ["MY", "SG", "MY", "SG", "ID", "MY"][clients - 1].clone())
             item.values.insert("color", ["#0f766e", "#b45309", "#15803d", "#4338ca", "#7c2d12", "#be185d"][clients - 1].clone())
             item.values.insert("import_id", "${1000 + clients}")
-        } else if item.slug == "projects" {
+        } else if item.table == "projects" {
             projects += 1
             item.values.insert("code", if projects < 10 { "PRJ-00$projects" } else { "PRJ-0$projects" })
             let client = std.num.parse_u64(item.values.get("client_id") ?? "") ?? 1

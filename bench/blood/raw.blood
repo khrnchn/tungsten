@@ -1,38 +1,12 @@
-/// Hand-written SQL on `sql.sqlite`, the floor for any Blood ORM.
+/// Hand-written SQL on the default Blood driver.
 namespace bench.raw
-
-/// SQLite stores a whole-number `numeric` as an integer, which `sql` does not decode as `f64`.
-@derive(Copy)
-pub struct Price { amount: f64 }
-
-impl sql.FromVal for Price {
-    fn from_val(v: sql.Val) -> Price fails { sql.Error } {
-        match v {
-            .Real(x) => Price { amount: x },
-            .Int(x) => Price { amount: x.to_f64() },
-            _ => fail sql.Error.Decode,
-        }
-    }
-}
-
-@derive(sql.Row)
-pub struct Book {
-    id: i64
-    title: str
-    author_id: i64
-    price: Price
-    in_print: bool
-    published: str
-    created_at: str
-    updated_at: str
-}
 
 @derive(sql.Row)
 pub struct BookWithAuthor {
     id: i64
     title: str
     author_id: i64
-    price: Price
+    price: bench.harness.Price
     in_print: bool
     published: str
     created_at: str
@@ -46,13 +20,13 @@ pub struct BookWithAuthor {
 @derive(Copy, sql.Row)
 pub struct NewId { id: i64 }
 
-fn find(id: i64) -> Book needs { sql.Db } fails { sql.Error } {
-    sql"SELECT * FROM books WHERE id = $id".query_one<Book>()?
+fn find(id: i64) -> bench.harness.Book needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM books WHERE id = $id".query_one<bench.harness.Book>()?
 }
 
-fn page(low: i64, high: i64, offset: i64) -> Vec<Book> needs { sql.Db } fails { sql.Error } {
+fn page(low: i64, high: i64, offset: i64) -> Vec<bench.harness.Book> needs { sql.Db } fails { sql.Error } {
     sql"SELECT * FROM books WHERE in_print = 1 AND price BETWEEN $low AND $high ORDER BY title LIMIT 25 OFFSET $offset"
-        .query_as<Book>()?
+        .query_as<bench.harness.Book>()?
 }
 
 fn count(low: i64, high: i64) -> i64 needs { sql.Db } fails { sql.Error } {
@@ -69,8 +43,8 @@ fn eager(after: i64) -> Vec<BookWithAuthor> needs { sql.Db } fails { sql.Error }
     """.query_as<BookWithAuthor>()?
 }
 
-fn read(after: i64) -> Vec<Book> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT * FROM books WHERE id > $after ORDER BY id LIMIT 1000".query_as<Book>()?
+fn read(after: i64) -> Vec<bench.harness.Book> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM books WHERE id > $after ORDER BY id LIMIT 1000".query_as<bench.harness.Book>()?
 }
 
 fn update(id: i64, price: f64) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -100,13 +74,13 @@ fn insert_many(books: [bench.harness.NewBook]) -> i64 needs { sql.Db, std.sys.Cl
 fn bench(mut step: bench.harness.Step) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     match step.workload {
         "find" => step.time({ d => d.id() }, { id => find(id)?.id })?,
-        "page" => step.time({ d => d }, { d => last(page(d.low(), d.high(), d.offset())?) })?,
+        "page" => step.time({ d => d }, { d => bench.harness.checksum(page(d.low(), d.high(), d.offset())?) })?,
         "count" => step.time({ d => d }, { d => count(d.low(), d.high())? })?,
         "eager" => step.time({ d => d.eager_after() }, { after => {
             let books = eager(after)?
             books.len().to_i64() + books[books.len() - 1].id
         } })?,
-        "read" => step.time({ d => d.read_after() }, { after => last(read(after)?) })?,
+        "read" => step.time({ d => d.read_after() }, { after => bench.harness.checksum(read(after)?) })?,
         "update" => step.time({ d => d }, { d => update(d.id(), d.price())? })?,
         "insert" => step.time({ d => d.book() }, { book => insert(book)? })?,
         "insert_many" => step.time({ d => d.books() }, { books => insert_many(books)? })?,
@@ -114,18 +88,9 @@ fn bench(mut step: bench.harness.Step) needs { sql.Db, std.sys.Clock } fails { s
     }
 }
 
-fn last(books: Vec<Book>) -> i64 { books.len().to_i64() + books[books.len() - 1].id }
-
-fn Book.cells(b: Book) -> str {
-    let in_print: i64 = if b.in_print { 1 } else { 0 }
-    let created = bench.harness.stamp(b.created_at)
-    let updated = bench.harness.stamp(b.updated_at)
-    "${b.id}|${b.title}|${b.author_id}|${bench.harness.cents(b.price.amount)}|$in_print|${b.published}|$created|$updated"
-}
-
 fn BookWithAuthor.cells(b: BookWithAuthor) -> str {
     let BookWithAuthor { id, title, author_id, price, in_print, published, created_at, updated_at, .. } = b.clone()
-    let book = Book { id, title, author_id, price, in_print, published, created_at, updated_at }
+    let book = bench.harness.Book { id, title, author_id, price, in_print, published, created_at, updated_at }
     "${book.cells()}|${b.author_id}|${b.author_name}|${b.author_country}|${b.author_created_at}|${b.author_updated_at}"
 }
 

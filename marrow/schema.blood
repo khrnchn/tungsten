@@ -55,14 +55,16 @@ pub struct Schema { pub models: Vec<Model> }
 
 const REVISIONS: str = "marrow_revisions"
 
-/// Columns that every table has.
 pub fn system_column(name: str) -> bool {
     name is "id" | "revision" | "created_at" | "updated_at" | "deleted_at"
 }
 
 pub fn Schema.model(s: Schema, table: str) -> Option<Model> {
-    for m in s.models { if m.table == table { return .Some(m.clone()) } }
-    .None
+    s.models.find { m => m.table == table }
+}
+
+priv fn has_column(m: Model, name: str) -> bool {
+    m.columns.any { c => c.name == name }
 }
 
 priv fn identifier(name: str) -> bool {
@@ -84,10 +86,10 @@ pub fn Schema.valid(s: Schema) -> bool {
         for c in m.columns {
             let name = std.text.lower(c.name)
             if !identifier(name) || system_column(name) || !names.insert(name) { return false }
-            if c.kind is .Link(parent) && s.model(parent).is_none() { return false }
+            if c.kind is .Link(parent) && !s.models.any({ model => model.table == parent }) { return false }
         }
-        if !m.columns.any({ c => c.name == m.title }) { return false }
-        for name in m.withheld { if !m.columns.any({ c => c.name == name }) { return false } }
+        if !has_column(m, m.title) { return false }
+        for name in m.withheld { if !has_column(m, name) { return false } }
     }
     !s.models.is_empty()
 }
@@ -140,7 +142,7 @@ priv fn text_of(v: sql.Val) -> str {
         .Int(n) => "$n",
         .Real(n) => {
             let text = "$n"
-            // Already in the form that the decimal below would give it.
+            // Skip decimal parsing when the fraction is already normalized.
             if text.contains(".") && !text.ends_with("0") && !text.contains("e") { return text }
             let exact = decimal.Decimal.parse(text) ?? { return text }
             exact.normalize().to_str()
@@ -167,17 +169,17 @@ priv fn value_for(c: Column, text: str) -> sql.Val fails { Error } {
         .Number => {
             if (try std.num.parse_i64(text)).ok() is .Some(n) { return .Int(n) }
             let near = sql.Val.Real(std.num.parse_f64(text) ?? { fail .Invalid })
-            if text.contains(".") && text_of(near) == text { return near }
+            let stored = text_of(near)
+            if text.contains(".") && stored == text { return near }
             let exact = decimal.Decimal.parse_exact(text) ?? { fail .Invalid }
-            if text_of(near) != exact.normalize().to_str() { fail .Invalid }
+            if stored != exact.normalize().to_str() { fail .Invalid }
             near
         },
     }
 }
 
-/// Create missing tables, columns and indexes. Nothing is ever dropped or
-/// renamed. Run your own sql.migrate first for such changes. The error message
-/// names what has to be fixed.
+/// Add missing tables and columns and reconcile unique indexes. Use a migration
+/// to drop or rename a column or change its type.
 pub fn Schema.create_tables(s: Schema) needs { sql.Db } fails { std.sys.IoError } {
     if !s.valid() { fail std.sys.io(.Invalid, "The schema has a missing, repeated or reserved name.") }
     let step = "The database"

@@ -21,28 +21,26 @@ priv enum Trash { Without, Only, With }
 /// find, count or values. An unknown column makes the read fail with Invalid.
 pub struct Query {
     priv model: Model
-    // The models that this one links to.
     priv parents: Vec<Model> = []
     priv guards: Vec<(str, Guard)> = []
     priv trash: Trash = .Without
     priv conditions: Vec<sql.Query> = []
     priv order: Vec<sql.Query> = []
-    // The order already holds the ID, so no two records tie.
-    priv settled: bool = false
+    priv ordered_by_id: bool = false
     priv picked: Vec<str> = []
     priv most: Option<u64> = .None
     priv skipped: u64 = 0
-    priv unknown: bool = false
+    priv invalid: bool = false
 }
 
 /// Every live record of a table.
 pub fn Schema.query(s: Schema, table: str) -> Query {
     let .Some(model) = s.model(table) else {
-        return Query { model: Model { table: table.clone(), title: "", columns: [] }, unknown: true }
+        return Query { model: Model { table: table.clone(), title: "", columns: [] }, invalid: true }
     }
     let parents: Vec<Model> = []
     for c in model.columns {
-        if c.kind is .Link(slug) { if s.model(slug) is .Some(parent) { parents.push(parent) } }
+        if c.kind is .Link(table_name) && s.model(table_name) is .Some(parent) { parents.push(parent) }
     }
     Query { model, parents }
 }
@@ -70,7 +68,7 @@ pub fn Query.where_sql(move q: Query, condition: sql.Query) -> Query {
 
 priv fn Query.column(mut q: Query, name: str) -> Column {
     for c in q.model.columns { if c.name == name { return c.clone() } }
-    if !system_column(name) { q.unknown = true }
+    if !system_column(name) { q.invalid = true }
     column(name, if name == "id" || name == "revision" { .Number } else { .Text })
 }
 
@@ -108,8 +106,9 @@ pub fn Query.filter(move q: Query, name: str, value: str) -> Query { q.any_of(na
 
 /// Match a stored value or the text that stands for it.
 pub fn Query.reading(move q: Query, name: str, value: str) -> Query {
-    let typed = value_for(q.column(name), value) ?? .Null
-    let shown = q.shown(name)
+    let c = q.column(name)
+    let typed = value_for(c, value) ?? .Null
+    let shown = q.display_value(c)
     q.where_sql(sql"t.${quoted(name)} = $typed or $shown = $value")
 }
 
@@ -126,7 +125,7 @@ pub fn Query.between(move q: Query, name: str, low: str, high: str) -> Query {
     for bound in [low.clone(), high.clone()] {
         if bound.is_empty() { continue }
         let .Some(typed) = (try value_for(c, bound)).ok() else {
-            q.unknown = true
+            q.invalid = true
             return q
         }
         bounds.push(typed)
@@ -138,8 +137,7 @@ pub fn Query.between(move q: Query, name: str, low: str, high: str) -> Query {
     q
 }
 
-// Conditions on `row`, a record of this model.
-priv fn Query.guarded(q: Query, m: Model, row: str) -> Vec<sql.Query> {
+priv fn Query.guard_conditions(q: Query, m: Model, row: str) -> Vec<sql.Query> {
     let out: Vec<sql.Query> = []
     for (table, rule) in q.guards {
         if table != m.table { continue }
@@ -155,16 +153,14 @@ priv fn Query.guarded(q: Query, m: Model, row: str) -> Vec<sql.Query> {
     out
 }
 
-// What stands for the value in a list: the title of a parent or a label.
-priv fn Query.shown(mut q: Query, name: str) -> sql.Query {
-    let c = q.column(name)
-    let target = sql"t.${quoted(name)}"
+priv fn Query.display_value(q: Query, c: Column) -> sql.Query {
+    let target = sql"t.${quoted(c.name)}"
     match c.kind {
         .Link(table) => {
             for parent in q.parents {
                 if parent.table != table { continue }
                 let title = sql"p.${quoted(parent.title)}"
-                let rules = q.guarded(parent, "p")
+                let rules = q.guard_conditions(parent, "p")
                 rules.push(sql"p.id = $target and p.deleted_at is null")
                 return sql"(select case when trim(coalesce($title, '')) = '' then '#' || p.id else $title end from ${quoted(table)} p where ${sql.join_queries(rules, " and ")})"
             }
@@ -182,15 +178,15 @@ priv fn Query.shown(mut q: Query, name: str) -> sql.Query {
 }
 
 // SQLite folds ASCII letters only, so fold the other letters of the term itself.
-priv fn contains_text(value: sql.Query, text: str) -> sql.Query {
-    let term = std.text.lower(text)
+priv fn contains_text(value: sql.Query, term: str) -> sql.Query {
     let folded = sql"lower($value)"
     let seen: Set<str> = Set.new()
     for ch in term.chars() {
+        if ch < 128 { continue }
         let small = ""
         small.push_char(ch)
         let capital = std.text.upper(small)
-        if ch < 128 || capital == small || !seen.insert(small.clone()) { continue }
+        if capital == small || !seen.insert(small.clone()) { continue }
         folded = sql"replace($folded, $capital, $small)"
     }
     sql"instr($folded, $term) > 0"
@@ -199,12 +195,13 @@ priv fn contains_text(value: sql.Query, text: str) -> sql.Query {
 /// Find text in what stands for the values of these columns, in any letter case.
 pub fn Query.containing(move q: Query, names: Vec<str>, text: str) -> Query {
     let parts: Vec<sql.Query> = [sql"0"]
+    let term = std.text.lower(text)
     for name in names {
-        parts.push(contains_text(q.shown(name), text))
         let c = q.column(name)
+        parts.push(contains_text(q.display_value(c), term))
         if !(c.kind is .List) { continue }
         for (value, label) in c.labels {
-            if !std.text.lower(label).contains(std.text.lower(text)) { continue }
+            if !std.text.lower(label).contains(term) { continue }
             parts.push(sql"instr(t.${quoted(name)}, ${std.json.encode(value)}) > 0")
         }
     }
@@ -217,11 +214,12 @@ pub fn Query.sort(move q: Query, name: str, descending: bool = false) -> Query {
     let direction = sql.unsafe_raw(if descending { "desc" } else { "asc" })
     if name == "id" {
         q.order.push(sql"t.id $direction")
-        q.settled = true
+        q.ordered_by_id = true
         return q
     }
-    let shown = q.shown(name)
-    let value = if q.column(name).kind is .Number | .Boolean { shown } else { sql"$shown collate nocase" }
+    let c = q.column(name)
+    let shown = q.display_value(c)
+    let value = if c.kind is .Number | .Boolean { shown } else { sql"$shown collate nocase" }
     q.order.push(sql"$value $direction nulls last")
     q
 }
@@ -237,7 +235,7 @@ priv fn Query.push_from(q: Query, mut out: sql.QueryBuilder) {
 
 priv fn Query.push_where(q: Query, mut out: sql.QueryBuilder) {
     let word = " where "
-    for condition in q.guarded(q.model, "t") {
+    for condition in q.guard_conditions(q.model, "t") {
         out.lit(word)
         out.push_query(condition)
         word = " and "
@@ -262,23 +260,19 @@ priv fn Query.push_order(q: Query, mut out: sql.QueryBuilder) {
         out.push_query(part)
         word = ", "
     }
-    if !q.settled { out.lit(word); out.lit("t.id desc") }
+    if !q.ordered_by_id { out.lit(word); out.lit("t.id desc") }
     // SQLite plans a statement again at every run if its limit is a parameter.
     if q.most is .Some(most) { out.lit(" limit $most"); out.push_query(sql" offset ${q.skipped}") }
 }
 
-// Whether the table has all of these columns.
-priv fn Query.has(q: Query, names: Vec<str>) -> bool {
-    for name in names {
-        if !system_column(name) && !q.model.columns.any({ c => c.name == name }) { return false }
-    }
-    true
+priv fn Query.can_select(q: Query, names: Vec<str>) -> bool {
+    !q.invalid && names.all { name => system_column(name) || has_column(q.model, name) }
 }
 
 pub fn Query.get(q: Query) -> Vec<Record> needs { sql.Db } fails { Error } { q.read(.Auto)? }
 
 priv fn Query.read(q: Query, scope: sql.TxScope) -> Vec<Record> needs { sql.Db } fails { Error } {
-    if q.unknown || !q.has(q.picked) { fail .Invalid }
+    if !q.can_select(q.picked) { fail .Invalid }
     let names = if q.picked.is_empty() { stored_names(q.model) } else { q.picked.clone() }
     let query = sql.begin(8, 512)
     query.lit("select t.id, t.revision")
@@ -293,7 +287,7 @@ priv fn Query.read(q: Query, scope: sql.TxScope) -> Vec<Record> needs { sql.Db }
 /// Read into your own struct, which needs @derive(sql.Row). Its fields are matched by name.
 pub fn Query.get_as<T: sql.Row>(q: Query) -> Vec<T> needs { sql.Db } fails { Error } {
     let names = T.columns()
-    if q.unknown || !q.has(names) { fail .Invalid }
+    if !q.can_select(names) { fail .Invalid }
     let query = sql.begin(8, 512)
     let word = "select t.\""
     for name in names {
@@ -317,7 +311,7 @@ pub fn Query.find(q: Query, id: u64) -> Option<Record> needs { sql.Db } fails { 
 }
 
 pub fn Query.count(q: Query) -> u64 needs { sql.Db } fails { Error } {
-    if q.unknown { fail .Invalid }
+    if q.invalid { fail .Invalid }
     let query = sql.begin(8, 256)
     query.lit("select count(*)")
     q.push_from(mut query)
@@ -327,7 +321,7 @@ pub fn Query.count(q: Query) -> u64 needs { sql.Db } fails { Error } {
 
 /// One column of every match, in order and without empty values.
 pub fn Query.values(q: Query, name: str, distinct: bool = false) -> Vec<str> needs { sql.Db } fails { Error } {
-    if q.unknown || !q.has([name.clone()]) { fail .Invalid }
+    if q.invalid || !(system_column(name) || has_column(q.model, name)) { fail .Invalid }
     let target = sql"t.${quoted(name)}"
     let present = q.clone().where_sql(sql"$target is not null")
     let query = sql.begin(8, 256)
@@ -380,9 +374,9 @@ pub fn Query.children_of(q: Query, parents: Vec<Record>, name: str) -> Map<u64, 
 /// This checks no revision itself, so use save for what a person edited.
 pub fn Query.update(q: Query, values: Map<str, str>, actor: str = "", at: str = "") -> u64
     needs { sql.Db } fails { Error } {
-    if q.unknown || q.most.is_some() || !(q.trash is .Without) || values.is_empty() { fail .Invalid }
+    if q.invalid || q.most.is_some() || !(q.trash is .Without) || values.is_empty() { fail .Invalid }
     let m = q.model
-    for name in values.keys_view() { if !m.columns.any({ c => c.name == name }) { fail .Invalid } }
+    for name in values.keys_view() { if !has_column(m, name) { fail .Invalid } }
     if m.history {
         return in_transaction { scope =>
             let batch: Vec<Write> = []
@@ -418,15 +412,10 @@ priv fn stored_names(m: Model) -> Vec<str> {
 }
 
 priv fn record_from(names: Vec<str>, item: sql.Record) -> Record {
-    let row = Record { id: 0, revision: 0, values: Map.with_capacity(names.len()) }
-    let at: u64 = 0
-    for value in item.vals {
-        match at {
-            0 => row.id = whole_number(value),
-            1 => row.revision = whole_number(value),
-            _ => row.values.insert(names[at - 2].clone(), text_of(value)),
-        }
-        at += 1
+    let row = Record {
+        id: whole_number(item.vals[0]), revision: whole_number(item.vals[1]),
+        values: Map.with_capacity(names.len()),
     }
+    for i in 0..names.len() { row.values.insert(names[i].clone(), text_of(item.vals[i + 2])) }
     row
 }

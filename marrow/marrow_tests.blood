@@ -41,9 +41,7 @@ priv fn seeded(batch: Vec<Write>) -> Schema needs { sql.Db } fails { Error, std.
 }
 
 priv fn ids_of(rows: Vec<Record>) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for row in rows { out.push(row.id) }
-    out
+    rows.map { row => row.id }
 }
 
 test "records keep their IDs, revisions and values" {
@@ -343,20 +341,26 @@ test "a database file survives closing and reopening" {
 }
 
 test "the example in the README works" {
+    let db = marrow.Schema {
+        models: [
+            marrow.Model { table: "authors", title: "name", columns: [marrow.column("name")] },
+            marrow.Model {
+                table: "books", title: "title", history: true,
+                columns: [
+                    marrow.column("title"), marrow.column("isbn").unique(),
+                    marrow.column("price", .Number), marrow.column("author", .Link("authors")),
+                ],
+            },
+        ],
+    }
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        let db = Schema {
-            models: [
-                Model { table: "authors", title: "name", columns: [column("name")] },
-                Model {
-                    table: "books", title: "title", history: true,
-                    columns: [column("title"), column("isbn").unique(), column("price", .Number), column("author", .Link("authors"))],
-                },
-            ],
-        }
         db.create_tables()?
-        let ana = db.save("authors", 0, 0, values([("name", "Ana")]))?
-        let _ = db.save("books", 0, 0, values([("title", "Trees"), ("price", "12.5"), ("author", "${ana.id}")]))?
-        let cheap = db.query("books").filter("author", "${ana.id}").between("price", "", "20").sort("title").limit(25).get()?
+        let ana = db.save("authors", 0, 0, marrow.values([("name", "Ana")]))?
+        let _ = db.save("books", 0, 0, marrow.values([
+            ("title", "Trees"), ("price", "12.5"), ("author", "${ana.id}"),
+        ]))?
+        let cheap = db.query("books").filter("author", "${ana.id}")
+            .between("price", "", "20").sort("title").limit(25).get()?
         let authors = db.query("authors").parents_of(cheap, "author")?
         assert cheap.len() == 1 && authors.get(ana.id)?.values.get("name")? == "Ana"
     }

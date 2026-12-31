@@ -1,12 +1,10 @@
 Package {
     name: "bench"
     version: "0.1.0"
-    toolchain: "0.0.28"
     deps: [
+        Dep { name: "marrow", source: .Path { path: "../../marrow" }, caps: [.Clock] },
+        Dep { name: "libsqlite", source: .Path { path: "../../libsqlite" }, caps: [.Clock], allow_ffi: true },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
-    ]
-    grants: [
-        Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
     ]
 }

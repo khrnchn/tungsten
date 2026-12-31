@@ -38,17 +38,15 @@ pub fn Schema.save(s: Schema, table: str, id: u64, revision: u64, values: Map<st
 pub fn Schema.save_all(s: Schema, batch: Vec<Write>) -> Vec<Record> needs { sql.Db } fails { Error } {
     if batch.is_empty() { fail .Invalid }
     // One statement is already all or nothing. Kept history takes a second one.
-    if batch.len() == 1 && !s.models[s.place(batch[0].table)?].history { return write_all(s, .Auto, batch)? }
+    if batch.len() == 1 && !s.models[s.model_index(batch[0].table)?].history { return write_all(s, .Auto, batch)? }
     in_transaction { scope => write_all(s, scope, batch)? }?
 }
 
-priv fn Schema.place(s: Schema, table: str) -> u64 fails { Error } {
-    for i in 0..s.models.len() { if s.models[i].table == table { return i } }
-    fail .Invalid
+priv fn Schema.model_index(s: Schema, table: str) -> u64 fails { Error } {
+    s.models.find_index({ m => m.table == table }) ?? { fail .Invalid }
 }
 
-// The connection is taken once for many statements, which costs more than a
-// small statement itself. A bounded number of them keeps the memory small.
+// Run up to 100 writes per connection checkout to bound the memory used by RETURNING.
 priv fn write_all(s: Schema, scope: sql.TxScope, batch: Vec<Write>) -> Vec<Record> needs { sql.Db } fails { Error } {
     let out: Vec<Record> = Vec.with_capacity(batch.len())
     let now = write_time("")?
@@ -59,7 +57,7 @@ priv fn write_all(s: Schema, scope: sql.TxScope, batch: Vec<Write>) -> Vec<Recor
         let end = std.num.min(start + 100, batch.len())
         let writes: Vec<sql.BatchOp> = []
         for i in start..end {
-            let m = s.models[s.place(batch[i].table)?]
+            let m = s.models[s.model_index(batch[i].table)?]
             if m.history && batch[i].id != 0 {
                 for key in m.withheld { writes.push(prepared(.Query, sql"select ${quoted(key)} from ${quoted(m.table)} where id = ${batch[i].id}")?) }
             }
@@ -67,18 +65,18 @@ priv fn write_all(s: Schema, scope: sql.TxScope, batch: Vec<Write>) -> Vec<Recor
         }
         let results = sql.Db.run_batch(scope, writes) catch { e => fail error_from(e) }
         let revisions: Vec<sql.BatchOp> = []
-        let at: u64 = 0
+        let result_index: u64 = 0
         for i in start..end {
-            let m = s.models[s.place(batch[i].table)?]
+            let m = s.models[s.model_index(batch[i].table)?]
             let before: Map<str, str> = []
             if m.history && batch[i].id != 0 {
                 for key in m.withheld {
-                    if results[at] is .Rows { rows } && !rows.items.is_empty() { before.insert(key.clone(), text_of(rows.items[0].vals[0])) }
-                    at += 1
+                    if results[result_index] is .Rows { rows } && !rows.items.is_empty() { before.insert(key.clone(), text_of(rows.items[0].vals[0])) }
+                    result_index += 1
                 }
             }
-            let .Rows { rows } = results[at] else { fail .Io }
-            at += 1
+            let .Rows { rows } = results[result_index] else { fail .Io }
+            result_index += 1
             if rows.items.is_empty() { fail .Conflict }
             let saved = record_from(stored_names(m), rows.items[0])
             if m.history {
@@ -144,8 +142,7 @@ priv fn revision(m: Model, row: Record, event: str, actor: str, withheld: Vec<st
     sql"insert into ${quoted(REVISIONS)} (resource, record_id, revision, event, actor, at, snapshot, withheld) values (${m.table}, ${row.id}, ${row.revision}, $event, $actor, ${row.values.get("updated_at") ?? ""}, ${std.json.encode(kept)}, ${std.json.encode(withheld)})"
 }
 
-/// Erase records and their history, live or in the trash. This and the two
-/// functions below check the ID and revision of every record first.
+/// Permanently erase the selected revisions and their history, including trashed records.
 pub fn Schema.delete(s: Schema, table: str, selection: Vec<Record>) needs { sql.Db } fails { Error } {
     if selection.is_empty() || s.model(table).is_none() { fail .Invalid }
     in_transaction { scope =>
@@ -177,8 +174,7 @@ priv fn move_records(s: Schema, table: str, selection: Vec<Record>, event: str, 
     let deleted = if event == "trashed" { time.clone() } else { sql"null" }
     let state = sql.unsafe_raw(if event == "trashed" { "is null" } else { "is not null" })
     let names = stored_names(m)
-    let columns: Vec<sql.Query> = []
-    for name in names { columns.push(quoted(name)) }
+    let columns = names.map { name => quoted(name) }
     in_transaction { scope =>
         for row in selection {
             let items = run(scope, .Returning, sql"update ${quoted(table)} set deleted_at = $deleted, updated_at = $time, revision = revision + 1 where id = ${row.id} and revision = ${row.revision} and deleted_at $state returning id, revision, ${sql.join_queries(columns, ", ")}")?

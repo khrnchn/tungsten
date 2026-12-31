@@ -1,0 +1,20 @@
+namespace bench.marrow
+
+test "the README find step reads the same books as records and structs" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = library(false)
+        db.create_tables()?
+        sql.exec_script("""
+            insert into authors (id, name, country) values (1, 'Ana', 'Spain');
+            insert into books (id, title, author_id, price, in_print, published, created_at, updated_at) values
+                (8272, 'Trees', 1, 12.5, 1, '2024-01-15', '2020-01-01 00:00:00', '2027-01-01T08:00:00Z'),
+                (14887, 'Birds', 1, 9, 0, '2024-01-15', '2020-01-01 00:00:00', '2020-01-01 00:00:00');
+        """)?
+        for records in [false, true] {
+            let step = bench.harness.Step.parse("find:0:2")?
+            bench(mut step, db, records)?
+            assert step.sum == 23159 && step.ns.len() == 2
+            assert book_cells(db, records, 8272)? == "8272|Trees|1|1250|1|2024-01-15|2020-01-01 00:00:00|now"
+        }
+    }
+}

@@ -1,7 +1,6 @@
 namespace libsqlite
 
-/// The functions of the C library. A u64 is the address of a connection or a
-/// statement. SQLite copies every text and value that it is given (`keep` is -1).
+/// SQLite connection and statement handles are 64-bit addresses.
 pub shareable extern service Library {
     priv fn threadsafe() -> i32 = "sqlite3_threadsafe"
     priv fn open(@ptr path: [u8], mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
@@ -23,8 +22,8 @@ pub shareable extern service Library {
     priv fn bind_null(st: u64, at: i32) -> i32 = "sqlite3_bind_null"
     priv fn bind_int(st: u64, at: i32, n: i64) -> i32 = "sqlite3_bind_int64"
     priv fn bind_real(st: u64, at: i32, n: f64) -> i32 = "sqlite3_bind_double"
-    priv fn bind_text(st: u64, at: i32, text: [u8], keep: i64, encoding: u8) -> i32 = "sqlite3_bind_text64"
-    priv fn bind_bytes(st: u64, at: i32, bytes: [u8], keep: i64) -> i32 = "sqlite3_bind_blob64"
+    priv fn bind_text(st: u64, at: i32, text: [u8], destructor: i64, encoding: u8) -> i32 = "sqlite3_bind_text64"
+    priv fn bind_bytes(st: u64, at: i32, bytes: [u8], destructor: i64) -> i32 = "sqlite3_bind_blob64"
     priv fn width(st: u64) -> i32 = "sqlite3_column_count"
     priv fn name(st: u64, at: i32) -> Option<std.ffi.CStr> = "sqlite3_column_name"
     priv fn kind(st: u64, at: i32) -> i32 = "sqlite3_column_type"
@@ -36,21 +35,24 @@ pub shareable extern service Library {
 }
 
 const WAIT_MS: u64 = 5000
-const MOST_PREPARED: u64 = 64
+const MAX_PREPARED: u64 = 64
+
+// SQLITE_TRANSIENT makes SQLite copy text and blobs before the borrow ends.
+const SQLITE_TRANSIENT: i64 = -1
+const SQLITE_ROW: i32 = 100
+const SQLITE_DONE: i32 = 101
 
 priv struct Conn {
     db: u64
-    // Statements that are ready to run again, by stmt_id, with their text.
+    // Check the SQL too, since statement IDs can collide.
     prepared: Map<u64, (str, u64)> = []
-    // Texts and blobs come out of C through this.
     buffer: Vec<u8> = []
     last_tx: u64 = 0
     read_only: bool = false
 }
 
-// One connection serves everyone in turn. It waits in `idle`, and in `held`
-// between the statements of a transaction, whose ID is in `tx`. The channels make
-// this linear. Saying so here would stop tasks from sharing it.
+// Exactly one channel owns the connection between calls. Only the active
+// transaction can take it from held.
 priv struct Pool {
     idle: std.sync.Channel<Conn>
     held: std.sync.Channel<Conn>
@@ -86,7 +88,7 @@ priv fn Conn.prepare(c: Conn, text: str, flags: u32) -> u64 needs { Library } fa
     st
 }
 
-priv fn Conn.forget(mut c: Conn) needs { Library } {
+priv fn Conn.clear_prepared(mut c: Conn) needs { Library } {
     for (_, st) in c.prepared.values_view() { let _ = Library.finalize(st) }
     c.prepared.clear()
 }
@@ -95,9 +97,9 @@ priv fn Conn.run(mut c: Conn, kind: sql.BatchKind, text: str, params: [sql.Val],
     needs { Library } fails { sql.Error } {
     let st: u64 = 0
     if id != 0 {
-        if c.prepared.get_view(id) is .Some(known) { if known.0 == text { st = known.1 } }
+        if c.prepared.get_view(id) is .Some(known) && known.0 == text { st = known.1 }
         if st == 0 {
-            if c.prepared.len() == MOST_PREPARED || c.prepared.contains(id) { c.forget() }
+            if c.prepared.len() == MAX_PREPARED || c.prepared.contains(id) { c.clear_prepared() }
             st = c.prepare(text, 1)?
             c.prepared.insert(id, (text.clone(), st))
         }
@@ -117,8 +119,8 @@ priv fn Conn.run(mut c: Conn, kind: sql.BatchKind, text: str, params: [sql.Val],
             .Bool(on) => Library.bind_int(st, at, if on { 1 } else { 0 }),
             .Int(n) => Library.bind_int(st, at, n),
             .Real(n) => Library.bind_real(st, at, n),
-            .Text(s) => Library.bind_text(st, at, s, -1, 1),
-            .Bytes(b) => Library.bind_bytes(st, at, b, -1),
+            .Text(s) => Library.bind_text(st, at, s, SQLITE_TRANSIENT, 1),
+            .Bytes(b) => Library.bind_bytes(st, at, b, SQLITE_TRANSIENT),
             .Ext { .. } => fail .Usage,
         }
         if code != 0 { fail failure(c.db) }
@@ -127,11 +129,11 @@ priv fn Conn.run(mut c: Conn, kind: sql.BatchKind, text: str, params: [sql.Val],
     let width = Library.width(st)
     loop {
         let code = Library.step(st)
-        if code == 101 { break }
-        if code != 100 { fail failure(c.db) }
+        if code == SQLITE_DONE { break }
+        if code != SQLITE_ROW { fail failure(c.db) }
         if kind is .Exec { continue }
         rows.items.push(c.row(st, width) catch { e => {
-            // A write is kept once its rows were read. Interrupting it takes it back.
+            // Interrupt before the last step can commit a write with unreadable RETURNING data.
             Library.interrupt(c.db)
             let _ = Library.step(st)
             fail e
@@ -170,24 +172,29 @@ priv fn take(from: std.sync.Channel<Conn>) -> Conn fails { sql.Error } {
     match from.recv_timeout(WAIT_MS * 1000000) { .Ok(c) => c, .Err(_) => fail .Busy }
 }
 
+// Only begin may leave a transaction open. Report the violation even if
+// rollback succeeds, and always return the connection to the channel.
+priv fn Pool.return_idle(p: Pool, move c: Conn) needs { Library } fails { sql.Error } {
+    defer { let _ = p.idle.send(move c) }
+    if Library.autocommit(c.db) == 0 {
+        let _ = c.run(.Exec, "rollback", [], 0)?
+        fail .Transaction
+    }
+}
+
 priv fn Pool.run(p: Pool, scope: sql.TxScope, kind: sql.BatchKind, text: str, params: [sql.Val], id: u64) -> sql.BatchOut
     needs { Library } fails { sql.Error } {
     let .In(tx) = scope else {
         let c = take(p.idle)?
         let out = try c.run(kind, text, params, id)
-        let open = Library.autocommit(c.db) == 0
-        if open { let _ = try c.run(.Exec, "rollback", [], 0) }
-        let _ = p.idle.send(move c)
-        // Only begin may leave a transaction open.
-        if open { fail .Transaction }
+        p.return_idle(move c) catch { _ => fail .Transaction }
         return out?
     }
     if p.tx.load(.Acquire) != tx { fail .Transaction }
     let c = take(p.held)?
     let out = try c.run(kind, text, params, id)
     if Library.autocommit(c.db) == 0 { let _ = p.held.send(move c) } else {
-        // It was committed or rolled back, which SQLite also does by itself after
-        // some errors. A later statement must not run outside of it.
+        // SQLite can roll back on its own. Reject later calls with this transaction ID.
         c.read_only = false
         p.tx.store(0, .Release)
         let _ = p.idle.send(move c)
@@ -218,18 +225,14 @@ priv fn Pool.script(p: Pool, text: str) needs { Library } fails { sql.Error } {
     if text.contains("\0") { fail .Usage }
     let c = take(p.idle)?
     let error: Option<sql.Error> = if Library.script(c.db, "$text\0", 0, 0, 0) != 0 { .Some(failure(c.db)) } else { .None }
-    if Library.autocommit(c.db) == 0 {
-        let _ = try c.run(.Exec, "rollback", [], 0)
-        error = .Some(error ?? .Transaction)
-    }
-    let _ = p.idle.send(move c)
+    p.return_idle(move c) catch { _ => fail (error ?? .Transaction) }
     if error is .Some(e) { fail e }
 }
 
 priv fn open(path: str) -> Pool needs { Library } fails { sql.Error } {
     if path.contains("\0") || Library.threadsafe() == 0 { fail .Usage }
     let db: u64 = 0
-    // Read, write and create. The channels do the locking of the connection.
+    // READWRITE | CREATE | NOMUTEX. The channels serialize access.
     let opened = Library.open("$path\0", mut db, 0x8006, 0)
     let c = Conn { db }
     let _ = Library.busy_timeout(db, WAIT_MS.to_i32())
@@ -252,7 +255,7 @@ priv fn close(move p: Pool) needs { Library } {
     let _ = idle.drain(mut conns)
     let _ = held.drain(mut conns)
     for c in move conns {
-        c.forget()
+        c.clear_prepared()
         let _ = Library.close(c.db)
     }
     idle.release()

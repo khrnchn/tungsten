@@ -7,5 +7,11 @@
     { "id": "sql-php", "name": "Raw SQL, PDO", "command": ["php", "/bench/laravel/pdo.php"] },
     { "id": "sql-node", "name": "Raw SQL, better-sqlite3", "command": ["node", "/bench/drizzle/raw.ts"] },
     { "id": "sql-bun", "name": "Raw SQL, bun:sqlite", "command": ["bun", "/bench/drizzle/raw.ts"] },
-    { "id": "sql-blood", "name": "Raw SQL, Blood", "command": ["/bench/blood/raw"] }
+    { "id": "sql-blood", "name": "Raw SQL, Blood", "command": ["/bench/blood/raw"] },
+    { "id": "marrow", "name": "Marrow", "command": ["/bench/blood/marrow", "typed"] },
+    { "id": "marrow-records", "name": "Marrow records", "command": ["/bench/blood/marrow", "records"] },
+    { "id": "marrow-history", "name": "Marrow with history", "command": ["/bench/blood/marrow", "history"] },
+    { "id": "marrow-c", "name": "Marrow on libsqlite", "command": ["/bench/blood/marrow", "c-typed"] },
+    { "id": "marrow-c-records", "name": "Marrow records on libsqlite", "command": ["/bench/blood/marrow", "c-records"] },
+    { "id": "marrow-c-history", "name": "Marrow with history on libsqlite", "command": ["/bench/blood/marrow", "c-history"] }
 ]

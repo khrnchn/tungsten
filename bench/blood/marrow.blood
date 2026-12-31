@@ -1,0 +1,213 @@
+namespace bench.marrow
+
+@derive(sql.Row)
+pub struct Author {
+    id: i64
+    name: str
+    country: str
+    created_at: str
+    updated_at: str
+}
+
+fn library(history: bool) -> marrow.Schema {
+    marrow.Schema {
+        models: [
+            marrow.Model { table: "authors", title: "name", columns: [marrow.column("name"), marrow.column("country")] },
+            marrow.Model {
+                table: "books", title: "title", history,
+                columns: [
+                    marrow.column("title"), marrow.column("author_id", .Link("authors")), marrow.column("price", .Number),
+                    marrow.column("in_print", .Boolean), marrow.column("published"),
+                ],
+            },
+        ],
+    }
+}
+
+fn matching(db: marrow.Schema, d: bench.harness.Draw) -> marrow.Query {
+    db.query("books").filter("in_print", "1").between("price", "${d.low()}", "${d.high()}")
+}
+
+fn page(db: marrow.Schema, d: bench.harness.Draw) -> marrow.Query {
+    matching(db, d).sort("title").limit(25, d.offset().to_u64())
+}
+
+fn after(db: marrow.Schema, id: i64, most: u64) -> marrow.Query {
+    db.query("books").between("id", "${id + 1}", "").sort("id").limit(most)
+}
+
+fn find(db: marrow.Schema, id: i64) -> bench.harness.Book needs { sql.Db } fails { marrow.Error, NotFound } {
+    let found = db.query("books").filter("id", "$id").get_as<bench.harness.Book>()?
+    found.pop()?
+}
+
+fn eager(db: marrow.Schema, id: i64) -> (Vec<bench.harness.Book>, Map<i64, Author>) needs { sql.Db } fails { marrow.Error } {
+    let books = after(db, id, 25).get_as<bench.harness.Book>()?
+    let ids: Vec<str> = []
+    let seen: Set<i64> = Set.new()
+    for book in books { if seen.insert(book.author_id) { ids.push("${book.author_id}") } }
+    let authors: Map<i64, Author> = []
+    for author in move db.query("authors").any_of("id", ids).get_as<Author>()? { authors.insert(author.id, move author) }
+    (books, authors)
+}
+
+fn eager_records(db: marrow.Schema, id: i64) -> (Vec<marrow.Record>, Map<u64, marrow.Record>)
+    needs { sql.Db } fails { marrow.Error } {
+    let books = after(db, id, 25).get()?
+    let authors = db.query("authors").parents_of(books, "author_id")?
+    (books, authors)
+}
+
+fn update(db: marrow.Schema, id: i64, price: f64) -> i64 needs { sql.Db } fails { marrow.Error } {
+    db.query("books").filter("id", "$id").update(marrow.values([("price", "$price")]))?.to_i64()
+}
+
+fn update_record(db: marrow.Schema, id: i64, price: f64) -> i64 needs { sql.Db } fails { marrow.Error, NotFound } {
+    let book = db.query("books").find(id.to_u64())?.get()?
+    book.values.insert("price", "$price")
+    let _ = db.save("books", book.id, book.revision, book.values)?
+    1
+}
+
+fn values(book: bench.harness.NewBook) -> Map<str, str> {
+    marrow.values([
+        ("title", book.title.clone()), ("author_id", "${book.author_id}"), ("price", "${book.price}"),
+        ("in_print", if book.in_print { "1" } else { "0" }), ("published", book.published.clone()),
+    ])
+}
+
+fn insert(db: marrow.Schema, book: bench.harness.NewBook) -> i64 needs { sql.Db } fails { marrow.Error } {
+    db.save("books", 0, 0, values(book))?.id.to_i64()
+}
+
+fn insert_many(db: marrow.Schema, books: [bench.harness.NewBook]) -> i64 needs { sql.Db } fails { marrow.Error } {
+    let batch = Vec.with_capacity<marrow.Write>(books.len())
+    for book in books { batch.push(marrow.Write { table: "books", values: values(book) }) }
+    let saved = db.save_all(batch)?
+    saved[saved.len() - 1].id.to_i64()
+}
+
+fn record_checksum(books: Vec<marrow.Record>) -> i64 { books.len().to_i64() + books[books.len() - 1].id.to_i64() }
+
+fn bench(mut step: bench.harness.Step, db: marrow.Schema, records: bool)
+    needs { sql.Db } fails { marrow.Error, NotFound } {
+    match step.workload {
+        "find" => if records {
+            step.time({ d => d.id() }, { id => db.query("books").find(id.to_u64())?.get()?.id.to_i64() })?
+        } else {
+            step.time({ d => d.id() }, { id => find(db, id)?.id })?
+        },
+        "page" => if records {
+            step.time({ d => d }, { d => record_checksum(page(db, d).get()?) })?
+        } else {
+            step.time({ d => d }, { d => bench.harness.checksum(page(db, d).get_as<bench.harness.Book>()?) })?
+        },
+        "count" => step.time({ d => d }, { d => matching(db, d).count()?.to_i64() })?,
+        "eager" => if records {
+            step.time({ d => d.eager_after() }, { id => record_checksum(eager_records(db, id)?.0) })?
+        } else {
+            step.time({ d => d.eager_after() }, { id => bench.harness.checksum(eager(db, id)?.0) })?
+        },
+        "read" => if records {
+            step.time({ d => d.read_after() }, { id => record_checksum(after(db, id, 1000).get()?) })?
+        } else {
+            step.time({ d => d.read_after() }, { id => bench.harness.checksum(after(db, id, 1000).get_as<bench.harness.Book>()?) })?
+        },
+        "update" => if records {
+            step.time({ d => d }, { d => update_record(db, d.id(), d.price())? })?
+        } else {
+            step.time({ d => d }, { d => update(db, d.id(), d.price())? })?
+        },
+        "insert" => step.time({ d => d.book() }, { book => insert(db, book)? })?,
+        "insert_many" => step.time({ d => d.books() }, { books => insert_many(db, books)? })?,
+        _ => fail marrow.Error.Invalid,
+    }
+}
+
+fn record_cells(b: marrow.Record) -> str fails { NotFound, std.Malformed } {
+    let v = b.values
+    let price = bench.harness.cents(std.num.parse_f64(v.get("price")?)?)
+    let created = bench.harness.stamp(v.get("created_at")?)
+    let updated = bench.harness.stamp(v.get("updated_at")?)
+    "${b.id}|${v.get("title")?}|${v.get("author_id")?}|$price|${v.get("in_print")?}|${v.get("published")?}|$created|$updated"
+}
+
+fn book_cells(db: marrow.Schema, records: bool, id: i64) -> str
+    needs { sql.Db } fails { marrow.Error, NotFound, std.Malformed } {
+    if records { record_cells(db.query("books").find(id.to_u64())?.get()?)? } else { find(db, id)?.cells() }
+}
+
+fn lines(db: marrow.Schema, records: bool, workload: str, d: bench.harness.Draw) -> Vec<str>
+    needs { sql.Db } fails { marrow.Error, NotFound, std.Malformed } {
+    let query = match workload {
+        "find" => return [book_cells(db, records, d.id())?],
+        "page" => page(db, d),
+        "read" => after(db, d.read_after(), 1000),
+        "count" => return ["${matching(db, d).count()?}"],
+        "update" => {
+            let changed = if records { update_record(db, d.id(), d.price())? } else { update(db, d.id(), d.price())? }
+            return ["$changed"]
+        },
+        "insert" => return ["${insert(db, d.book())?}"],
+        "insert_many" => return ["${insert_many(db, d.books())?}"],
+        "eager" => {
+            let out: Vec<str> = []
+            if records {
+                let (books, authors) = eager_records(db, d.eager_after())?
+                for book in books {
+                    let a = authors.get(std.num.parse_u64(book.values.get("author_id")?) ?? 0)?
+                    let v = a.values
+                    out.push("${record_cells(book)?}|${a.id}|${v.get("name")?}|${v.get("country")?}|${v.get("created_at")?}|${v.get("updated_at")?}")
+                }
+            } else {
+                let (books, authors) = eager(db, d.eager_after())?
+                for book in books {
+                    let a = authors.get_view(book.author_id) ?? { fail NotFound {} }
+                    out.push("${book.cells()}|${a.id}|${a.name}|${a.country}|${a.created_at}|${a.updated_at}")
+                }
+            }
+            return out
+        },
+        _ => fail marrow.Error.Invalid,
+    }
+    if records { query.get()?.map { b => record_cells(b)? } } else { query.get_as<bench.harness.Book>()?.map { b => b.cells() } }
+}
+
+fn run(args: Vec<str>) needs { sql.Db, std.sys.Stdio } fails { marrow.Error, sql.Error, std.sys.IoError, std.Malformed, std.Overflow, NotFound } {
+    let records = args[0].ends_with("records")
+    let db = library(args[0].ends_with("history"))
+    // Marrow needs two more columns, and names the index on a link itself.
+    sql.exec_script("""
+        PRAGMA cache_size = -16000;
+        ALTER TABLE authors ADD COLUMN revision integer NOT NULL DEFAULT 1;
+        ALTER TABLE authors ADD COLUMN deleted_at text;
+        ALTER TABLE books ADD COLUMN revision integer NOT NULL DEFAULT 1;
+        ALTER TABLE books ADD COLUMN deleted_at text;
+        DROP INDEX books_author_id_index;
+    """)?
+    db.create_tables()?
+    if args[1] == "bench" {
+        let about = if args[0].starts_with("c-") {
+            "Blood 0.0.28, libsqlite, SQLite ${sql"select sqlite_version()".scalar<str>()?}"
+        } else { bench.harness.ABOUT }
+        std.sys.Stdio.write_out("{\"about\":\"Marrow 0.1.0, $about\"}\n")?
+        for i in 3..args.len() {
+            let step = bench.harness.Step.parse(args[i])?
+            bench(mut step, db, records)?
+            std.sys.Stdio.write_out(step.json())?
+        }
+    } else {
+        bench.harness.transcript({ workload, d => lines(db, records, workload, d)? }, { id => book_cells(db, records, id)? })?
+    }
+}
+
+pub fn main() fails { marrow.Error, sql.Error, std.sys.IoError, std.Malformed, std.Overflow, NotFound } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args[0].starts_with("c-") {
+            provide { libsqlite.Library, libsqlite.Open(args[2]) } { run(args)? }
+        } else {
+            provide { sql.sqlite.Open(args[2], .{}) } { run(args)? }
+        }
+    }
+}

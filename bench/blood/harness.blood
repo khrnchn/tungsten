@@ -29,6 +29,41 @@ pub fn Draw.eager_after(d: Draw) -> i64 { d.a % 19975 }
 pub fn Draw.read_after(d: Draw) -> i64 { d.a % 19000 }
 pub fn Draw.price(d: Draw) -> f64 { (500 + d.b % 9500).to_f64() / 100.0 }
 
+/// SQLite stores a whole-number `numeric` as an integer, which `sql` does not decode as `f64`.
+@derive(Copy)
+pub struct Price { amount: f64 }
+
+impl sql.FromVal for Price {
+    fn from_val(v: sql.Val) -> Price fails { sql.Error } {
+        match v {
+            .Real(x) => Price { amount: x },
+            .Int(x) => Price { amount: x.to_f64() },
+            _ => fail sql.Error.Decode,
+        }
+    }
+}
+
+@derive(sql.Row)
+pub struct Book {
+    id: i64
+    title: str
+    author_id: i64
+    price: Price
+    in_print: bool
+    published: str
+    created_at: str
+    updated_at: str
+}
+
+pub fn checksum(books: Vec<Book>) -> i64 { books.len().to_i64() + books[books.len() - 1].id }
+
+pub fn Book.cells(b: Book) -> str {
+    let in_print: i64 = if b.in_print { 1 } else { 0 }
+    let created = stamp(b.created_at)
+    let updated = stamp(b.updated_at)
+    "${b.id}|${b.title}|${b.author_id}|${cents(b.price.amount)}|$in_print|${b.published}|$created|$updated"
+}
+
 pub struct NewBook {
     title: str
     author_id: i64
@@ -105,7 +140,11 @@ pub fn now() -> str needs { std.sys.Clock } {
 
 /// Rows written by this run carry the current time, so they all print as "now".
 pub fn stamp(timestamp: str) -> str {
-    if timestamp.len() == 19 && timestamp > "2026" { "now" } else { timestamp.clone() }
+    // Marrow writes UTC timestamps with a T separator and a trailing Z.
+    let text = if timestamp.len() == 20 && timestamp.ends_with("Z") {
+        timestamp.replace("T", " ").replace("Z", "")
+    } else { timestamp.clone() }
+    if text.len() == 19 && text > "2026" { "now" } else { text }
 }
 
 /// A price in whole cents, for the transcript.

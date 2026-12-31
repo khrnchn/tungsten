@@ -1,7 +1,7 @@
 # Every contender ends up in one image, so all of them run on the same system.
 
 FROM debian:trixie-slim AS blood
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git lld
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git libsqlite3-dev lld
 ARG TARGETARCH
 RUN case "$TARGETARCH" in \
         arm64) archive=blood-0.0.28-linux-arm64.tar.gz sha=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;; \

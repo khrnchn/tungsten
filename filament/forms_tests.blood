@@ -438,3 +438,74 @@ test "details with a key keep their tabs apart" {
     let first = infolist(fields, values, "-1")
     assert first.contains("name=\"@tab-1\"") && !first.contains("name=\"@tab\"")
 }
+
+test "typed validation uses exact decimals, calendar bounds and escaped messages" {
+    let fields: Vec<Field> = [
+        field("sku", "SKU", "text").pattern("AA-###").length(6).message("Use <code> & digits"),
+        field("pin", "PIN", "text").digits_between(3, 5).not_in(["000"]),
+        field("cost", "Cost", "number").decimal(2).range(0, 100).multiple_of("0.05"),
+        field("price", "Price", "number").decimal(2).greater_than("cost"),
+        field("start", "Start", "date").date_range("2028-02-01", "2028-02-29"),
+        field("end", "End", "date").after_or_equal("start"),
+        field("reference", "Reference", "text").format("ascii").ending_with([".org"]).not_starting_with(["."]).required_with("sku"),
+        field("phone", "Phone", "tel").required_if("pin", "123"),
+    ]
+    assert fields_valid(fields)
+    let input = panel_values("sku=MY-001&pin=123&cost=9.95&price=10.00&start=2028-02-29&end=2028-02-29&reference=a.org&phone=%2B60+12-345")
+    assert validate(fields, input).is_empty()
+    let html = render_fields(fields, input, [])
+    assert html.contains("pattern=\"[A-Z][A-Z]-[0-9][0-9][0-9]\"")
+    assert html.contains("minlength=\"6\"") && html.contains("maxlength=\"6\"")
+    assert html.contains("min=\"0\" max=\"100\" inputmode=\"decimal\" step=\"0.05\"")
+    assert html.contains("step=\"0.01\"") && html.contains("min=\"2028-02-01\" max=\"2028-02-29\"")
+    for (key, bad) in [("sku","My-001"), ("pin","000"), ("pin","12a"), ("cost","9.99"), ("cost","9.950"),
+        ("cost","1e1"), ("cost","100.05"), ("price","9.95"), ("price","2.0"), ("start","2028-01-31"),
+        ("end","2028-02-28"), ("phone",""), ("phone","Hello"), ("reference",""), ("reference","猫.org"), ("reference",".org")] {
+        let invalid = input.clone()
+        invalid.insert(key.clone(), bad.clone())
+        let errors = validate(fields, invalid)
+        assert errors.len() == 1 && errors.contains(key)
+        if key == "sku" { assert render_fields(fields, invalid, errors).contains("Use &lt;code&gt; &amp; digits") }
+    }
+    assert !fields_valid([field("x","X","number").multiple_of("0")])
+    assert !fields_valid([field("x","X","date").date_range("2027-02-29","")])
+    assert !fields_valid([field("x","X","text").greater_than("y"),field("y","Y","number")])
+}
+
+test "unique ignores the edited record and rejects an existing value on other records" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let r = Resource { slug: "parts", singular: "Part", plural: "Parts", title: "code",
+            fields: [field("code","Code","text").unique(),field("price","Price","number").decimal(2)],
+            columns: [column("code","Code")] }
+        let app = seeded_app(Panel { brand: "Shop", resources: [r] }, [])?
+        let editor = panel_actor("Editor")
+        let create = "/admin/parts/create"
+        assert served(mut app,editor,create,true,panel_values("code=A&price=1.25")).status == 303
+        assert served(mut app,editor,create,true,panel_values("code=A")).status == 422
+        assert served(mut app,editor,create,true,panel_values("code=B")).status == 303
+        let edit = "/admin/parts/1/edit"
+        assert served(mut app,editor,edit,true,panel_values("revision=1&code=B")).status == 422
+        assert served(mut app,editor,edit,true,panel_values("revision=1&code=A&price=2.25")).status == 303
+        assert rows(app,"parts")?[0].values.get("price")? == "2.25"
+    }
+}
+
+test "layout groups share spans, fieldsets, notices and persistent sections" {
+    let fields: Vec<Field> = [
+        field("street","Street","text").fieldset("Address & area").columns(3).column_span(2).callout("Check <post>", "No <markup>"),
+        field("zip","Postcode","text"),
+        field("more","More","text").section("Delivery").aside().collapsed().persist_collapsed().required(),
+    ]
+    assert fields_valid(fields)
+    let values = panel_values("street=Main&zip=123")
+    for html in [render_fields(fields,values,[]), infolist(fields,values)] {
+        assert html.contains("fi-sc-fieldset fi-fieldset\"><legend>Address &amp; area</legend>")
+        assert html.contains("--cols-lg: repeat(3,") && html.contains("--col-span-lg: span 2 / span 2")
+        assert html.contains("fi-callout-heading\">Check &lt;post&gt;") && html.contains("No &lt;markup&gt;")
+        assert html.contains("fi-aside fi-collapsible\" data-collapse=\"more\"")
+    }
+    let failed = render_fields(fields, values, validate(fields,values))
+    assert failed.contains("fi-collapsible\" open>") && !failed.contains("data-collapse=")
+    assert !fields_valid([field("x","X","text").columns(3).column_span(4)])
+    assert panel_script().contains("filament:section:collapsed:")
+}

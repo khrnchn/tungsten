@@ -1,0 +1,122 @@
+namespace filament
+
+/// Reuse the same value formatting as a table column.
+pub fn Field.entry_format(move f: Field, format: Column) -> Field {
+    Field { display: format.clone(), ..f }
+}
+
+pub fn Field.copyable(move f: Field) -> Field { Field { copy_text: true, ..f } }
+
+pub fn Field.repeat_grid(move f: Field, columns: u64) -> Field {
+    Field { row_columns: columns, ..f }
+}
+
+priv fn entry_text(f: Field, value: str) -> str {
+    let nothing = "<p class=\"fi-in-placeholder\">-</p>"
+    if value.is_empty() { return nothing }
+    if f.upload() { return upload_links(f,value,f.file_path) }
+    if f.boolean() {
+        return if value == "1" { "<div class=\"fi-in-icon\">${icon("o-check-circle", "lg", "fi-color fi-color-success fi-text-color-600 dark:fi-text-color-600")}<span class=\"fi-sr-only\">Yes</span></div>" }
+            else { "<div class=\"fi-in-icon\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-text-color-500 dark:fi-text-color-600")}<span class=\"fi-sr-only\">No</span></div>" }
+    }
+    if f.kind == "markdown" { return "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-prose\">${markdown(value)}</div>" }
+    if f.kind == "color" && field_error(f, value).is_empty() {
+        return "<div class=\"fi-in-color\"><div class=\"fi-in-color-item\" role=\"img\" aria-label=\"${esc(value)}\" title=\"${esc(value)}\" style=\"background-color: ${esc(value)}\"></div></div>"
+    }
+    if !f.children.is_empty() && f.row_columns > 0 {
+        let cards = ""
+        for row in rows_of(value) {
+            cards.push("<li class=\"fi-in-repeatable-item\">${infolist(f.children, row)}</li>")
+        }
+        return "<ul class=\"fi-in-repeatable fi-grid lg:fi-grid-cols\" style=\"--cols-default: repeat(1, minmax(0, 1fr)); --cols-lg: repeat(${f.row_columns}, minmax(0, 1fr))\">$cards</ul>"
+    }
+    if !f.children.is_empty() {
+        let keyed = f.kind == "keyvalue"
+        let table = if keyed { "<table class=\"fi-in-key-value\"><thead><tr>" } else { "<div class=\"fi-in-table-repeatable\"><table><thead><tr>" }
+        for child in f.children { table.push("<th scope=\"col\">${esc(child.label)}</th>") }
+        table.push("</tr></thead><tbody>")
+        for row in rows_of(value) {
+            let state = form_state(f.children, row, false)
+            table.push("<tr>")
+            for child in f.children {
+                let content = state.get(child.name) ?? ""
+                table.push("<td>${if keyed { esc(content) } else { entry(child.label, entry_text(child, content)) }}</td>")
+            }
+            table.push("</tr>")
+        }
+        table.push(if keyed { "</tbody></table>" } else { "</tbody></table></div>" })
+        return table
+    }
+    if f.multi() || f.kind == "tags" {
+        let tags = ""
+        for item in list_of(value) {
+            let label = item.clone()
+            let known = f.kind == "tags"
+            for i in 0..f.choices.len() {
+                if f.choices[i] != item { continue }
+                label = f.option_label(i)
+                known = true
+            }
+            if known { tags.push("<li class=\"fi-in-text-item\">${badge(esc(label))}</li>") }
+        }
+        return if tags.is_empty() { nothing } else { "<ul class=\"fi-in-text fi-in-text-has-badges fi-wrapped\">$tags</ul>" }
+    }
+    let display = value.clone()
+    let known = false
+    for i in 0..f.choices.len() {
+        if value != f.choices[i] { continue }
+        display = f.option_label(i)
+        known = true
+        break
+    }
+    // Hidden relationships must not expose their IDs through icons, URLs or copy buttons.
+    if !known && f.single_choice() { return nothing }
+    let c = f.display
+    let tone = table_tone(c, value, display)
+    if c.icons.lookup(value) is .Some(symbol) && !icon_shape(symbol).is_empty() {
+        return "<div class=\"fi-in-icon\" title=\"${esc(display)}\">${icon(symbol, "lg", table_colors(tone, "icon").trim())}<span class=\"fi-sr-only\">${esc(display)}</span></div>"
+    }
+    if c.is_numeric {
+        if c.currency.is_empty() { display = grouped_number(value) }
+        else if (try decimal.Decimal.parse_exact(value)).ok() is .Some(n) { display = table_amount(c, n) }
+    }
+    if !c.date_format.is_empty() { display = table_date(value, c.date_format) }
+    let text = esc(display)
+    let style = " fi-size-sm"
+    if known || c.as_badge {
+        style = " fi-in-text-has-badges"
+        if c.tones.is_empty() && !c.as_badge { text = badge(text) }
+        else { text = "<span class=\"${table_colors(tone, "badge")}fi-badge fi-size-sm\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">$text</span></span></span>" }
+    } else {
+        if !f.before_text.is_empty() && c.currency.is_empty() { text = "${esc(f.before_text)} $text" }
+        if !f.after_text.is_empty() { text.push(" ${esc(f.after_text)}") }
+    }
+    if known && !f.related_path.is_empty() { text = "<a href=\"${esc(f.related_path)}/${esc(value)}\">$text</a>" }
+    if f.kind == "url" && web_address(value) { text = "<a rel=\"noreferrer\" href=\"${esc(value)}\">$text</a>" }
+    if f.copy_text {
+        text.push(" <button type=\"button\" hidden class=\"fi-copyable fi-link fi-size-sm\" data-copy=\"${esc(display)}\" aria-label=\"Copy ${esc(f.label)}\"><span class=\"fi-link-label\" aria-live=\"polite\">Copy</span></button>")
+    }
+    let lines = if f.kind == "textarea" { " style=\"white-space: pre-line\"" } else { "" }
+    "<div class=\"fi-in-text fi-in-text-item$style\"$lines>$text</div>"
+}
+
+/// A label with its value, as Filament's infolists show one. `content` is HTML.
+priv fn entry(label: str, content: str) -> str {
+    "<div class=\"fi-in-entry\"><div class=\"fi-in-entry-label-col\"><div class=\"fi-in-entry-label-ctn\"><div class=\"fi-in-entry-label\" role=\"term\">${esc(label)}</div></div></div><div class=\"fi-in-entry-content-col\"><div class=\"fi-in-entry-content-ctn\" role=\"definition\"><div class=\"fi-in-entry-content\">$content</div></div></div></div>"
+}
+
+/// Read-only details never show hidden inputs, passwords or defaults. Give
+/// each one on a page its own `key`.
+pub fn infolist(fields: Vec<Field>, values: Map<str, str>, key: str = "") -> str {
+    let state = form_state(fields, values, false)
+    let cells: Vec<str> = []
+    for f in fields {
+        if !field_active(f, state) || f.kind == "password" || f.kind == "hidden" || !f.saved {
+            cells.push("")
+            continue
+        }
+        let value = if values.contains(f.name) { field_value(f, values, false) } else { "" }
+        cells.push(grid_cell(entry(f.label, entry_text(f, value)), f.wide, "", f.span))
+    }
+    "<div $GRID>${arrange(fields, cells, [], [], key)}</div>"
+}

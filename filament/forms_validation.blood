@@ -1,0 +1,438 @@
+namespace filament
+
+/// Reject schemas whose rules could never run or whose rows cannot be stored.
+pub fn fields_valid(fields: Vec<Field>) -> bool {
+    let columns: u64 = 2
+    for f in fields {
+        if !f.heading.is_empty() || !f.page.is_empty() || !f.notice.is_empty() { columns = 2 }
+        if f.grid_columns > 0 { columns = f.grid_columns }
+        if columns > 12 || f.span == 0 || f.span > columns { return false }
+        if f.container == "fieldset" && !f.folding.is_empty() { return false }
+        if !f.container.is_empty() && f.heading.is_empty() { return false }
+        if f.remember && (f.heading.is_empty() || f.folding.is_empty()) { return false }
+        if f.upload() && !upload_valid(f) { return false }
+        if !(f.charset is "" | "alpha" | "alphanumeric" | "slug" | "digits" | "lowercase" | "uppercase" | "ascii" | "json" | "uuid" | "ip") { return false }
+        if f.row_columns > 12 || (f.row_columns > 0 && f.kind != "repeater") { return false }
+        for key in f.display.icons.keys_view() {
+            if icon_shape(f.display.icons.get(key) ?? "").is_empty() { return false }
+        }
+        if !f.rules_valid() { return false }
+        if f.most > 0 && f.fewest > f.most { return false }
+        for other in fields {
+            if other.name != f.controller { continue }
+            if other.multi() || other.kind == "tags" || !other.children.is_empty() { return false }
+            // Details, actions and restores could never tell that this field applies.
+            if f.saved && !other.saved { return false }
+        }
+        for rule in f.compare.keys_view() {
+            let key = f.compare.get(rule) ?? ""
+            let found = false
+            for other in fields {
+                if other.name != key || key == f.name { continue }
+                found = match rule {
+                    "same" | "different" | "with" | "without" | "if" | "unless" | "prohibits" => true,
+                    "greater" | "less" | "at_least" | "at_most" => (f.kind is "number" | "range") && (other.kind is "number" | "range"),
+                    "after" | "before" | "after_equal" | "before_equal" => other.kind == f.kind && (f.kind is "date" | "time" | "datetime-local"),
+                    _ => false,
+                }
+            }
+            if !found { return false }
+        }
+        if (f.kind == "repeater" || f.kind == "keyvalue") == f.children.is_empty() { return false }
+        let names: Set<str> = Set.new()
+        for child in f.children {
+            if !identifier(child.name) || !names.insert(child.name.clone()) { return false }
+            if child.upload() || child.multi() || child.locked || !child.saved || !child.children.is_empty() { return false }
+            if !child.heading.is_empty() || !child.page.is_empty() { return false }
+            if child.kind is "tags" | "hidden" | "password" | "repeater" | "keyvalue" { return false }
+        }
+        if !fields_valid(f.children) { return false }
+    }
+    true
+}
+
+/// Return at most one error per active field, keyed by storage name. Errors
+/// inside rows are keyed as name.0.child.
+pub fn validate(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
+    let state = form_state(fields, input, false)
+    let errors: Map<str, str> = Map.new()
+    for f in fields {
+        let .Some(value) = state.lookup(f.name) else { continue }
+        let error = field_error(f, value)
+        for rule in f.compare.keys_view() {
+            if !error.is_empty() { break }
+            let key = f.compare.get(rule) ?? ""
+            for other in fields {
+                if other.name != key { continue }
+                let expected = if other.locked { field_value(other, input, false) } else { state.lookup(key) ?? { continue } }
+                // A broken value on the other side already has its own message.
+                if !field_error(other, expected).is_empty() { continue }
+                error = comparison_error(f, value, rule, other.label, expected)
+            }
+        }
+        if !error.is_empty() {
+            if !f.rules.message.is_empty() { error = f.rules.message.clone() }
+            errors.insert(f.name.clone(), move error)
+        }
+        if f.children.is_empty() { continue }
+        let data = rows_of(value)
+        for i in 0..data.len() {
+            let nested = validate(f.children, data[i])
+            for key in nested.keys_view() { errors.insert("${f.name}.$i.$key", nested.get(key) ?? "") }
+        }
+    }
+    errors
+}
+
+priv fn valid_email_address(value: str) -> bool {
+    if value.len() > 254 { return false }
+    let parts = value.split("@")
+    if parts.len() != 2 || parts[0].is_empty() || parts[0].len() > 64 { return false }
+    if parts[0].starts_with(".") || parts[0].ends_with(".") || parts[0].contains("..") { return false }
+    for i in 0..parts[0].len() {
+        let c = parts[0].byte(i)
+        if !std.text.is_ascii_alnum(c) && !(c is '.' | '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '/' | '=' | '?' | '^' | '_' | '`' | '{' | '|' | '}' | '~') { return false }
+    }
+    let labels = parts[1].split(".")
+    if labels.len() < 2 { return false }
+    for label in labels {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            let c = label.byte(i)
+            if c != '-' && !std.text.is_ascii_alnum(c) { return false }
+        }
+    }
+    true
+}
+
+priv fn web_address(value: str) -> bool {
+    let .Ok(url) = (try std.url.parse(value)) else { return false }
+    (url.scheme == "http" || url.scheme == "https") && !url.host.is_empty() && value.contains("://")
+}
+
+priv fn field_error(f: Field, value: str) -> str {
+    if f.upload() {
+        let count = attachments(value).len()
+        if count == 0 && !value.is_empty() { return "Choose the file again." }
+        if count == 0 && f.mandatory { return "${f.label} is required." }
+        if count < f.fewest { return "Add at least ${f.fewest}." }
+        if count > f.most { return "Keep at most ${f.most}." }
+        return ""
+    }
+    if value.is_empty() || (f.boolean() && value == "0") {
+        return if f.mandatory { "${f.label} is required." } else { "" }
+    }
+    if f.multi() || f.kind == "tags" || !f.children.is_empty() {
+        let items = list_of(value)
+        let data = rows_of(value)
+        let count = if f.children.is_empty() { items.len() } else { data.len() }
+        if count == 0 { return "This value could not be read. Enter it again." }
+        if count < f.fewest { return "Add at least ${f.fewest}." }
+        if f.most > 0 && count > f.most { return "Keep at most ${f.most}." }
+        for item in items {
+            if f.max_length > 0 && std.text.char_count(item) > f.max_length {
+                return "Use at most ${f.max_length} characters for each."
+            }
+            if (f.multi() || !f.choices.is_empty()) && !f.choices.contains(item) {
+                return "Choose from the available options."
+            }
+        }
+        if f.kind == "keyvalue" {
+            let names: Set<str> = Set.new()
+            for row in data {
+                let key = (row.get(f.children[0].name) ?? "").trim()
+                if !names.insert(key) { return "Use each ${f.children[0].label} only once." }
+            }
+        }
+        return ""
+    }
+    let length = std.text.char_count(value)
+    if f.max_length > 0 && length > f.max_length { return "Use at most ${f.max_length} characters." }
+    if length < f.min_chars { return "Use at least ${f.min_chars} characters." }
+    if f.rules.excluded.contains(value) { return "Choose another value." }
+    if !f.rules.endings.is_empty() && !f.rules.endings.any({ suffix => value.ends_with(suffix) }) {
+        return "End with ${std.text.join(f.rules.endings, " or ")}."
+    }
+    if f.rules.forbidden_starts.any({ prefix => value.starts_with(prefix) }) { return "Use a different start." }
+    if f.rules.forbidden_ends.any({ suffix => value.ends_with(suffix) }) { return "Use a different ending." }
+    if !f.rules.mask.is_empty() {
+        if value.len() != f.rules.mask.len() { return "Use the requested format." }
+        for i in 0..value.len() {
+            let c = value.byte(i)
+            let matches = match f.rules.mask.byte(i) {
+                '#' => std.text.is_ascii_digit(c),
+                'A' => std.text.is_ascii_upper(c),
+                'a' => std.text.is_ascii_lower(c),
+                _ => c == f.rules.mask.byte(i),
+            }
+            if !matches { return "Use the requested format." }
+        }
+    } else if f.kind == "tel" {
+        let digits = false
+        for i in 0..value.len() {
+            let c = value.byte(i)
+            if std.text.is_ascii_digit(c) { digits = true }
+            else if !(c is ' ' | '-' | '(' | ')' | '.' | '/') && !(c == '+' && i == 0) { return "Enter a valid phone number." }
+        }
+        if !digits { return "Enter a valid phone number." }
+    }
+    if f.charset == "ip" && (try std.sys.IpAddr.parse(value)).is_err() { return "Enter a valid IP address." }
+    if f.charset == "uuid" && (try std.Uuid.parse(value)).is_err() { return "Enter a valid UUID." }
+    if f.charset == "json" && (try std.json.Doc.parse(value)).is_err() { return "Enter valid JSON." }
+    if !f.openings.is_empty() {
+        let matched = false
+        for opening in f.openings { if value.starts_with(opening) { matched = true } }
+        if !matched { return "Start with ${std.text.join(f.openings, " or ")}." }
+    }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        let letter = std.text.is_ascii_alnum(c) && !std.text.is_ascii_digit(c)
+        let digit = std.text.is_ascii_digit(c)
+        let upper = c >= 'A' && c <= 'Z'
+        match f.charset {
+            "ascii" => if c >= 128 { return "Use only ASCII characters." },
+            "alpha" => if !letter { return "Use only the letters A to Z." },
+            "alphanumeric" => if !letter && !digit { return "Use only the letters A to Z and numbers." },
+            "slug" => if !letter && !digit && c != '-' && c != '_' { return "Use only letters, numbers, dashes and underscores." },
+            "digits" => if !digit { return "Use only numbers." },
+            "lowercase" => if upper { return "Use lowercase letters." },
+            "uppercase" => if letter && !upper { return "Use uppercase letters." },
+            _ => break,
+        }
+    }
+    if (f.single_choice() || !f.choices.is_empty()) && !f.choices.contains(value) {
+        return "Choose one of the available options."
+    }
+    if f.boolean() && value != "1" { return "Choose yes or no." }
+    match f.kind {
+        "email" => if !valid_email_address(value) { return "Enter a valid email address." },
+        "url" => if !web_address(value) { return "Enter an HTTP or HTTPS address." },
+        "date" => {
+            if (try std.time.parse_date(value)).is_err() || value.starts_with("0000-") {
+                return "Enter a valid date."
+            }
+        },
+        "time" => {
+            if value.len() != 5 || (try std.time.parse_rfc3339("2000-01-01T${value}:00Z")).is_err() {
+                return "Enter a valid time in hours and minutes."
+            }
+        },
+        "datetime-local" => {
+            if value.len() != 16 || (try std.time.parse_rfc3339("${value}:00Z")).is_err() {
+                return "Enter a valid date and time."
+            }
+        },
+        "color" => {
+            if value.len() != 7 || !value.starts_with("#") { return "Choose a colour." }
+            for i in 1..7 {
+                if !std.text.is_ascii_hexdigit(value.byte(i)) { return "Choose a colour." }
+            }
+        },
+        "number" | "range" => {
+            if f.rules.places == 0 && (try std.num.parse_i64(value)).ok().is_none() { return "Enter a whole number." }
+            let n = decimal.Decimal.parse_exact(value) ?? { return "Enter a number." }
+            if f.rules.places > 0 {
+                let parts = value.split(".")
+                if parts.len() > 2 || value.contains("e") || value.contains("E") || value.contains("_") ||
+                    (parts.len() == 2 && (parts[1].is_empty() || parts[1].len() > f.rules.places)) {
+                    return "Use at most ${f.rules.places} decimal places."
+                }
+            }
+            if f.lower is .Some(min) && n.lt(decimal.Decimal.from_i64(min)) { return "Enter at least $min." }
+            if f.upper is .Some(max) && n.gt(decimal.Decimal.from_i64(max)) { return "Enter at most $max." }
+            if !f.rules.multiple.is_empty() {
+                let step = decimal.Decimal.parse_exact(f.rules.multiple) ?? { return "Invalid step." }
+                if (n.checked_rem(step) ?? decimal.Decimal.ONE) != decimal.Decimal.ZERO {
+                    return "Enter a multiple of ${f.rules.multiple}."
+                }
+            }
+        },
+        _ => (),
+    }
+    if !f.rules.earliest.is_empty() && value < f.rules.earliest { return "Choose ${f.rules.earliest} or later." }
+    if !f.rules.latest.is_empty() && value > f.rules.latest { return "Choose ${f.rules.latest} or earlier." }
+    ""
+}
+
+pub struct FieldRules {
+    pub places: u64 = 0
+    pub multiple: str = ""
+    pub earliest: str = ""
+    pub latest: str = ""
+    pub endings: Vec<str> = []
+    pub forbidden_starts: Vec<str> = []
+    pub forbidden_ends: Vec<str> = []
+    pub excluded: Vec<str> = []
+    pub mask: str = ""
+    pub message: str = ""
+    pub required_value: str = ""
+}
+
+pub fn Field.length(move f: Field, n: u64) -> Field { f.min_length(n).limit(n) }
+
+pub fn Field.digits_between(move f: Field, min: u64, max: u64) -> Field {
+    f.format("digits").min_length(min).limit(max)
+}
+
+pub fn Field.ending_with(move f: Field, values: Vec<str>) -> Field {
+    f.rules.endings = values.clone()
+    f
+}
+
+pub fn Field.not_starting_with(move f: Field, values: Vec<str>) -> Field {
+    f.rules.forbidden_starts = values.clone()
+    f
+}
+
+pub fn Field.not_ending_with(move f: Field, values: Vec<str>) -> Field {
+    f.rules.forbidden_ends = values.clone()
+    f
+}
+
+pub fn Field.not_in(move f: Field, values: Vec<str>) -> Field {
+    f.rules.excluded = values.clone()
+    f
+}
+
+/// Allow up to this many fractional digits on a number.
+pub fn Field.decimal(move f: Field, places: u64) -> Field {
+    f.rules.places = places
+    f
+}
+
+pub fn Field.multiple_of(move f: Field, step: str) -> Field {
+    f.rules.multiple = step.clone()
+    f
+}
+
+pub fn Field.date_range(move f: Field, min: str, max: str) -> Field {
+    f.rules.earliest = min.clone()
+    f.rules.latest = max.clone()
+    f
+}
+
+pub fn Field.after_or_equal(move f: Field, key: str) -> Field {
+    f.compare.insert("after_equal", key.clone())
+    f
+}
+
+pub fn Field.before_or_equal(move f: Field, key: str) -> Field {
+    f.compare.insert("before_equal", key.clone())
+    f
+}
+
+pub fn Field.greater_than(move f: Field, key: str, inclusive: bool = false) -> Field {
+    f.compare.insert(if inclusive { "at_least" } else { "greater" }, key.clone())
+    f
+}
+
+pub fn Field.less_than(move f: Field, key: str, inclusive: bool = false) -> Field {
+    f.compare.insert(if inclusive { "at_most" } else { "less" }, key.clone())
+    f
+}
+
+pub fn Field.required_if(move f: Field, key: str, value: str, unless: bool = false) -> Field {
+    f.compare.insert(if unless { "unless" } else { "if" }, key.clone())
+    f.rules.required_value = value.clone()
+    f
+}
+
+pub fn Field.required_with(move f: Field, key: str, without: bool = false) -> Field {
+    f.compare.insert(if without { "without" } else { "with" }, key.clone())
+    f
+}
+
+pub fn Field.prohibits(move f: Field, key: str) -> Field {
+    f.compare.insert("prohibits", key.clone())
+    f
+}
+
+/// Match a fixed ASCII pattern. Use # for a digit, A for an uppercase
+/// letter and a for a lowercase letter. Other characters are literals.
+pub fn Field.pattern(move f: Field, mask: str) -> Field {
+    f.rules.mask = mask.clone()
+    f
+}
+
+pub fn Field.message(move f: Field, text: str) -> Field {
+    f.rules.message = text.clone()
+    f
+}
+
+priv fn Field.rules_valid(f: Field) -> bool {
+    let r = f.rules
+    if !std.text.is_ascii(r.mask) || r.mask.contains("\n") || r.mask.contains("\r") { return false }
+    if f.max_length > 0 && f.min_chars > f.max_length { return false }
+    if r.places > 28 || (r.places > 0 && f.kind != "number") { return false }
+    if !r.multiple.is_empty() {
+        if !(f.kind is "number" | "range") { return false }
+        let step = decimal.Decimal.parse_exact(r.multiple) ?? { return false }
+        if !step.gt(decimal.Decimal.ZERO) { return false }
+        if f.lower is .Some(min) && (decimal.Decimal.from_i64(min).checked_rem(step) ?? decimal.Decimal.ONE) != decimal.Decimal.ZERO { return false }
+    }
+    for bound in [r.earliest.clone(), r.latest.clone()] {
+        if bound.is_empty() { continue }
+        if f.kind != "date" || (try std.time.parse_date(bound)).is_err() || bound.starts_with("0000-") { return false }
+    }
+    r.latest.is_empty() || r.earliest <= r.latest
+}
+
+priv fn comparison_error(f: Field, value: str, rule: str, label: str, expected: str) -> str {
+    let needed = match rule {
+        "if" => expected == f.rules.required_value,
+        "unless" => expected != f.rules.required_value,
+        "with" => !expected.is_empty(),
+        "without" => expected.is_empty(),
+        _ => false,
+    }
+    if needed && (value.is_empty() || (f.boolean() && value == "0")) { return "${f.label} is required." }
+    if rule == "same" && value != expected { return "This must match $label." }
+    if value.is_empty() || expected.is_empty() { return "" }
+    match rule {
+        "prohibits" => return "Leave this empty when $label is filled.",
+        "different" => if value == expected { return "This must be different from $label." },
+        "after" => if value <= expected { return "This must be after $label." },
+        "before" => if value >= expected { return "This must be before $label." },
+        "after_equal" => if value < expected { return "This must be on or after $label." },
+        "before_equal" => if value > expected { return "This must be on or before $label." },
+        "greater" | "less" | "at_least" | "at_most" => {
+            let a = decimal.Decimal.parse_exact(value) ?? { return "Enter a number." }
+            let b = decimal.Decimal.parse_exact(expected) ?? { return "" }
+            if rule == "greater" && a.le(b) { return "This must be greater than $label." }
+            if rule == "less" && a.ge(b) { return "This must be less than $label." }
+            if rule == "at_least" && a.lt(b) { return "This must be at least $label." }
+            if rule == "at_most" && a.gt(b) { return "This must be at most $label." }
+        },
+        _ => (),
+    }
+    ""
+}
+
+priv fn input_pattern(f: Field) -> str {
+    if !f.rules.mask.is_empty() {
+        let pattern = ""
+        for i in 0..f.rules.mask.len() {
+            let c = f.rules.mask.byte(i)
+            if c >= 128 { return "" }
+            match c {
+                '#' => pattern.push("[0-9]"),
+                'A' => pattern.push("[A-Z]"),
+                'a' => pattern.push("[a-z]"),
+                _ => {
+                    if c is '^' | '$' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\' | '/' { pattern.push("\\") }
+                    pattern.push_ascii(std.text.Ascii(c))
+                },
+            }
+        }
+        return pattern
+    }
+    if f.kind == "tel" { return "\\+?[ .\\(\\)\\-\\/]*[0-9][0-9 .\\(\\)\\-\\/]*" }
+    match f.charset {
+        "digits" => "[0-9]+",
+        "alpha" => "[A-Za-z]+",
+        "alphanumeric" => "[A-Za-z0-9]+",
+        "slug" => "[A-Za-z0-9_\\-]+",
+        "ascii" => "[\\x00-\\x7F]+",
+        _ => "",
+    }
+}

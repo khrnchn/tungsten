@@ -1301,6 +1301,29 @@ function menuOfGroups(box) {
 
 function upgrade(scope) {
   const fresh = selector => all(scope, selector).filter(el => !el.matches('.ui-native, .ui-pop *, [data-box] *'));
+  if (navigator.clipboard?.writeText) fresh('button[data-copy]').forEach(button => {
+    button.hidden = false;
+    let timer;
+    button.addEventListener('click', async () => {
+      const label = button.firstElementChild;
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy);
+        label.textContent = 'Copied';
+      } catch { label.textContent = 'Could not copy'; }
+      clearTimeout(timer);
+      timer = setTimeout(() => { label.textContent = 'Copy'; }, 2000);
+    });
+  });
+  fresh('details[data-collapse]').forEach(section => {
+    const key = 'filament:section:collapsed:' + location.pathname + ':' + section.dataset.collapse;
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved !== null) section.open = saved !== 'true';
+    } catch {}
+    section.addEventListener('toggle', () => {
+      try { localStorage.setItem(key, String(!section.open)); } catch {}
+    });
+  });
   // Filament keeps the browser's own select in and around tables.
   fresh('select:not([data-table] *)').forEach(upgradeSelect);
   fresh('[data-multi]:not([hidden])').forEach(upgradeChoices);

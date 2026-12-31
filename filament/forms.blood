@@ -21,6 +21,12 @@ pub struct Field {
     pub prompt: str = ""
     pub heading: str = ""
     pub wide: bool = false
+    pub grid_columns: u64 = 0
+    pub span: u64 = 1
+    pub container: str = ""
+    pub notice: str = ""
+    pub explanation: str = ""
+    pub remember: bool = false
     pub controller: str = ""
     pub expected: str = ""
     pub locked: bool = false
@@ -35,7 +41,7 @@ pub struct Field {
     pub openings: Vec<str> = []
     pub before_text: str = ""
     pub after_text: str = ""
-    // Rule name (same, different, after or before) to the other field's name.
+    pub rules: FieldRules = FieldRules {}
     pub compare: Map<str, str> = []
     pub about: str = ""
     pub folding: str = ""
@@ -44,6 +50,10 @@ pub struct Field {
     pub media: Vec<str> = []
     pub file_bytes: u64 = FILE_BYTES
     priv file_path: str = ""
+    priv related_path: str = ""
+    pub copy_text: bool = false
+    pub row_columns: u64 = 0
+    pub display: Column = Column { name: "", label: "" }
 }
 
 /// Kinds: text, textarea, markdown, email, url, tel, number, range, password,
@@ -95,6 +105,32 @@ pub fn Field.placeholder(move f: Field, text: str) -> Field {
 
 pub fn Field.section(move f: Field, title: str) -> Field {
     Field { heading: title.clone(), ..f }
+}
+
+/// Start a responsive grid here, ending at the next grid, section or tab.
+pub fn Field.columns(move f: Field, count: u64) -> Field {
+    Field { grid_columns: count, ..f }
+}
+
+pub fn Field.column_span(move f: Field, count: u64) -> Field {
+    Field { span: count, wide: false, ..f }
+}
+
+pub fn Field.fieldset(move f: Field, label: str) -> Field {
+    Field { heading: label.clone(), container: "fieldset", ..f }
+}
+
+pub fn Field.aside(move f: Field) -> Field {
+    Field { container: "aside", ..f }
+}
+
+/// Show an informational callout immediately above this group.
+pub fn Field.callout(move f: Field, title: str, text: str) -> Field {
+    Field { notice: title.clone(), explanation: text.clone(), ..f }
+}
+
+pub fn Field.persist_collapsed(move f: Field) -> Field {
+    Field { remember: true, ..f }
 }
 
 pub fn Field.full(move f: Field) -> Field {
@@ -203,7 +239,7 @@ pub fn Field.tab(move f: Field, title: str) -> Field {
     Field { page: title.clone(), ..f }
 }
 
-priv fn Field.boolean(f: Field) -> bool {
+pub fn Field.boolean(f: Field) -> bool {
     f.kind == "toggle" || f.kind == "checkbox"
 }
 
@@ -225,41 +261,6 @@ priv fn list_of(value: str) -> Vec<str> {
 priv fn rows_of(value: str) -> Vec<Map<str, str>> {
     let parsed: Vec<Map<str, str>> = std.json.decode(value) ?? []
     parsed
-}
-
-/// Reject schemas whose rules could never run or whose rows cannot be stored.
-pub fn fields_valid(fields: Vec<Field>) -> bool {
-    for f in fields {
-        if f.upload() && !upload_valid(f) { return false }
-        if !(f.charset is "" | "alpha" | "alphanumeric" | "slug" | "digits" | "lowercase" | "uppercase") { return false }
-        if f.most > 0 && f.fewest > f.most { return false }
-        for other in fields {
-            if other.name != f.controller { continue }
-            if other.multi() || other.kind == "tags" || !other.children.is_empty() { return false }
-            // Details, actions and restores could never tell that this field applies.
-            if f.saved && !other.saved { return false }
-        }
-        for rule in f.compare.keys_view() {
-            let key = f.compare.get(rule) ?? ""
-            let found = false
-            for other in fields {
-                if other.name != key || key == f.name { continue }
-                found = rule == "same" || rule == "different" ||
-                    (other.kind == f.kind && (f.kind is "date" | "time" | "datetime-local"))
-            }
-            if !found { return false }
-        }
-        if (f.kind == "repeater" || f.kind == "keyvalue") == f.children.is_empty() { return false }
-        let names: Set<str> = Set.new()
-        for child in f.children {
-            if !identifier(child.name) || !names.insert(child.name.clone()) { return false }
-            if child.upload() || child.multi() || child.locked || !child.saved || !child.children.is_empty() { return false }
-            if !child.heading.is_empty() || !child.page.is_empty() { return false }
-            if child.kind is "tags" | "hidden" | "password" | "repeater" | "keyvalue" { return false }
-        }
-        if !fields_valid(f.children) { return false }
-    }
-    true
 }
 
 /// Turn a browser submission into one value per field. Checked options arrive
@@ -364,172 +365,6 @@ pub fn clean(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
     state
 }
 
-/// Return at most one error per active field, keyed by storage name. Errors
-/// inside rows are keyed as name.0.child.
-pub fn validate(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
-    let state = form_state(fields, input, false)
-    let errors: Map<str, str> = Map.new()
-    for f in fields {
-        let .Some(value) = state.lookup(f.name) else { continue }
-        let error = field_error(f, value)
-        for rule in f.compare.keys_view() {
-            if !error.is_empty() { break }
-            let key = f.compare.get(rule) ?? ""
-            for other in fields {
-                if other.name != key { continue }
-                let expected = if other.locked { field_value(other, input, false) } else { state.lookup(key) ?? { continue } }
-                // A broken value on the other side already has its own message.
-                if !field_error(other, expected).is_empty() { continue }
-                let broken = match rule {
-                    "same" => value != expected,
-                    "different" => !value.is_empty() && value == expected,
-                    "after" => !value.is_empty() && !expected.is_empty() && value <= expected,
-                    _ => !value.is_empty() && !expected.is_empty() && value >= expected,
-                }
-                if !broken { continue }
-                error = match rule {
-                    "same" => "This must match ${other.label}.",
-                    "different" => "This must be different from ${other.label}.",
-                    "after" => "This must be after ${other.label}.",
-                    _ => "This must be before ${other.label}.",
-                }
-            }
-        }
-        if !error.is_empty() { errors.insert(f.name.clone(), move error) }
-        if f.children.is_empty() { continue }
-        let data = rows_of(value)
-        for i in 0..data.len() {
-            let nested = validate(f.children, data[i])
-            for key in nested.keys_view() { errors.insert("${f.name}.$i.$key", nested.get(key) ?? "") }
-        }
-    }
-    errors
-}
-
-priv fn valid_email_address(value: str) -> bool {
-    if value.len() > 254 { return false }
-    let parts = value.split("@")
-    if parts.len() != 2 || parts[0].is_empty() || parts[0].len() > 64 { return false }
-    if parts[0].starts_with(".") || parts[0].ends_with(".") || parts[0].contains("..") { return false }
-    for i in 0..parts[0].len() {
-        let c = parts[0].byte(i)
-        if !std.text.is_ascii_alnum(c) && !(c is '.' | '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '/' | '=' | '?' | '^' | '_' | '`' | '{' | '|' | '}' | '~') { return false }
-    }
-    let labels = parts[1].split(".")
-    if labels.len() < 2 { return false }
-    for label in labels {
-        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
-        for i in 0..label.len() {
-            let c = label.byte(i)
-            if c != '-' && !std.text.is_ascii_alnum(c) { return false }
-        }
-    }
-    true
-}
-
-priv fn web_address(value: str) -> bool {
-    let .Ok(url) = (try std.url.parse(value)) else { return false }
-    (url.scheme == "http" || url.scheme == "https") && !url.host.is_empty() && value.contains("://")
-}
-
-priv fn field_error(f: Field, value: str) -> str {
-    if f.upload() {
-        let count = attachments(value).len()
-        if count == 0 && !value.is_empty() { return "Choose the file again." }
-        if count == 0 && f.mandatory { return "${f.label} is required." }
-        if count < f.fewest { return "Add at least ${f.fewest}." }
-        if count > f.most { return "Keep at most ${f.most}." }
-        return ""
-    }
-    if value.is_empty() || (f.boolean() && value == "0") {
-        return if f.mandatory { "${f.label} is required." } else { "" }
-    }
-    if f.multi() || f.kind == "tags" || !f.children.is_empty() {
-        let items = list_of(value)
-        let data = rows_of(value)
-        let count = if f.children.is_empty() { items.len() } else { data.len() }
-        if count == 0 { return "This value could not be read. Enter it again." }
-        if count < f.fewest { return "Add at least ${f.fewest}." }
-        if f.most > 0 && count > f.most { return "Keep at most ${f.most}." }
-        for item in items {
-            if f.max_length > 0 && std.text.char_count(item) > f.max_length {
-                return "Use at most ${f.max_length} characters for each."
-            }
-            if (f.multi() || !f.choices.is_empty()) && !f.choices.contains(item) {
-                return "Choose from the available options."
-            }
-        }
-        if f.kind == "keyvalue" {
-            let names: Set<str> = Set.new()
-            for row in data {
-                let key = (row.get(f.children[0].name) ?? "").trim()
-                if !names.insert(key) { return "Use each ${f.children[0].label} only once." }
-            }
-        }
-        return ""
-    }
-    let length = std.text.char_count(value)
-    if f.max_length > 0 && length > f.max_length { return "Use at most ${f.max_length} characters." }
-    if length < f.min_chars { return "Use at least ${f.min_chars} characters." }
-    if !f.openings.is_empty() {
-        let matched = false
-        for opening in f.openings { if value.starts_with(opening) { matched = true } }
-        if !matched { return "Start with ${std.text.join(f.openings, " or ")}." }
-    }
-    for i in 0..value.len() {
-        let c = value.byte(i)
-        let letter = std.text.is_ascii_alnum(c) && !std.text.is_ascii_digit(c)
-        let digit = std.text.is_ascii_digit(c)
-        let upper = c >= 'A' && c <= 'Z'
-        match f.charset {
-            "alpha" => if !letter { return "Use only the letters A to Z." },
-            "alphanumeric" => if !letter && !digit { return "Use only the letters A to Z and numbers." },
-            "slug" => if !letter && !digit && c != '-' && c != '_' { return "Use only letters, numbers, dashes and underscores." },
-            "digits" => if !digit { return "Use only numbers." },
-            "lowercase" => if upper { return "Use lowercase letters." },
-            "uppercase" => if letter && !upper { return "Use uppercase letters." },
-            _ => break,
-        }
-    }
-    if (f.single_choice() || !f.choices.is_empty()) && !f.choices.contains(value) {
-        return "Choose one of the available options."
-    }
-    if f.boolean() && value != "1" { return "Choose yes or no." }
-    match f.kind {
-        "email" => if !valid_email_address(value) { return "Enter a valid email address." },
-        "url" => if !web_address(value) { return "Enter an HTTP or HTTPS address." },
-        "date" => {
-            if (try std.time.parse_date(value)).is_err() || value.starts_with("0000-") {
-                return "Enter a valid date."
-            }
-        },
-        "time" => {
-            if value.len() != 5 || (try std.time.parse_rfc3339("2000-01-01T${value}:00Z")).is_err() {
-                return "Enter a valid time in hours and minutes."
-            }
-        },
-        "datetime-local" => {
-            if value.len() != 16 || (try std.time.parse_rfc3339("${value}:00Z")).is_err() {
-                return "Enter a valid date and time."
-            }
-        },
-        "color" => {
-            if value.len() != 7 || !value.starts_with("#") { return "Choose a colour." }
-            for i in 1..7 {
-                if !std.text.is_ascii_hexdigit(value.byte(i)) { return "Choose a colour." }
-            }
-        },
-        "number" | "range" => {
-            let parsed: Option<i64> = try std.num.parse_i64(value)
-            let .Some(n) = parsed else { return "Enter a whole number." }
-            if f.lower is .Some(min) && n < min { return "Enter at least $min." }
-            if f.upper is .Some(max) && n > max { return "Enter at most $max." }
-        },
-        _ => (),
-    }
-    ""
-}
-
 priv fn field_attrs(f: Field, id: str, error: str) -> str {
     let attrs = if f.locked { " disabled" } else { "" }
     if f.mandatory && !f.locked && !f.multi() {
@@ -621,6 +456,15 @@ priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> 
     }
     if f.lower is .Some(min) { attrs.push(" min=\"$min\"") }
     if f.upper is .Some(max) { attrs.push(" max=\"$max\"") }
+    if !f.rules.earliest.is_empty() { attrs.push(" min=\"${esc(f.rules.earliest)}\"") }
+    if !f.rules.latest.is_empty() { attrs.push(" max=\"${esc(f.rules.latest)}\"") }
+    if f.rules.places > 0 { attrs.push(" inputmode=\"decimal\"") }
+    if !f.rules.multiple.is_empty() { attrs.push(" step=\"${esc(f.rules.multiple)}\"") }
+    else if f.rules.places > 0 && f.rules.places <= 28 {
+        let step = "0."
+        for i in 1..f.rules.places { step.push("0") }
+        attrs.push(" step=\"${step}1\"")
+    }
     if f.kind == "textarea" || f.kind == "markdown" {
         let height = if f.kind == "markdown" { "15rem" } else { "8.25rem" }
         let marker = if f.kind == "markdown" { " data-markdown" } else { "" }
@@ -630,6 +474,10 @@ priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> 
     let kind = match f.kind {
         "date" | "time" | "datetime-local" | "tel" | "url" | "email" | "number" | "password" | "color" | "range" => f.kind.clone(),
         _ => "text",
+    }
+    let pattern = input_pattern(f)
+    if !pattern.is_empty() && (kind is "text" | "tel" | "email" | "url" | "password") {
+        attrs.push(" pattern=\"${esc(pattern)}\"")
     }
     let filled = if kind == "password" { "autocomplete=\"new-password\"" } else { "value=\"${esc(content)}\"" }
     let class = if kind == "range" { "fi-fo-slider" } else { "fi-input" }
@@ -674,9 +522,9 @@ priv fn field_active(f: Field, state: Map<str, str>) -> bool {
 }
 
 // Place one component in a form or details grid. `marker` holds extra attributes.
-priv fn grid_cell(content: str, wide: bool, marker: str) -> str {
+priv fn grid_cell(content: str, wide: bool, marker: str, columns: u64 = 1) -> str {
     let span = if wide { "class=\"fi-grid-col\" style=\"--col-span-default: 1 / -1\"" }
-        else { "class=\"fi-grid-col lg:fi-grid-col-span\" style=\"--col-span-lg: span 1 / span 1\"" }
+        else { "class=\"fi-grid-col lg:fi-grid-col-span\" style=\"--col-span-lg: span $columns / span $columns\"" }
     "<div $span$marker><div class=\"fi-sc-component\">$content</div></div>"
 }
 
@@ -808,7 +656,7 @@ priv fn render_cells(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
         let cell = "<div$anchor data-field-wrapper class=\"fi-fo-field$wrapper\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\">$heading</div></div>"
         if !body.is_empty() { cell.push("<div class=\"fi-fo-field-content-col\">$body</div>") }
         cell.push("</div>")
-        cells.push(grid_cell(cell, f.wide, " data-cell=\"$scope-$i\""))
+        cells.push(grid_cell(cell, f.wide, " data-cell=\"$scope-$i\"", f.span))
     }
     cells
 }
@@ -824,29 +672,43 @@ priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, error
     while start < fields.len() {
         let first = fields[start]
         let end = start + 1
-        while end < fields.len() && fields[end].heading.is_empty() && fields[end].page.is_empty() { end += 1 }
+        while end < fields.len() && fields[end].heading.is_empty() && fields[end].page.is_empty() && fields[end].grid_columns == 0 && fields[end].notice.is_empty() { end += 1 }
         let content = ""
         let wrong = false
-        let unfold = first.folding == "open"
+        let changed = false
         // A section whose fields share one condition appears and hides with them.
         let together = !first.controller.is_empty()
         for i in start..end {
             let f = fields[i]
             content.push(cells[i])
             if f.controller != first.controller || f.expected != first.expected { together = false }
-            if input.lookup("@rows") == .Some(f.name.clone()) { unfold = true }
+            if input.lookup("@rows") == .Some(f.name.clone()) { changed = true }
             for name in errors.keys_view() {
                 if name == f.name || name.starts_with("${f.name}.") { wrong = true }
             }
         }
-        if !first.heading.is_empty() && !content.is_empty() {
+        let grid = if first.grid_columns == 0 { GRID.clone() } else {
+            GRID.replace("repeat(2,", "repeat(${first.grid_columns},")
+        }
+        let marker = if together { " data-cell=\"-$start\"" } else { "" }
+        if !content.is_empty() && first.container == "fieldset" {
+            content = grid_cell("<fieldset class=\"fi-sc-fieldset fi-fieldset\"><legend>${esc(first.heading)}</legend><div $grid>$content</div></fieldset>", true, marker)
+        } else if !first.heading.is_empty() && !content.is_empty() {
             let about = if first.about.is_empty() { "" } else { "<p class=\"fi-section-header-description\">${esc(first.about)}</p>" }
             let header = "<div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h3 class=\"fi-section-header-heading\">${esc(first.heading)}</h3>$about</div></div>"
-            let body = "<div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><div $GRID>$content</div></div></div>"
-            let open = if unfold || wrong { " open" } else { "" }
-            let section = if first.folding.is_empty() { "<section class=\"fi-section fi-section-has-header\"><header class=\"fi-section-header\">$header</header>$body</section>" }
-                else { "<details class=\"fi-section fi-section-has-header fi-collapsible\"$open><summary class=\"fi-section-header\">$header<span class=\"fi-icon-btn fi-size-md fi-section-collapse-btn\">${icon("m-chevron-up")}</span></summary>$body</details>" }
-            content = grid_cell("<div class=\"fi-sc-section\">$section</div>", true, if together { " data-cell=\"-$start\"" } else { "" })
+            let body = "<div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><div $grid>$content</div></div></div>"
+            let aside = if first.container == "aside" { " fi-aside" } else { "" }
+            let persist = if first.remember && !wrong && !changed { " data-collapse=\"${esc(first.name)}${esc(key)}\"" } else { "" }
+            let open = if first.folding == "open" || wrong || changed { " open" } else { "" }
+            let section = if first.folding.is_empty() { "<section class=\"fi-section fi-section-has-header$aside\"><header class=\"fi-section-header\">$header</header>$body</section>" }
+                else { "<details class=\"fi-section fi-section-has-header$aside fi-collapsible\"$open$persist><summary class=\"fi-section-header\">$header<span class=\"fi-icon-btn fi-size-md fi-section-collapse-btn\">${icon("m-chevron-up")}</span></summary>$body</details>" }
+            content = grid_cell("<div class=\"fi-sc-section\">$section</div>", true, marker)
+        } else if first.grid_columns > 0 && !content.is_empty() {
+            content = grid_cell("<div $grid>$content</div>", true, marker)
+        }
+        if !first.notice.is_empty() && !content.is_empty() {
+            let notice = "<div class=\"fi-sc-callout fi-callout fi-color fi-color-info\"><div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><h4 class=\"fi-callout-heading\">${esc(first.notice)}</h4><p class=\"fi-callout-description\">${esc(first.explanation)}</p></div></div></div>"
+            content = "${grid_cell(notice, true, marker)}$content"
         }
         if !first.page.is_empty() {
             tabs.push(start)
@@ -909,84 +771,4 @@ pub fn render_fields(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
 // `label` is already escaped.
 priv fn badge(label: str) -> str {
     "<span class=\"fi-badge fi-size-sm fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">$label</span></span></span>"
-}
-
-priv fn entry_text(f: Field, value: str) -> str {
-    let nothing = "<p class=\"fi-in-placeholder\">-</p>"
-    if value.is_empty() { return nothing }
-    if f.upload() { return upload_links(f,value,f.file_path) }
-    if f.boolean() {
-        return if value == "1" { "<div class=\"fi-in-icon\">${icon("o-check-circle", "lg", "fi-color fi-color-success fi-text-color-600 dark:fi-text-color-600")}<span class=\"fi-sr-only\">Yes</span></div>" }
-            else { "<div class=\"fi-in-icon\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-text-color-500 dark:fi-text-color-600")}<span class=\"fi-sr-only\">No</span></div>" }
-    }
-    if f.kind == "markdown" { return "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-prose\">${markdown(value)}</div>" }
-    if f.kind == "color" && field_error(f, value).is_empty() {
-        return "<div class=\"fi-in-color\"><div class=\"fi-in-color-item\" role=\"img\" aria-label=\"${esc(value)}\" title=\"${esc(value)}\" style=\"background-color: ${esc(value)}\"></div></div>"
-    }
-    if !f.children.is_empty() {
-        let keyed = f.kind == "keyvalue"
-        let table = if keyed { "<table class=\"fi-in-key-value\"><thead><tr>" } else { "<div class=\"fi-in-table-repeatable\"><table><thead><tr>" }
-        for child in f.children { table.push("<th scope=\"col\">${esc(child.label)}</th>") }
-        table.push("</tr></thead><tbody>")
-        for row in rows_of(value) {
-            let state = form_state(f.children, row, false)
-            table.push("<tr>")
-            for child in f.children {
-                let content = state.get(child.name) ?? ""
-                table.push("<td>${if keyed { esc(content) } else { entry(child.label, entry_text(child, content)) }}</td>")
-            }
-            table.push("</tr>")
-        }
-        table.push(if keyed { "</tbody></table>" } else { "</tbody></table></div>" })
-        return table
-    }
-    if f.multi() || f.kind == "tags" {
-        let tags = ""
-        for item in list_of(value) {
-            let label = item.clone()
-            let known = f.kind == "tags"
-            for i in 0..f.choices.len() {
-                if f.choices[i] != item { continue }
-                label = f.option_label(i)
-                known = true
-            }
-            if known { tags.push("<li class=\"fi-in-text-item\">${badge(esc(label))}</li>") }
-        }
-        return if tags.is_empty() { nothing } else { "<ul class=\"fi-in-text fi-in-text-has-badges fi-wrapped\">$tags</ul>" }
-    }
-    if f.kind == "url" && web_address(value) {
-        return "<div class=\"fi-in-text fi-in-text-item fi-size-sm\"><a rel=\"noreferrer\" href=\"${esc(value)}\">${esc(value)}</a></div>"
-    }
-    for i in 0..f.choices.len() {
-        if value == f.choices[i] { return "<div class=\"fi-in-text fi-in-text-has-badges fi-in-text-item\">${badge(esc(f.option_label(i)))}</div>" }
-    }
-    // A previously selected relation may no longer be visible. Never fall
-    // back to presenting its stored identifier as an authorized choice.
-    if f.single_choice() { return nothing }
-    let text = esc(value)
-    if !f.before_text.is_empty() { text = "${esc(f.before_text)} $text" }
-    if !f.after_text.is_empty() { text.push(" ${esc(f.after_text)}") }
-    let lines = if f.kind == "textarea" { " style=\"white-space: pre-line\"" } else { "" }
-    "<div class=\"fi-in-text fi-in-text-item fi-size-sm\"$lines>$text</div>"
-}
-
-/// A label with its value, as Filament's infolists show one. `content` is HTML.
-priv fn entry(label: str, content: str) -> str {
-    "<div class=\"fi-in-entry\"><div class=\"fi-in-entry-label-col\"><div class=\"fi-in-entry-label-ctn\"><div class=\"fi-in-entry-label\" role=\"term\">${esc(label)}</div></div></div><div class=\"fi-in-entry-content-col\"><div class=\"fi-in-entry-content-ctn\" role=\"definition\"><div class=\"fi-in-entry-content\">$content</div></div></div></div>"
-}
-
-/// Read-only details never show hidden inputs, passwords or defaults. Give
-/// each one on a page its own `key`.
-pub fn infolist(fields: Vec<Field>, values: Map<str, str>, key: str = "") -> str {
-    let state = form_state(fields, values, false)
-    let cells: Vec<str> = []
-    for f in fields {
-        if !field_active(f, state) || f.kind == "password" || f.kind == "hidden" || !f.saved {
-            cells.push("")
-            continue
-        }
-        let value = if values.contains(f.name) { field_value(f, values, false) } else { "" }
-        cells.push(grid_cell(entry(f.label, entry_text(f, value)), f.wide, ""))
-    }
-    "<div $GRID>${arrange(fields, cells, [], [], key)}</div>"
 }

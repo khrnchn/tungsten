@@ -56,8 +56,8 @@ priv fn project_resource() -> Resource {
             column("tags", "Tags").tags().searchable().toggleable(),
         ],
         actions: [
-            action("activate", "Set active").icon("bolt").hidden_when("status","Completed").set("status", "Active").bulk(),
-            action("complete", "Mark complete").icon("check").tone("success").tooltip("Mark this project complete").disabled_when("status","On hold").set("status", "Completed").bulk(),
+            action("activate", "Set active").icon("bolt").hidden_when("status", "Completed").set("status", "Active").bulk(),
+            action("complete", "Mark complete").icon("check").tone("success").tooltip("Mark this project complete").disabled_when("status", "On hold").set("status", "Completed").bulk(),
             action("hold", "Put on hold").icon("pause").set("status", "On hold").only_when("status", "Active").bulk().destructive()
                 .confirm("Work stops until someone sets the project active again.")
                 .ask(field("hold_reason", "Reason for hold", "text").required().limit(200)),
@@ -96,6 +96,7 @@ priv fn client_resource() -> Resource {
 priv fn task_resource() -> Resource {
     let parents: Map<str, str> = []
     parents.insert("project_id", "projects")
+    parents.insert("waiting_on", "clients")
     Resource {
         slug: "tasks", icon: "tasks", singular: "task", plural: "Tasks", title: "name",
         badge_key: "status", badge_value: "To do", order_column: "position",
@@ -107,6 +108,7 @@ priv fn task_resource() -> Resource {
             field("due_date", "Due date", "date").after("start_date"),
             field("priority", "Priority", "radio").options(["Low", "Medium", "High"]).default_value("Medium").required(),
             field("status", "Status", "select").options(["To do", "In progress", "Done"]).default_value("To do").required(),
+            field("waiting_on", "Waiting on", "select").placeholder("Nobody"),
             field("position", "Position", "number").readonly(),
             field("hours", "Estimate", "number").range(0, 999).suffix("hours"),
         ],
@@ -115,7 +117,7 @@ priv fn task_resource() -> Resource {
             column("project_id", "Project").searchable().filterable().groupable(),
             column("priority", "Priority").badge().tone("High", "danger").tone("Medium", "info").filterable().groupable(),
             column("status", "Status").badge().multi_filter().groupable(),
-            column("position","Position").numeric().sortable().toggleable(),
+            column("position", "Position").numeric().sortable().toggleable(),
             column("hours", "Estimate").numeric().suffix(" h").sortable().summarize(),
             column("due_date", "Due date").sortable().date("%d %b %Y").date_filter().group_by_day(),
         ],
@@ -286,7 +288,11 @@ pub fn demo_data() -> Vec<marrow.Write> {
             }
         } else {
             tasks += 1
+            item.values.insert("position", "$tasks")
             item.values.insert("hours", "${2 + tasks * 5 % 11}")
+            // Tasks that need an answer from the client of their project.
+            if tasks == 3 { item.values.insert("waiting_on", "4") }
+            if tasks == 2 || tasks == 13 { item.values.insert("waiting_on", "3") }
         }
     }
     writes

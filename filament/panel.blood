@@ -186,11 +186,16 @@ priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field>
     fields
 }
 
+// Records as lists show them, where the ID and revision are values like any other.
 // Show labels instead of stored option values and relationship IDs. The stored
 // value stays available to filters and inline controls under "@" and the name.
 // A related record this user cannot see leaves no trace of its ID.
 priv fn labelled(query: marrow.Query, fields: Vec<Field>, rows: Vec<marrow.Record>) -> Vec<marrow.Record> {
     let data = rows.clone()
+    for row in mut data {
+        row.values.insert("id", "${row.id}")
+        row.values.insert("revision", "${row.revision}")
+    }
     for f in fields {
         let related = query.links(f.name)
         if !related && f.choice_labels.is_empty() { continue }

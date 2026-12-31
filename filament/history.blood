@@ -7,10 +7,10 @@ priv fn in_history(f: Field) -> bool {
 
 priv fn history_value(r: Resource, f: Field, values: Map<str,str>) -> str {
     let value = field_value(f, values, false)
-    if value.is_empty() { return "<span class=\"muted\">Empty</span>" }
+    if value.is_empty() { return "<p class=\"fi-in-placeholder\">Empty</p>" }
     // Never present the stored identifier of a choice this user cannot see.
     if (f.single_choice() || r.parents.contains(f.name)) && !f.choices.contains(value) {
-        return "<span class=\"muted\">Unavailable</span>"
+        return "<p class=\"fi-in-placeholder\">Unavailable</p>"
     }
     entry_text(f, value)
 }
@@ -20,16 +20,12 @@ priv fn history_origin(origin: marrow.Revision) -> str {
     "$who, <time datetime=\"${esc(origin.at)}\">${esc(origin.at[0..10].clone())} ${esc(origin.at[11..16].clone())} UTC</time>"
 }
 
-priv fn history_css() -> str {
-    r#"<style>
-.fh-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px 16px;flex-wrap:wrap}.fh-head h2{margin:0 0 2px}.fh-head+.fh-row,.fh-head+.fh-note{margin-top:16px}
-.fh-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1.5fr);gap:6px 20px;padding:12px 0;border-top:1px solid var(--line)}
-.fh-row>*{min-width:0;overflow-wrap:anywhere}.fh-row>div>small{display:block;color:var(--muted)}.fh-row>div>div{white-space:pre-wrap}
-.fh-row>label{display:flex;gap:9px;align-items:flex-start;font-weight:600}.fh-row input,.fh-item input{width:1.1rem;height:1.1rem;margin:.2rem 0 0;flex:none;accent-color:var(--accent)}
-.fh-row .notice{grid-column:1/-1;margin:0;padding:9px 13px;box-shadow:none}.fh-note{color:var(--muted);padding-top:12px;border-top:1px solid var(--line)}
-.fh-item{padding:14px 0;border-top:1px solid var(--line)}input+.fh-item{border-top:0;padding-top:0}.fh-item>label{display:flex;gap:10px;font-weight:600}.fh-item>p,.fh-item>details{margin:4px 0 0 1.75rem}.fh-item summary{cursor:pointer;color:var(--accent);margin-bottom:10px}
-@media(max-width:590px){.fh-row{grid-template-columns:minmax(0,1fr)}.fh-item>details{margin-left:0}}
-</style>"#
+/// One section of a page. `about` and `action` are HTML.
+priv fn page_section(heading: str, about: str, action: str, content: str) -> str {
+    let after = if action.is_empty() { "" } else { "<div class=\"fi-section-header-after-ctn\">$action</div>" }
+    let body = if content.is_empty() { "" } else { "<div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><div $STACK>$content</div></div></div>" }
+    let description = if about.is_empty() { "" } else { "<p class=\"fi-section-header-description\">$about</p>" }
+    "<section class=\"fi-section fi-section-has-header\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 class=\"fi-section-header-heading\">${esc(heading)}</h2>$description</div>$after</div></header>$body</section>"
 }
 
 priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Record, step: str, post: bool, params: Map<str,str>)
@@ -76,7 +72,7 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Reco
     let versions = app.schema.history(r.slug,row.id)?
     if versions.is_empty() { return problem(app.panel,s,404,"This record has no history.") }
     let path = "${r.base()}/${row.id}"
-    let body = history_css()
+    let body = ""
     let last = std.num.clamp(std.num.parse_u64(params.get("upto") ?? "") ?? versions.len(), 1, versions.len())
     let first = if last > 20 { last - 19 } else { 1 }
     for step in 0..=(last - first) {
@@ -89,12 +85,12 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Reco
         for f in fields {
             if !in_history(f) { continue }
             if withheld.contains(f.name) {
-                changes.push("<div class=\"fh-row\"><strong>${esc(f.label)}</strong><div class=\"muted\">Changed. The values were not kept.</div></div>")
+                changes.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</div>")}</td><td colspan=\"2\"><p class=\"fi-sc-text\">Changed. The values were not kept.</p></td></tr>")
                 continue
             }
             if field_value(f,before,false) == field_value(f,after,false) { continue }
             if !f.locked { undoable = true }
-            changes.push("<div class=\"fh-row\"><strong>${esc(f.label)}</strong><div><small>Before</small><div>${history_value(r,f,before)}</div></div><div><small>After</small><div>${history_value(r,f,after)}</div></div></div>")
+            changes.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</div>")}</td><td>${entry("Before", history_value(r,f,before))}</td><td>${entry("After", history_value(r,f,after))}</td></tr>")
         }
         let origin = versions[n - 1]
         let title = match origin.event {
@@ -103,16 +99,18 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Reco
             "created" => "Created",
             _ => "Changed",
         }
-        if changes.is_empty() && origin.event == "updated" { changes = "<p class=\"fh-note\">No visible fields changed.</p>" }
-        let undo = if n > 1 && undoable && r.writable(s) { "<a class=\"btn\" href=\"$path/history/$n\" aria-label=\"Undo this change from revision $n\">Undo this change</a>" } else { "" }
-        body.push("<section class=\"card\"><div class=\"fh-head\"><div><h2>$title</h2><p class=\"muted\">Revision $n, by ${history_origin(origin)}</p></div>$undo</div>$changes</section>")
+        if !changes.is_empty() {
+            changes = "<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Before</th><th scope=\"col\">After</th></tr></thead><tbody>$changes</tbody></table></div>"
+        } else if origin.event == "updated" { changes = "<p class=\"fi-sc-text\">No visible fields changed.</p>" }
+        let undo = if n > 1 && undoable && r.writable(s) { "<a class=\"${btn("gray")}\" href=\"$path/history/$n\" aria-label=\"Undo this change from revision $n\">Undo this change</a>" } else { "" }
+        body.push(page_section(title, "Revision $n, by ${history_origin(origin)}", undo, changes))
     }
     let pages = ""
-    if last < versions.len() { pages.push("<a class=\"btn\" href=\"$path/history?upto=${std.num.min(last + 20, versions.len())}\">Newer changes</a>") }
-    if first > 1 { pages.push("<a class=\"btn\" href=\"$path/history?upto=${first - 1}\">Older changes</a>") }
-    body.push("<div class=\"controls\">$pages</div>")
-    let back = "<a class=\"btn\" href=\"$path\">Back to record</a>"
-    page(200, shell(app.panel, s, r.slug, "History of ${record_title(r,row)}", back, body))
+    if last < versions.len() { pages.push("<a class=\"${btn("gray")}\" href=\"$path/history?upto=${std.num.min(last + 20, versions.len())}\">Newer changes</a>") }
+    if first > 1 { pages.push("<a class=\"${btn("gray")}\" href=\"$path/history?upto=${first - 1}\">Older changes</a>") }
+    if !pages.is_empty() { body.push("<div class=\"fi-ac fi-align-start\">$pages</div>") }
+    let back = "<a class=\"${btn("gray")}\" href=\"$path\">Back to record</a>"
+    page(200, shell(app.panel, s, r.slug, "History of ${record_title(r,row)}", back, "<div $STACK>$body</div>"))
 }
 
 // What undoing the whole change would alter on the record as it stands today.
@@ -165,18 +163,22 @@ priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record,
         let conflict = offered[i].conflict
         let on = if selected is .Some(names) { names.contains(f.name) } else { !conflict }
         let checked = if on { " checked" } else { "" }
-        let warning = if conflict { "<p class=\"notice bad\"><strong>Conflict.</strong> This field was edited again later. Select it only if you want to replace that newer value.</p>" } else { "" }
-        rows_html.push("<div class=\"fh-row\"><label><input type=\"checkbox\" name=\"field_${esc(f.name)}\" value=\"1\"$checked>${esc(f.label)}</label><div><small>Now</small><div>${history_value(r,f,row.values)}</div></div><div><small>After undo</small><div>${history_value(r,f,before)}</div></div>$warning</div>")
+        let warning = if conflict { "<tr><td colspan=\"3\">${alert("Conflict. This field was edited again later. Select it only if you want to replace that newer value.")}</td></tr>" } else { "" }
+        rows_html.push("<tr><td><div class=\"fi-fo-field\"><label class=\"fi-fo-field-label\"><input class=\"fi-checkbox-input\" type=\"checkbox\" name=\"field_${esc(f.name)}\" value=\"1\"$checked><span class=\"fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</span></label></div></td><td>${entry("Now", history_value(r,f,row.values))}</td><td>${entry("After undo", history_value(r,f,before))}</td></tr>$warning")
     }
-    let body = history_css()
-    for error in errors { body.push("<div class=\"notice bad\" role=\"alert\">${esc(error)}</div>") }
+    let body = ""
+    for error in errors { body.push(alert(error)) }
     let notes = ""
-    if !lost.is_empty() { notes.push("<p class=\"fh-note\">These values were not kept and can no longer be restored: ${esc(std.text.join(lost, ", "))}.</p>") }
-    if !skipped.is_empty() { notes.push("<p class=\"fh-note\">Also changed, but not part of this undo because the field is read only, no longer applies or already has its earlier value: ${esc(std.text.join(skipped, ", "))}.</p>") }
+    if !lost.is_empty() { notes.push("<p class=\"fi-sc-text\">These values were not kept and can no longer be restored: ${esc(std.text.join(lost, ", "))}.</p>") }
+    if !skipped.is_empty() { notes.push("<p class=\"fi-sc-text\">Also changed, but not part of this undo because the field is read only, no longer applies or already has its earlier value: ${esc(std.text.join(skipped, ", "))}.</p>") }
     if rows_html.is_empty() {
-        body.push("<section class=\"card\"><h2>Nothing to undo</h2>$notes<div class=\"controls\"><a class=\"btn\" href=\"$path/history\">Back to history</a></div></section>")
+        body.push(page_section("Nothing to undo", "", "", notes))
+        body.push("<div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"$path/history\">Back to history</a></div>")
+        body = "<div $STACK>$body</div>"
     } else {
-        body.push("<form class=\"card\" method=\"post\" action=\"$path/history/$change\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}<div class=\"fh-head\"><div><h2>Review before you confirm</h2><p class=\"muted\">Only the selected fields change. Everything else on the record stays as it is now, and the undo is added to the history.</p></div></div>$rows_html$notes<div class=\"controls\"><button class=\"btn primary\">Confirm undo</button><a class=\"btn\" href=\"$path/history\">Cancel</a></div></form>")
+        let table = "<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Now</th><th scope=\"col\">After undo</th></tr></thead><tbody>$rows_html</tbody></table></div>"
+        body.push(page_section("Review before you confirm", "Only the selected fields change. Everything else on the record stays as it is now, and the undo is added to the history.", "", "$table$notes"))
+        body = "<form class=\"fi-sc-form\" method=\"post\" action=\"$path/history/$change\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}$body<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Confirm undo</button><a class=\"${btn("gray")}\" href=\"$path/history\">Cancel</a></div></div></form>"
     }
     page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, "Undo revision $change", "", body))
 }
@@ -184,7 +186,7 @@ priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record,
 priv fn trash_link(app: Application, r: Resource, s: Session) -> str needs { sql.Db } fails { marrow.Error } {
     let count = visible(app,r,s).trashed().count()?
     if !r.deletable(s) || (!r.soft_delete && count == 0) { return "" }
-    "<a class=\"btn\" href=\"${r.base()}/trash\">Trash ($count)</a>"
+    "<a class=\"${btn("gray")}\" href=\"${r.base()}/trash\">Trash ($count)</a>"
 }
 
 priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bool, params: Map<str,str>)
@@ -227,38 +229,44 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
         app.schema.delete(r.slug,selected) catch { e => return failed_write(app.panel,s,e) }
         return finish(mut app, "purged", "${selected.len()} from ${r.plural}", "${r.base()}/trash")
     }
-    let out = "<form class=\"card\" method=\"post\" action=\"${r.base()}/trash/purge\">${hidden("csrf",s.csrf)}<h2>Delete these records permanently?</h2><p>This also erases their history and cannot be undone.</p>"
+    let inputs = hidden("csrf",s.csrf)
+    let content = "<ul class=\"fi-in-text fi-bulleted\">"
     for row in selected {
-        out.push(hidden("row_${row.id}","${row.revision}"))
-        out.push("<div class=\"item\">${esc(record_title(r,row))}</div>")
+        inputs.push(hidden("row_${row.id}","${row.revision}"))
+        content.push("<li class=\"fi-in-text-item fi-size-sm\">${esc(record_title(r,row))}</li>")
     }
-    out.push("<div class=\"controls\"><button class=\"btn red\">Delete permanently</button><a class=\"btn\" href=\"${r.base()}/trash\">Cancel</a></div></form>")
-    page(200, shell(app.panel, s, r.slug, "Delete permanently", "", out))
+    content.push("</ul>")
+    let form = modal(Modal {
+        target: "${r.base()}/trash/purge", cancel: "${r.base()}/trash", inputs, content, danger: true, symbol: "trash",
+        heading: "Delete these records permanently?", submit: "Delete permanently",
+        description: "This also erases their history and cannot be undone.",
+    })
+    page(200, shell(app.panel, s, r.slug, "Delete permanently", "", form))
 }
 
 priv fn trash_page(app: Application, r: Resource, s: Session, trashed: marrow.Query, count: u64, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    let body = ""
-    let back = "<a class=\"btn\" href=\"${r.base()}\">Back to ${esc(r.plural)}</a>"
+    let back = "<a class=\"${btn("gray")}\" href=\"${r.base()}\">Back to ${esc(r.plural)}</a>"
     if count == 0 {
-        body.push("<p class=\"card\">The trash is empty.</p>")
-        return page(200, shell(app.panel, s, r.slug, "Trash", back, body))
+        let empty = "<section class=\"fi-section\"><div class=\"fi-empty-state\"><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-trash", "lg")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">The trash is empty.</h2></div></div></div></section>"
+        return page(200, shell(app.panel, s, r.slug, "Trash", back, empty))
     }
     let fields = schema(app,r,s)?
-    body.push(history_css())
-    body.push("<form class=\"card\" method=\"post\" action=\"${r.base()}/trash/restore\">${hidden("csrf",s.csrf)}")
-    // A form may carry at most 256 values.
+    let body = "<form id=\"trash\" method=\"post\" action=\"${r.base()}/trash/restore\">${hidden("csrf",s.csrf)}</form><div $STACK>"
+    // A form may carry at most 256 values. The details hold tabs of their own,
+    // so the records stay outside the form and only their checkboxes join it.
     let pages = 1 + (count - 1) / 50
     let current = std.num.clamp(std.num.parse_u64(params.get("page") ?? "") ?? 1, 1, pages)
     for row in trashed.clone().limit(50, (current - 1) * 50).get()? {
         let versions = app.schema.history(r.slug,row.id)?
-        let origin = if versions.is_empty() { "" } else { "<p class=\"muted\">Deleted by ${history_origin(versions[versions.len() - 1])}</p>" }
-        body.push("<div class=\"fh-item\"><label><input type=\"checkbox\" name=\"row_${row.id}\" value=\"${row.revision}\">${esc(record_title(r,row))}</label>$origin<details><summary>Show details</summary>${infolist(fields,row.values)}</details></div>")
+        let origin = if versions.is_empty() { "" } else { "<p class=\"fi-section-header-description\">Deleted by ${history_origin(versions[versions.len() - 1])}</p>" }
+        let title = esc(record_title(r,row))
+        body.push("<details class=\"fi-section fi-section-has-header fi-collapsible\"><summary class=\"fi-section-header\"><input class=\"fi-checkbox-input\" type=\"checkbox\" form=\"trash\" name=\"row_${row.id}\" value=\"${row.revision}\" aria-label=\"Select $title\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 class=\"fi-section-header-heading\">$title</h2>$origin</div></div><span class=\"fi-icon-btn fi-size-md fi-section-collapse-btn\">${icon("m-chevron-up")}</span></summary>")
+        body.push("<div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\">${infolist(fields,row.values,"-${row.id}")}</div></div></details>")
     }
-    body.push("<div class=\"controls\"><button class=\"btn primary\">Restore selected</button><button class=\"btn red\" formaction=\"${r.base()}/trash/delete\" data-modal>Delete permanently</button></div></form>")
-    let links = ""
-    if current > 1 { links.push("<a class=\"btn\" href=\"${r.base()}/trash?page=${current - 1}\">Previous</a>") }
-    if current < pages { links.push("<a class=\"btn\" href=\"${r.base()}/trash?page=${current + 1}\">Next</a>") }
-    body.push("<div class=\"controls\">$links</div>")
+    body.push("<div class=\"fi-ac fi-align-start\"><button form=\"trash\" class=\"${btn("primary")}\">Restore selected</button><button form=\"trash\" class=\"${btn("danger")}\" formaction=\"${r.base()}/trash/delete\" data-modal>Delete permanently</button>")
+    if current > 1 { body.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/trash?page=${current - 1}\">Previous</a>") }
+    if current < pages { body.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/trash?page=${current + 1}\">Next</a>") }
+    body.push("</div></div>")
     page(200, shell(app.panel, s, r.slug, "Trash", back, body))
 }

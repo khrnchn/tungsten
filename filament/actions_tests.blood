@@ -211,7 +211,7 @@ test "actions ask for input, set several fields and recheck their condition" {
         assert !panel_body(served(mut app, editor, "/admin/jobs/3", false, [])).contains("action/hold")
         let hold = "/admin/jobs/1/action/hold"
         let ask = panel_body(served(mut app, editor, hold, false, []))
-        assert ask.contains("Work stops &lt;now&gt;.") && ask.contains("name=\"reason\"") && ask.contains("class=\"btn red\"")
+        assert ask.contains("Work stops &lt;now&gt;.") && ask.contains("name=\"reason\"") && ask.contains("fi-btn fi-size-md fi-ac-btn-action fi-color fi-color-danger") && ask.contains("fi-modal-heading")
         let empty = served(mut app, editor, hold, true, panel_values("revision=1"))
         assert empty.status == 422 && panel_body(empty).contains("Why? is required.")
         assert served(mut app, editor, hold, true, panel_values("revision=1&reason=Rain")).status == 422

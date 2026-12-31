@@ -255,3 +255,22 @@ test "a selection cannot tell a hidden record from a missing one" {
         assert rows(app, "items")?.len() == 3
     }
 }
+
+test "a field with several parents leaves no trace of the hidden ones" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        app.panel.resources[1].fields.push(field("helpers", "Helpers", "select").multiple())
+        app.panel.resources[1].parents.insert("helpers", "owners")
+        app = app.panel.clone().start()?
+        for helpers in ["[\"1\",\"2\"]", "[\"2\"]"] {
+            let values = panel_values("name=Four&state=draft&team=Open")
+            values.insert("helpers", helpers.clone())
+            let _ = app.schema.save("items", 0, 0, values)?
+        }
+        let viewer = panel_actor("Viewer")
+        let q = visible(app, app.panel.resources[1], viewer).filter("name", "Four").sort("id")
+        let shown = labelled(q, schema(app, app.panel.resources[1], viewer)?, q.get()?)
+        assert shown[0].values.lookup("helpers") == .Some("[\"Ana\"]") && shown[0].values.lookup("@helpers") == .Some("[\"1\"]")
+        assert shown[1].values.lookup("helpers") == .Some("") && shown[1].values.lookup("@helpers") == .Some("")
+    }
+}

@@ -24,6 +24,8 @@ pub struct Field {
     pub controller: str = ""
     pub expected: str = ""
     pub locked: bool = false
+    // Its options are the records of a parent that this user may see.
+    linked: bool = false
     pub initial: str = ""
     pub saved: bool = true
     pub many: bool = false

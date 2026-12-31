@@ -214,6 +214,7 @@ priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field>
     let fields = r.fields.clone()
     for f in mut fields {
         let .Some(slug) = r.parents.lookup(f.name) else { continue }
+        f.linked = true
         f.choices.clear()
         f.choice_labels.clear()
         let .Some(parent) = app.panel.resource(slug) else { continue }
@@ -237,7 +238,7 @@ priv fn labelled(query: marrow.Query, fields: Vec<Field>, rows: Vec<marrow.Recor
     }
     for f in fields {
         let related = query.links(f.name)
-        if !related && f.choice_labels.is_empty() { continue }
+        if !related && !f.linked && f.choice_labels.is_empty() { continue }
         let labels: Map<str,str> = []
         for i in 0..f.choices.len() { labels.insert(f.choices[i].clone(), f.option_label(i)) }
         for row in mut data {
@@ -245,9 +246,14 @@ priv fn labelled(query: marrow.Query, fields: Vec<Field>, rows: Vec<marrow.Recor
             if related { row.values.insert(f.name.clone(), "—") }
             if f.multi() && !value.is_empty() {
                 let named: Vec<str> = []
-                for item in list_of(value) { named.push(labels.get(item) ?? item.clone()) }
-                row.values.insert(f.name.clone(), std.json.encode(named))
-                row.values.insert("@${f.name}", value)
+                let stored: Vec<str> = []
+                for item in list_of(value) {
+                    if f.linked && !labels.contains(item) { continue }
+                    named.push(labels.get(item) ?? item.clone())
+                    stored.push(item.clone())
+                }
+                row.values.insert(f.name.clone(), if named.is_empty() { "" } else { std.json.encode(named) })
+                row.values.insert("@${f.name}", if stored.is_empty() { "" } else { std.json.encode(stored) })
             } else if labels.lookup(value) is .Some(label) {
                 row.values.insert(f.name.clone(), label)
                 row.values.insert("@${f.name}", value)

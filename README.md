@@ -102,17 +102,34 @@ Records live in SQLite, with one table per resource and one column per field. Ne
 app.schema.query("projects").filter("status", "Active").between("budget", "5000", "").sort("name").limit(10).get()?
 ```
 
+Operations per second on SQLite, on an Apple M5 in Docker. Higher is better, and Drizzle is the fastest of its four setups for each row:
+
+| | Eloquent | Drizzle | Marrow | Marrow with C SQLite |
+| --- | ---: | ---: | ---: | ---: |
+| Find by ID | 71,459 | 601,788 | 271,898 | **675,447** |
+| 25 records with their parents | 7,551 | 31,709 | 37,202 | **55,666** |
+| Read 1,000 records | 725 | 3,644 | 4,144 | **4,904** |
+| Update one | 65,471 | **342,330** | 108,572 | 290,327 |
+| Insert one | 40,304 | **233,572** | 97,961 | 179,335 |
+| Insert 1,000 | 47 | **848** | 233 | 402 |
+| Filtered, sorted page | 907 | **939** | 569 | 783 |
+| Count with a filter | 2,087 | **2,139** | 874 | 1,878 |
+
+The panel uses the plain Marrow column, which needs no C code. [How this was measured](bench/README.md), and how to repeat it.
+
 ## What works
 
 - **Tables:** search, sort, filters, list tabs, groups that collapse, totals, inline editing, reordering, column types, paging, and CSV or Excel export with the columns you choose
-- **Forms:** tabs, sections, repeaters, tags, multi-selects, markdown, file and image uploads, fields that depend on other fields, and validation on the server
+- **Forms:** step-by-step forms, tabs, sections, column layouts, repeaters, tags, multi-selects, markdown, file and image uploads, and validation on the server
+- **Linked records:** options that follow another field, search on the server for long lists, and a dialog to create a missing one
+- **Detail pages:** badges, icons, colors, images, copy buttons and repeated rows, in the same layout as the form
 - **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
 - **Resources:** relation tables in tabs with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
 - **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters
 - **Panel:** notifications, navigation groups and badges, accent color, light and dark themes, and search across all resources
-- **Live updates:** a change shows on every other open page that lists it, usually within half a second. A page with unsaved input, an open menu or a selection shows a notice instead. Each session gets four live pages at a time
+- **Live updates:** a change shows on every other open page that lists it, usually within half a second, and links swap the page in place. A page with unsaved input, an open menu or a selection shows a notice instead. Each session gets four live pages at a time
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
 Not here yet: a rich text editor, nested repeaters, password reset by email, two-factor sign-in, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).

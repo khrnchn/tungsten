@@ -6,7 +6,76 @@ Run `bench/run.sh` from the repository root with Docker. It builds the image and
 
 ## Results
 
-<!-- Result table from bench/run.sh -->
+Measured on 1 January 2027 on an Apple M5 in Docker, with 15 rounds on two CPU cores. The table shows operations per second, so higher is better. The fastest ORM of each column is bold. Raw SQL is there for comparison.
+
+|  | Find by id | Filtered page | Count | Eager load | Read 1,000 | Update | Insert | Insert 1,000 | Peak MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Eloquent | 71,459 | 907 | 2,087 | 7,551 | 725 | 65,471 | 40,304 | 47 | 55 |
+| Drizzle, Node | 34,049 | 899 | 2,039 | 7,949 | 1,488 | 53,655 | 47,129 | 57 | 335 |
+| Drizzle prepared, Node | 593,756 | **939** | **2,139** | 19,591 | 1,584 | 285,632 | 178,332 | 425 | 127 |
+| Drizzle, Bun | 81,543 | 857 | 1,758 | 14,016 | 3,421 | 103,000 | 78,233 | 116 | 92 |
+| Drizzle prepared, Bun | 601,788 | 875 | 1,835 | 31,709 | 3,644 | **342,330** | **233,572** | **848** | 75 |
+| Raw SQL, PDO | 866,817 | 964 | 2,159 | 71,469 | 3,827 | 343,817 | 245,316 | 873 | 35 |
+| Raw SQL, better-sqlite3 | 793,760 | 962 | 2,203 | 60,158 | 4,510 | 219,133 | 221,447 | 683 | 108 |
+| Raw SQL, bun:sqlite | 994,662 | 883 | 1,822 | 77,343 | 7,223 | 358,172 | 254,176 | 1,152 | 68 |
+| Raw SQL, Blood | 333,292 | 617 | 970 | 37,133 | 4,225 | 148,410 | 119,465 | 181 | 24 |
+| Marrow | 271,898 | 569 | 874 | 37,202 | 4,144 | 108,572 | 97,961 | 233 | 26 |
+| Marrow records | 259,080 | 563 | 876 | 29,724 | 2,367 | 60,493 | 98,240 | 234 | 26 |
+| Marrow with history | 271,316 | 569 | 875 | 37,151 | 4,126 | 36,773 | 39,486 | 173 | 26 |
+| Marrow on libsqlite | **675,447** | 783 | 1,878 | **55,666** | **4,904** | 290,327 | 179,335 | 402 | 15 |
+| Marrow records on libsqlite | 614,406 | 772 | 1,868 | 41,301 | 2,615 | 126,995 | 180,438 | 401 | 15 |
+| Marrow with history on libsqlite | 674,687 | 784 | 1,878 | 55,511 | 4,881 | 86,770 | 118,030 | 297 | 21 |
+
+What this says about Marrow:
+
+- **Against Eloquent**, it wins six of eight workloads with either driver. With the C driver those six are 4 to 9 times as fast. Eloquent is faster at the filtered page and the count.
+- **Against Drizzle at its best**, prepared statements included, the C driver wins finding, eager loading and reading 1,000 books. Drizzle wins the filtered page, the count, the update and both inserts.
+- **The default driver**, written in Blood, wins eager loading and reading 1,000 books. It loses the other six to prepared Drizzle.
+- **The filtered page and the count** are where Marrow does extra work: it skips trashed records and ignores case when it sorts. On the default driver the engine is slower there too, as the raw SQL rows show.
+
+<details>
+<summary>Latency in microseconds, p50 / p99</summary>
+
+|  | Find by id | Filtered page | Count | Eager load | Read 1,000 | Update | Insert | Insert 1,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Eloquent | 14 / 19 | 1,128 / 1,553 | 478 / 541 | 132 / 150 | 1,376 / 1,481 | 15 / 28 | 24 / 42 | 21,085 / 23,119 |
+| Drizzle, Node | 26 / 44 | 1,143 / 1,542 | 489 / 539 | 122 / 208 | 651 / 878 | 17 / 27 | 19 / 33 | 16,575 / 25,089 |
+| Drizzle prepared, Node | 1.6 / 2.1 | 1,100 / 1,475 | 467 / 509 | 50 / 97 | 615 / 796 | 3.1 / 4.3 | 5 / 12 | 2,272 / 5,415 |
+| Drizzle, Bun | 11 / 20 | 1,199 / 1,582 | 569 / 608 | 67 / 225 | 279 / 470 | 8.7 / 17 | 11 / 24 | 8,626 / 9,248 |
+| Drizzle prepared, Bun | 1.3 / 2 | 1,179 / 1,558 | 544 / 676 | 29 / 57 | 267 / 451 | 2.5 / 3.8 | 3.8 / 11 | 1,154 / 3,255 |
+| Raw SQL, PDO | 1.1 / 1.3 | 1,073 / 1,423 | 462 / 508 | 14 / 19 | 261 / 295 | 2.6 / 3 | 3.7 / 9.7 | 1,121 / 1,456 |
+| Raw SQL, better-sqlite3 | 1.1 / 1.7 | 1,073 / 1,440 | 454 / 486 | 16 / 25 | 213 / 390 | 3 / 4.4 | 4.1 / 11 | 1,395 / 1,914 |
+| Raw SQL, bun:sqlite | 1 / 1.7 | 1,165 / 1,540 | 546 / 589 | 12 / 28 | 135 / 267 | 2.4 / 3.3 | 3.5 / 10 | 824 / 1,332 |
+| Raw SQL, Blood | 3 / 3.3 | 1,642 / 2,062 | 1,033 / 1,132 | 27 / 34 | 236 / 263 | 6.1 / 13 | 7.6 / 16 | 5,499 / 5,925 |
+| Marrow | 3.6 / 4 | 1,783 / 2,193 | 1,142 / 1,219 | 27 / 41 | 242 / 266 | 8.5 / 18 | 9.5 / 17 | 4,269 / 4,771 |
+| Marrow records | 3.8 / 4.3 | 1,796 / 2,218 | 1,140 / 1,266 | 34 / 41 | 422 / 460 | 16 / 29 | 9.5 / 17 | 4,270 / 4,751 |
+| Marrow with history | 3.7 / 4.4 | 1,782 / 2,182 | 1,142 / 1,247 | 27 / 33 | 242 / 269 | 26 / 45 | 26 / 35 | 5,678 / 6,456 |
+| Marrow on libsqlite | 1.5 / 1.6 | 1,306 / 1,792 | 533 / 569 | 18 / 28 | 204 / 228 | 3.1 / 7.5 | 5.2 / 11 | 2,455 / 2,828 |
+| Marrow records on libsqlite | 1.6 / 1.8 | 1,330 / 1,824 | 537 / 570 | 24 / 34 | 384 / 419 | 7.2 / 12 | 5.2 / 11 | 2,466 / 4,145 |
+| Marrow with history on libsqlite | 1.5 / 1.6 | 1,307 / 1,790 | 533 / 566 | 18 / 24 | 204 / 241 | 9.6 / 19 | 7.5 / 16 | 3,310 / 3,933 |
+
+</details>
+
+<details>
+<summary>Versions</summary>
+
+- Eloquent: PHP 8.5.14, illuminate/database v13.50.0, SQLite 3.54.1
+- Drizzle, Node: drizzle-orm 0.45.4, Node 26.15.1, better-sqlite3 13.2.0, SQLite 3.54.1
+- Drizzle prepared, Node: drizzle-orm 0.45.4, Node 26.15.1, better-sqlite3 13.2.0, SQLite 3.54.1
+- Drizzle, Bun: drizzle-orm 0.45.4, Bun 1.5.0, bun:sqlite, SQLite 3.54.1
+- Drizzle prepared, Bun: drizzle-orm 0.45.4, Bun 1.5.0, bun:sqlite, SQLite 3.54.1
+- Raw SQL, PDO: PHP 8.5.14, PDO, SQLite 3.54.1
+- Raw SQL, better-sqlite3: Node 26.15.1, better-sqlite3 13.2.0, SQLite 3.54.1
+- Raw SQL, bun:sqlite: Bun 1.5.0, bun:sqlite, SQLite 3.54.1
+- Raw SQL, Blood: Blood 0.0.28, sql.sqlite, bsqlite
+- Marrow: Marrow 0.1.0, Blood 0.0.28, sql.sqlite, bsqlite
+- Marrow records: Marrow 0.1.0, Blood 0.0.28, sql.sqlite, bsqlite
+- Marrow with history: Marrow 0.1.0, Blood 0.0.28, sql.sqlite, bsqlite
+- Marrow on libsqlite: Marrow 0.1.0, Blood 0.0.28, libsqlite, SQLite 3.54.1
+- Marrow records on libsqlite: Marrow 0.1.0, Blood 0.0.28, libsqlite, SQLite 3.54.1
+- Marrow with history on libsqlite: Marrow 0.1.0, Blood 0.0.28, libsqlite, SQLite 3.54.1
+
+</details>
 
 ## What is measured
 

@@ -59,6 +59,8 @@ pub struct Application {
 }
 
 pub fn Panel.start(move panel: Panel) -> Application needs { sql.Db } fails { std.sys.IoError } {
+    let misuse = password_misuse(panel)
+    if !misuse.is_empty() { fail std.sys.io(.Invalid, misuse) }
     if !panel.valid() { fail std.sys.io(.Invalid, "The panel has a missing, repeated or unknown name.") }
     let schema = panel.schema()
     schema.create_tables()?
@@ -155,7 +157,42 @@ pub fn Panel.valid(panel: Panel) -> bool {
             if !identifier(a.name) || !actions.insert(a.name.clone()) || !valid_action(a, names) { return false }
         }
     }
-    panel.schema().valid() && extras_valid(panel)
+    password_misuse(panel).is_empty() && panel.schema().valid() && extras_valid(panel)
+}
+
+/// Why a password field cannot stay as it is configured, and what to do about
+/// it. Its hash must not show up anywhere, and nothing can be compared with it.
+priv fn password_misuse(panel: Panel) -> str {
+    let shown = panel.widgets.clone()
+    for p in panel.pages { for w in p.widgets { shown.push(w.clone()) } }
+    for r in panel.resources {
+        for f in r.fields {
+            for a in r.actions {
+                for asked in a.inputs {
+                    if asked.saved && asked.name == f.name && asked.kind == "password" && f.kind != "password" {
+                        return "The password that ${r.slug}.${a.name} asks for would be saved in “${f.name}” as plain text. Give both fields the kind password."
+                    }
+                }
+            }
+            if f.kind != "password" { continue }
+            let key = f.name
+            let used = r.scope_key == key || r.badge_key == key || r.rules().limits.any({ limit => limit.column == key })
+            let acted = r.actions.any { a => a.changes().contains(key) || a.when_key == key || a.inputs.any({ i => i.name == key && i.kind != "password" }) }
+            let listed = shown.any { w => w.slug == r.slug && (w.key == key || w.detail == key || w.amount == key || w.trend_key == key || w.filter_key == key
+                || w.filter_date == key || w.filter_select == key || w.columns.any({ c => c.name == key || c.detail_key == key })) }
+            let problem = if r.columns.any({ c => c.name == key || c.detail_key == key }) { "be a column or its description. Remove it from the columns" }
+                else if r.title == key { "name its records. Choose another title" }
+                else if r.parents.contains(key) { "link to another resource. Use a select" }
+                else if f.distinct { "be unique, because equal passwords have different hashes. Remove unique()" }
+                else if !f.initial.is_empty() { "have a default. Remove default_value()" }
+                else if used { "limit or count records. Use another field for the scope, the badge and the policy" }
+                else if acted { "be set or checked by an action. Ask for it with a field of the kind password" }
+                else if listed { "appear in a widget. Remove it from the widget" }
+                else { continue }
+            return "“$key” of ${r.slug} is a password, so it cannot $problem."
+        }
+    }
+    ""
 }
 
 /// The policy of this resource, or the one that its options describe.

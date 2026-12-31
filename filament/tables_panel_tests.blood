@@ -51,7 +51,7 @@ test "option labels reach cells, search, filters, groups, CSV and widgets" {
         let admin = panel_actor("Administrator")
         let viewer = panel_actor("Viewer")
         let list = panel_body(served(mut app, viewer, "/admin/items", false, panel_values("group=state")))
-        assert list.contains("<div>In draft</div>") && list.contains("colspan=\"9\">Live now</th>")
+        assert list.contains(">In draft<") && list.contains("<td colspan=\"8\" class=\"fi-ta-group-header-cell\">") && list.contains(">State: Live now</h2>")
         assert list.contains("<option value=\"draft\">In draft</option>")
         let csv = panel_body(served(mut app, admin, "/admin/items/export", false, panel_values("filter_state=draft&sort=name")))
         assert csv == "Name,Owner,State,Reason,Hot,Team,Code\r\nOne,Ana,In draft,,0,Open,c1\r\nThree,Ana,In draft,,1,Private,c3\r\n"
@@ -61,7 +61,7 @@ test "option labels reach cells, search, filters, groups, CSV and widgets" {
         assert panel_body(served(mut app, admin, "/admin/items/export", false, panel_values("filter_owner=Hidden+Owner"))).contains("Two")
         assert !panel_body(served(mut app, admin, "/admin/items/export", false, panel_values("filter_owner=1"))).contains("Two")
         let home = panel_body(served(mut app, viewer, "/admin", false, []))
-        assert home.contains("Drafts</dt><dd>1</dd>") && home.contains("In draft") && home.contains("Live now")
+        assert home.contains("Drafts</span></div><div class=\"fi-wi-stats-overview-stat-value\">1</div>") && home.contains("In draft") && home.contains("Live now")
         assert served(mut app, admin, "/admin/items/1/action/publish", true, panel_values("revision=1")).status == 303
         assert rows(app, "items")?[0].values.get("state")? == "live"
     }
@@ -78,7 +78,7 @@ test "inline controls appear only for editable active fields and writers" {
         assert html.contains("name=\"view\" value=\"page=1&amp;sort=name&amp;filter_hot=0\"")
         assert !html.contains("cell-1-code") && !html.contains("cell-1-reason")
         // Cell forms must not nest inside the selection form.
-        let bulk_form = html[html.find("class=\"ft-bulk\"")?..].clone()
+        let bulk_form = html[html.find("<form class=\"fi-ta-main\"")?..].clone()
         assert bulk_form.find("</form>")? < bulk_form.find("<form id=\"cell-")?
         // A related record outside the user's scope exposes neither its title nor its ID.
         let scoped = panel_body(served(mut app, panel_actor("Editor"), "/admin/items", false, panel_values("filter_hot=1")))

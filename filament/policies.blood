@@ -1,0 +1,180 @@
+namespace filament
+
+/// Something a person may do with a resource. Importing and replicating also
+/// create records. Inline changes, undo and linking also edit them.
+@derive(std.Eq)
+pub enum Ability {
+    /// Open the resource and its table. Everything else also needs this.
+    List,
+    /// Open one record. Everything except List and Create also needs this.
+    View,
+    Create,
+    Edit,
+    Delete,
+    Restore,
+    /// Erase a record from the trash together with its history.
+    Purge,
+    Export,
+    History,
+    /// Run the action with this name.
+    Run(str),
+}
+
+/// Who may do what with one resource. A new policy allows nothing to anyone,
+/// including administrators, and so does a role that it does not mention.
+///
+///     policy()
+///         .allow_all("Administrator")
+///         .allow("Editor", [.List, .View, .Create, .Edit, .Delete, .Run("publish")])
+///         .only("Editor", "team", "Open")
+///         .when("Editor", .Delete, "status", "Draft")
+///         .unless("Editor", .Edit, "locked", "1")
+pub struct Policy {
+    priv grants: Vec<Grant> = []
+    priv limits: Vec<Limit> = []
+}
+
+priv struct Grant {
+    role: str
+    all: bool = false
+    abilities: Vec<Ability> = []
+}
+
+/// What a column must hold for a limit to let a record through.
+pub enum Match {
+    Is(str),
+    Not(str),
+    /// The ID of the person's own account.
+    Me,
+}
+
+// Limits are data and not functions: the server shares its panel between
+// threads, which stored functions may not cross, and queries need them in SQL.
+priv struct Limit {
+    role: str
+    // Without one, the limit covers everything, including what lists show.
+    ability: Option<Ability> = .None
+    column: str
+    value: Match
+}
+
+pub fn policy() -> Policy { Policy {} }
+
+pub fn Policy.allow_all(move p: Policy, role: str) -> Policy {
+    p.grants.push(Grant { role: role.clone(), all: true })
+    p
+}
+
+pub fn Policy.allow(move p: Policy, role: str, abilities: Vec<Ability>) -> Policy {
+    p.grants.push(Grant { role: role.clone(), abilities: abilities.clone() })
+    p
+}
+
+/// Limit a role to the records that match, in every list, count, export and
+/// page. When a role has several limits, all of them must hold.
+pub fn Policy.only(move p: Policy, role: str, column: str, value: Match) -> Policy {
+    p.limits.push(Limit { role: role.clone(), column: column.clone(), value: value.clone() })
+    p
+}
+
+/// Let a role do this only to records that match. For Create, that is the
+/// submitted value. Hide records with `only` instead of limiting List, View or
+/// Export.
+pub fn Policy.when(move p: Policy, role: str, ability: Ability, column: str, value: Match) -> Policy {
+    p.limits.push(Limit { role: role.clone(), ability: .Some(ability.clone()), column: column.clone(), value: value.clone() })
+    p
+}
+
+/// Whether the role allows this at all. Use it for links, buttons and whole
+/// pages, and `can` before touching a record.
+pub fn Policy.offers(p: Policy, who: Account, ability: Ability) -> bool {
+    let needed: Vec<Ability> = [.List, ability.clone()]
+    if ability != .List && ability != .Create { needed.push(.View) }
+    for need in needed {
+        if !p.grants.any({ g => g.role == who.role && (g.all || g.abilities.contains(need)) }) { return false }
+    }
+    true
+}
+
+/// Whether this person may do this to this record. Before saving an edit, ask
+/// about the stored record and again about the changed one, so that nobody can
+/// move a record out of their own reach or into it. Ask `.View` about the result
+/// of an action instead, since it may well leave the state that it requires.
+pub fn Policy.can(p: Policy, who: Account, ability: Ability, row: marrow.Record) -> bool {
+    if !p.offers(who, ability) { return false }
+    for limit in p.limits {
+        if limit.role != who.role || (limit.ability.is_some() && limit.ability != .Some(ability.clone())) { continue }
+        let holds = match limit.value {
+            .Is(value) => row.values.lookup(limit.column) == .Some(value.clone()),
+            .Not(value) => row.values.lookup(limit.column) != .Some(value.clone()),
+            .Me => row.values.lookup(limit.column) == .Some("${who.id}"),
+        }
+        if !holds { return false }
+    }
+    true
+}
+
+/// Limit what a query reads from a table to what this person may list there.
+/// Guard the tables it links to as well, since lists show the titles of those.
+pub fn Policy.guard(p: Policy, move q: marrow.Query, who: Account, table: str) -> marrow.Query {
+    if !p.offers(who, .List) { return q.guard(table, .Nothing) }
+    for limit in p.limits {
+        if limit.role != who.role || limit.ability.is_some() { continue }
+        let value = match limit.value {
+            .Is(value) => value.clone(),
+            .Me => "${who.id}",
+            // `valid` refuses this, since a guard can only require a value.
+            .Not(_) => return q.guard(table, .Nothing),
+        }
+        q = q.guard(table, .Only { column: limit.column.clone(), value })
+    }
+    q
+}
+
+/// Whether every role, column and action in the policy exists on this resource.
+pub fn Policy.valid(p: Policy, r: Resource) -> bool {
+    let abilities: Vec<Ability> = []
+    for g in p.grants {
+        if !known_roles([g.role.clone()]) { return false }
+        for ability in g.abilities { abilities.push(ability.clone()) }
+    }
+    for limit in p.limits {
+        if !known_roles([limit.role.clone()]) || !r.fields.any({ f => f.saved && f.name == limit.column }) { return false }
+        let .Some(ability) = limit.ability else {
+            if limit.value is .Not(_) { return false }
+            continue
+        }
+        if ability is .List | .View | .Export { return false }
+        abilities.push(ability.clone())
+    }
+    for ability in abilities {
+        if ability is .Run(name) && !r.actions.any({ a => a.name == name }) { return false }
+    }
+    true
+}
+
+/// The policy of a resource without one of its own. It follows the options of
+/// the resource: administrators do everything, editors work with records and
+/// viewers read them.
+pub fn Resource.default_policy(r: Resource) -> Policy {
+    let p = policy()
+    for role in ["Administrator", "Editor", "Viewer"] {
+        let admin = role == "Administrator"
+        if r.admins_only && !admin { continue }
+        let abilities: Vec<Ability> = [.List, .View, .Export]
+        if admin { abilities.push(.History) }
+        if !r.read_only && role != "Viewer" {
+            abilities.push(.Create)
+            abilities.push(.Edit)
+            for a in r.actions { if admin || !a.admins_only { abilities.push(.Run(a.name.clone())) } }
+            if admin && r.allow_delete {
+                abilities.push(.Delete)
+                abilities.push(.Restore)
+                abilities.push(.Purge)
+            }
+        }
+        p = p.allow(role, abilities)
+        if !admin && !r.scope_key.is_empty() { p = p.only(role, r.scope_key, .Is(r.scope_value.clone())) }
+    }
+    p
+}

@@ -4,7 +4,7 @@ test "demo seed reloads with valid relationships and actions" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         assert demo_data().len() == 34
         let app = seeded_app(demo_panel(), demo_data())?
-        let session = Session { role: "Administrator", csrf: "fixture", expires: 100 }
+        let session = panel_actor("Administrator")
         for r in app.panel.resources {
             let fields = schema(app, r, session)?
             // Stored rows never hold confirmation fields.
@@ -35,7 +35,7 @@ test "demo seed reloads with valid relationships and actions" {
 test "demo validates the current parent selection and conditional reason" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = seeded_app(demo_panel(), demo_data())?
-        let session = Session { role: "Editor", csrf: "fixture", expires: 100 }
+        let session = panel_actor("Editor")
         let fields = schema(app, app.panel.resources[0], session)?
         let input = rows(app, "projects")?[0].values.clone()
         input.insert("client_id", "999")

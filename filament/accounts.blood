@@ -1,0 +1,406 @@
+namespace filament
+
+/// A person who may sign in. The password never leaves the database layer.
+@derive(std.Eq)
+pub struct Account {
+    pub id: u64
+    pub name: str
+    pub email: str
+    pub role: str
+}
+
+/// The people who may use the panel, with their sessions, known browsers and
+/// notifications. Passwords are kept as Argon2id and tokens as SHA-256, so the
+/// database holds nothing that signs anyone in. Times are seconds since 1970.
+pub struct Accounts { priv schema: marrow.Schema }
+
+/// Prepare the tables. A panel cannot have a resource with one of these names.
+pub fn Accounts.start() -> Accounts needs { sql.Db } fails { std.sys.IoError } {
+    let owner = marrow.column("account", .Link("panel_accounts"))
+    let schema = marrow.Schema { models: [
+        marrow.Model { table: "panel_accounts", title: "name", columns: [
+            marrow.column("name"), marrow.column("email").unique(), marrow.column("role"), marrow.column("password"),
+            marrow.column("disabled", .Boolean), marrow.column("temporary", .Boolean),
+        ] },
+        marrow.Model { table: "panel_sessions", title: "token", columns: [
+            marrow.column("token").unique(), owner.clone(), marrow.column("credential"), marrow.column("agent"),
+            marrow.column("started", .Number), marrow.column("seen", .Number), marrow.column("expires", .Number),
+        ] },
+        marrow.Model { table: "panel_devices", title: "token", columns: [
+            marrow.column("token").unique(), owner.clone(), marrow.column("expires", .Number),
+        ] },
+        marrow.Model { table: "panel_attempts", title: "subject", columns: [
+            marrow.column("subject").unique(), marrow.column("tries", .Number), marrow.column("resets", .Number),
+        ] },
+        marrow.Model { table: "panel_notifications", title: "title", columns: [
+            owner, marrow.column("title"), marrow.column("tone"), marrow.column("body"), marrow.column("url"),
+            marrow.column("at", .Number), marrow.column("read", .Boolean), marrow.column("session", .Number),
+        ] },
+    ] }
+    schema.create_tables()?
+    Accounts { schema }
+}
+
+priv fn account_from(row: marrow.Record) -> Account {
+    Account {
+        id: row.id, name: row.values.get("name") ?? "",
+        email: row.values.get("email") ?? "", role: row.values.get("role") ?? "",
+    }
+}
+
+priv fn digest(text: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))) }
+
+priv fn number_in(row: marrow.Record, name: str) -> i64 { std.num.parse_i64(row.values.get(name) ?? "") ?? 0 }
+
+const PASSWORD_LENGTH: u64 = 12
+
+/// A password that still has to go through Argon2id, which takes a while. The
+/// calls below fail with this, so that their caller can let go of a lock first.
+pub struct HashNeeded {
+    priv password: str
+    // The stored password to compare with, or nothing for a new salt.
+    priv against: str
+}
+
+pub struct PasswordHash {
+    priv password: str
+    priv against: str
+    priv text: str
+}
+
+// Takes the salt and the cost from `against`, so raising the cost keeps old passwords valid.
+priv fn password_hash(password: str, against: str) -> str fails { marrow.Error } {
+    let parts = against.split("$$")
+    if parts.len() != 6 || parts[1] != "argon2id" || parts[2] != "v=19" { fail .Invalid }
+    let cost: Vec<u32> = []
+    for part in parts[3].split(",") {
+        cost.push((std.num.parse_u64(part.split("=").get(1) ?? "") ?? { fail .Invalid }).to_u32())
+    }
+    if cost.len() != 3 { fail .Invalid }
+    let salt = std.enc.base64_decode_vec(std.bytes.of_str(parts[4]), .StandardNoPad) catch { _ => fail .Invalid }
+    let hash = std.crypto.argon2id(std.bytes.of_str(password), salt, cost[0], cost[1], cost[2], 32) catch { _ => fail .Invalid }
+    "${std.text.join(parts[0..5].to_vec(), "$$")}$$${std.enc.base64_str(hash, .StandardNoPad)}"
+}
+
+/// Do the slow part. Add the result to `done` and make the same call again.
+pub fn HashNeeded.hash(h: HashNeeded) -> PasswordHash needs { std.sys.Random } fails { marrow.Error } {
+    let start = h.against.clone()
+    if start.is_empty() {
+        // The minimum that OWASP recommends for Argon2id: 19 MiB, 2 passes and 1 lane.
+        let salt = std.sys.Random.bytes(16) catch { _ => fail .Io }
+        start = "$$argon2id$$v=19$$m=19456,t=2,p=1$$${std.enc.base64_str(salt, .StandardNoPad)}$$"
+    }
+    PasswordHash { password: h.password.clone(), against: h.against.clone(), text: password_hash(h.password, start)? }
+}
+
+priv fn hash_from(done: Vec<PasswordHash>, password: str, against: str) -> str fails { HashNeeded } {
+    for one in done {
+        if one.password == password && one.against == against { return one.text.clone() }
+    }
+    fail HashNeeded { password: password.clone(), against: against.clone() }
+}
+
+const TRY_WINDOW: i64 = 60
+
+// Count one try against every subject before the slow password check, so that
+// parallel requests cannot slip past a limit. Returns how many seconds to wait
+// if one of them has no tries left, and counts nothing then.
+priv fn begin_try(a: Accounts, subjects: Vec<(str, i64)>, now: i64) -> i64 needs { sql.Db } fails { marrow.Error } {
+    // A reset far ahead means that the clock was set back.
+    let old = a.schema.query("panel_attempts").where_sql(sql"t.resets <= $now or t.resets > ${now + TRY_WINDOW}").get()?
+    if !old.is_empty() { a.schema.delete("panel_attempts", old)? }
+    let batch: Vec<marrow.Write> = []
+    for (subject, most) in subjects {
+        let row = a.schema.query("panel_attempts").filter("subject", subject).first()?
+            ?? marrow.Record { id: 0, revision: 0, values: marrow.values([("subject", subject.clone()), ("resets", "${now + TRY_WINDOW}")]) }
+        let tries = number_in(row, "tries")
+        if tries >= most { return number_in(row, "resets") - now }
+        row.values.insert("tries", "${tries + 1}")
+        batch.push(marrow.Write { table: "panel_attempts", id: row.id, revision: row.revision, values: row.values.clone() })
+    }
+    let _ = a.schema.save_all(batch)?
+    0
+}
+
+// Only failures count against a limit.
+priv fn forgive_try(a: Accounts, subjects: Vec<(str, i64)>) needs { sql.Db } fails { marrow.Error } {
+    for (subject, _) in subjects {
+        let .Some(row) = a.schema.query("panel_attempts").filter("subject", subject).first()? else { continue }
+        row.values.insert("tries", "${std.num.max(number_in(row, "tries") - 1, 0)}")
+        let _ = a.schema.save("panel_attempts", row.id, row.revision, row.values)?
+    }
+}
+
+pub struct Credentials {
+    pub email: str
+    pub password: str
+    /// The tokens this browser already holds, if any. Both are replaced.
+    pub session: str = ""
+    pub device: str = ""
+    /// The User-Agent header, shown in the list of sessions.
+    pub agent: str = ""
+}
+
+pub enum SignIn {
+    /// Send both tokens to the browser in HttpOnly cookies. They cannot be read again.
+    Open { session: str, device: str },
+    /// The email is unknown, the password is wrong or the account is disabled.
+    /// Answer all three the same way.
+    Refused,
+    /// Too many tries. The number of seconds until the next one.
+    Wait(i64),
+}
+
+const DEVICE_AGE: i64 = 2592000
+
+/// A browser that signed in to this account before has tries of its own, so
+/// failures from elsewhere cannot lock the owner out.
+pub fn Accounts.sign_in(a: Accounts, sent: Credentials, now: i64, done: Vec<PasswordHash>) -> SignIn
+    needs { sql.Db, std.sys.Random } fails { marrow.Error, HashNeeded } {
+    let email = std.text.lower(sent.email.trim())
+    let found = a.schema.query("panel_accounts").filter("email", email).filter("disabled", "0").first()?
+    let device = a.schema.query("panel_devices").filter("token", digest(sent.device)).first()?
+    let subjects: Vec<(str, i64)> = [("panel", 12), ("email ${digest(email)}", 5)]
+    if device is .Some(d) && found is .Some(row) && d.values.lookup("account") == .Some("${row.id}") && number_in(d, "expires") > now {
+        subjects = [("device ${d.id}", 5)]
+    }
+    // Counted once, before the slow part.
+    let wait = if done.is_empty() { begin_try(a, subjects, now)? } else { 0 }
+    if wait > 0 { return .Wait(wait) }
+    // An unknown email costs a full hash as well, which nothing can match.
+    let stored = "$$argon2id$$v=19$$m=19456,t=2,p=1$$AAAAAAAAAAAAAAAAAAAAAA$$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    if found is .Some(row) { stored = row.values.get("password") ?? "" }
+    let matches = std.crypto.ct_eq(hash_from(done, sent.password, stored)?, stored)
+    let .Some(row) = found else { return .Refused }
+    if !matches { return .Refused }
+    forgive_try(a, subjects)?
+    admit(a, row.id, sent, now)?
+}
+
+// Open a session for a browser that proved who it is, and remember the browser.
+priv fn admit(a: Accounts, account: u64, sent: Credentials, now: i64) -> SignIn
+    needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let .Some(row) = a.schema.query("panel_accounts").find(account)? else { fail .Conflict }
+    a.sign_out(sent.session)?
+    let trusted = std.enc.hex_str(std.sys.Random.bytes(32) catch { _ => fail .Io })
+    let dropped = a.schema.query("panel_devices").where_sql(sql"t.expires <= $now or t.token = ${digest(sent.device)}").get()?
+    for d in a.schema.query("panel_devices").filter("account", "${row.id}").limit(100, 9).get()? {
+        if !dropped.any({ other => other.id == d.id }) { dropped.push(d.clone()) }
+    }
+    if !dropped.is_empty() { a.schema.delete("panel_devices", dropped)? }
+    let _ = a.schema.save("panel_devices", 0, 0, marrow.values([
+        ("token", digest(trusted)), ("account", "${row.id}"), ("expires", "${now + DEVICE_AGE}"),
+    ]))?
+    .Open { session: open_session(a, row, sent.agent, now)?, device: trusted }
+}
+
+pub struct NewAccount {
+    pub name: str
+    pub email: str
+    pub role: str
+    pub password: str
+    /// The person must choose another password at their first sign-in.
+    pub temporary: bool = false
+}
+
+priv fn password_errors(password: str) -> Map<str, str> {
+    let errors: Map<str, str> = []
+    let length: u64 = 0
+    for _ in password.chars() { length += 1 }
+    if length == 0 { errors.insert("password", "Enter a password.") }
+    else if length < PASSWORD_LENGTH { errors.insert("password", "This password is too short.") }
+    else if password.len() > 1024 { errors.insert("password", "This password is too long.") }
+    errors
+}
+
+// Messages by field. An empty password is left to the caller.
+priv fn account_errors(name: str, email: str, password: str) -> Map<str, str> {
+    let errors = if password.is_empty() { [] } else { password_errors(password) }
+    if name.trim().is_empty() { errors.insert("name", "Enter a name.") }
+    else if name.trim().len() > 255 { errors.insert("name", "Use at most 255 characters.") }
+    if !valid_email_address(email.trim()) { errors.insert("email", "Enter a valid email address.") }
+    errors
+}
+
+/// Whether there are no accounts, not even in the trash. Only then may someone
+/// without one be offered to create the first administrator.
+pub fn Accounts.unused(a: Accounts) -> bool needs { sql.Db } fails { marrow.Error } {
+    a.schema.query("panel_accounts").with_trashed().count()? == 0
+}
+
+pub struct SetupForm {
+    /// The secret that only someone with access to the server can know.
+    pub key: str
+    pub name: str
+    pub email: str
+    pub password: str
+    pub confirmation: str
+}
+
+/// Create the first administrator for someone who knows `secret`, or whoever
+/// finds the page first would own the panel. Returns messages by field, and
+/// nothing once the account exists. Fails with Conflict if there is one already.
+pub fn Accounts.create_first(a: Accounts, form: SetupForm, secret: str, now: i64, done: Vec<PasswordHash>) -> Map<str, str>
+    needs { sql.Db } fails { marrow.Error, HashNeeded } {
+    if !a.unused()? { fail .Conflict }
+    let errors: Map<str, str> = []
+    let subjects: Vec<(str, i64)> = [("setup", 5)]
+    let wait = begin_try(a, subjects, now)?
+    if wait > 0 {
+        errors.insert("key", "Too many attempts. Please try again in $wait seconds.")
+        return errors
+    }
+    if secret.is_empty() || !std.crypto.ct_eq(form.key, secret) {
+        errors.insert("key", "The setup key is incorrect.")
+        return errors
+    }
+    forgive_try(a, subjects)?
+    if form.password != form.confirmation {
+        errors.insert("confirmation", "The passwords do not match.")
+        return errors
+    }
+    a.create(NewAccount { name: form.name.clone(), email: form.email.clone(), role: "Administrator", password: form.password.clone() }, done)?
+}
+
+/// Add an account. Returns messages by field, and nothing once it exists.
+pub fn Accounts.create(a: Accounts, new: NewAccount, done: Vec<PasswordHash>) -> Map<str, str>
+    needs { sql.Db } fails { marrow.Error, HashNeeded } {
+    if !known_roles([new.role.clone()]) { fail .Invalid }
+    let errors = account_errors(new.name, new.email, new.password)
+    if new.password.is_empty() { errors.insert("password", "Enter a password.") }
+    if !errors.is_empty() { return errors }
+    let _ = a.schema.save("panel_accounts", 0, 0, marrow.values([
+        ("name", new.name.trim()), ("email", std.text.lower(new.email.trim())), ("role", new.role.clone()),
+        ("password", hash_from(done, new.password, "")?), ("temporary", if new.temporary { "1" } else { "0" }),
+    ])) catch {
+        marrow.Error.Taken => {
+            errors.insert("email", "Another account already uses this address.")
+            return errors
+        },
+        e => fail e,
+    }
+    errors
+}
+
+pub fn Accounts.find(a: Accounts, email: str) -> Option<Account> needs { sql.Db } fails { marrow.Error } {
+    let .Some(row) = a.schema.query("panel_accounts").filter("email", std.text.lower(email.trim())).first()? else { return .None }
+    .Some(account_from(row))
+}
+
+// Nobody else could give an administrator back, so this account must stay one.
+priv fn last_administrator(a: Accounts, row: marrow.Record) -> bool needs { sql.Db } fails { marrow.Error } {
+    row.values.lookup("role") == .Some("Administrator") && row.values.lookup("disabled") != .Some("1")
+        && a.schema.query("panel_accounts").filter("role", "Administrator").filter("disabled", "0").count()? < 2
+}
+
+/// Give an account another role, which ends its sessions. Fails with Invalid
+/// for an unknown role or for the last active administrator.
+pub fn Accounts.set_role(a: Accounts, id: u64, role: str) needs { sql.Db } fails { marrow.Error } {
+    if !known_roles([role.clone()]) { fail .Invalid }
+    let .Some(row) = a.schema.query("panel_accounts").find(id)? else { fail .Conflict }
+    if row.values.lookup("role") == .Some(role.clone()) { return }
+    if last_administrator(a, row)? { fail .Invalid }
+    row.values.insert("role", role.clone())
+    let _ = a.schema.save("panel_accounts", row.id, row.revision, row.values)?
+    a.end_sessions(id)?
+}
+
+/// Refuse this account and end its sessions, or let it sign in again. Fails
+/// with Invalid for the last active administrator.
+pub fn Accounts.set_disabled(a: Accounts, id: u64, disabled: bool) needs { sql.Db } fails { marrow.Error } {
+    let .Some(row) = a.schema.query("panel_accounts").find(id)? else { fail .Conflict }
+    if disabled && last_administrator(a, row)? { fail .Invalid }
+    row.values.insert("disabled", if disabled { "1" } else { "0" })
+    let _ = a.schema.save("panel_accounts", row.id, row.revision, row.values)?
+    if disabled { a.end_sessions(id)? }
+}
+
+/// Set a password that its owner must replace at the next sign-in, and end
+/// their sessions. Returns messages by field, and nothing once it is set.
+pub fn Accounts.set_temporary_password(a: Accounts, id: u64, password: str, done: Vec<PasswordHash>) -> Map<str, str>
+    needs { sql.Db } fails { marrow.Error, HashNeeded } {
+    let .Some(row) = a.schema.query("panel_accounts").find(id)? else { fail .Conflict }
+    let errors = password_errors(password)
+    if !errors.is_empty() { return errors }
+    row.values.insert("password", hash_from(done, password, "")?)
+    row.values.insert("temporary", "1")
+    let _ = a.schema.save("panel_accounts", row.id, row.revision, row.values)?
+    a.end_sessions(id)?
+    errors
+}
+
+/// Replace a temporary password with one that only its owner knows.
+pub fn Accounts.replace_password(a: Accounts, who: SignedIn, password: str, confirmation: str, agent: str, now: i64, done: Vec<PasswordHash>)
+    -> ProfileResult needs { sql.Db, std.sys.Random } fails { marrow.Error, HashNeeded } {
+    let .Some(row) = a.schema.query("panel_accounts").find(who.account.id)? else { fail .Conflict }
+    let errors = password_errors(password)
+    if password != confirmation { errors.insert("confirmation", "The passwords do not match.") }
+    if !errors.is_empty() { return ProfileResult { errors } }
+    let stored = row.values.get("password") ?? ""
+    if std.crypto.ct_eq(hash_from(done, password, stored)?, stored) {
+        errors.insert("password", "Choose another password than the temporary one.")
+        return ProfileResult { errors }
+    }
+    row.values.insert("password", hash_from(done, password, "")?)
+    row.values.insert("temporary", "0")
+    let saved = a.schema.save("panel_accounts", row.id, row.revision, row.values)?
+    a.end_sessions(row.id)?
+    ProfileResult { session: open_session(a, saved, agent, now)? }
+}
+
+pub struct ProfileForm {
+    pub name: str
+    pub email: str
+    /// Leave the new password empty to keep the current one.
+    pub password: str = ""
+    pub confirmation: str = ""
+    /// Needed for a new email or password.
+    pub current: str = ""
+}
+
+pub struct ProfileResult {
+    /// Messages by field. Nothing was changed if there are any.
+    pub errors: Map<str, str> = []
+    /// The new session token after a password change, which ends every session
+    /// including the current one. Empty otherwise.
+    pub session: str = ""
+}
+
+pub fn Accounts.edit_profile(a: Accounts, who: SignedIn, form: ProfileForm, agent: str, now: i64, done: Vec<PasswordHash>) -> ProfileResult
+    needs { sql.Db, std.sys.Random } fails { marrow.Error, HashNeeded } {
+    let .Some(row) = a.schema.query("panel_accounts").find(who.account.id)? else { fail .Conflict }
+    let email = std.text.lower(form.email.trim())
+    let errors = account_errors(form.name, email, form.password)
+    if form.password != form.confirmation { errors.insert("confirmation", "The passwords do not match.") }
+    let sensitive = !form.password.is_empty() || row.values.lookup("email") != .Some(email.clone())
+    if sensitive && form.current.is_empty() { errors.insert("current", "Enter your current password.") }
+    if !errors.is_empty() { return ProfileResult { errors } }
+    if sensitive {
+        let subjects: Vec<(str, i64)> = [("account ${row.id}", 5)]
+        let wait = if done.is_empty() { begin_try(a, subjects, now)? } else { 0 }
+        if wait > 0 {
+            errors.insert("current", "Too many attempts. Please try again in $wait seconds.")
+            return ProfileResult { errors }
+        }
+        let stored = row.values.get("password") ?? ""
+        if !std.crypto.ct_eq(hash_from(done, form.current, stored)?, stored) {
+            errors.insert("current", "The password is incorrect.")
+            return ProfileResult { errors }
+        }
+        if !form.password.is_empty() { row.values.insert("password", hash_from(done, form.password, "")?) }
+        // After the last hash, or starting again would forgive twice.
+        forgive_try(a, subjects)?
+    }
+    row.values.insert("name", form.name.trim())
+    row.values.insert("email", email)
+    let saved = a.schema.save("panel_accounts", row.id, row.revision, row.values) catch {
+        marrow.Error.Taken => {
+            errors.insert("email", "Another account already uses this address.")
+            return ProfileResult { errors }
+        },
+        e => fail e,
+    }
+    if form.password.is_empty() { return ProfileResult {} }
+    a.end_sessions(row.id)?
+    ProfileResult { session: open_session(a, saved, agent, now)? }
+}

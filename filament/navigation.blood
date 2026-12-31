@@ -33,11 +33,11 @@ pub struct Page {
 }
 
 priv fn role_allowed(roles: Vec<str>, s: Session) -> bool {
-    roles.is_empty() || roles.contains(s.role)
+    roles.is_empty() || roles.contains(s.account.role)
 }
 
 priv fn reserved_slug(slug: str) -> bool {
-    slug == "search" || slug == "notifications" || slug == "theme"
+    slug is "search" | "notifications" | "theme" | "profile" | "password" | "users" || slug.starts_with("panel_")
 }
 
 priv fn known_roles(roles: Vec<str>) -> bool {
@@ -52,16 +52,17 @@ priv fn extras_valid(panel: Panel) -> bool {
     let slugs: Set<str> = Set.new()
     for r in panel.resources {
         let _ = slugs.insert(r.slug.clone())
+        if icon_shape(r.icon).is_empty() { return false }
         if !r.badge_key.is_empty() && !r.fields.any({ f => f.name == r.badge_key }) { return false }
     }
     for p in panel.pages {
         if !identifier(p.slug) || reserved_slug(p.slug) || !slugs.insert(p.slug.clone()) { return false }
-        if p.title.trim().is_empty() || !known_roles(p.roles) { return false }
+        if p.title.trim().is_empty() || !known_roles(p.roles) || icon_shape(p.icon).is_empty() { return false }
         if p.content.is_empty() && p.widgets.is_empty() { return false }
     }
     for list in [panel.links.clone(), panel.user_links.clone()] {
         for l in list {
-            if l.label.trim().is_empty() || !known_roles(l.roles) { return false }
+            if l.label.trim().is_empty() || !known_roles(l.roles) || icon_shape(l.icon).is_empty() { return false }
             if !web_address(l.url) && !(l.url.starts_with("/admin/") && !l.url.contains("\\")) { return false }
         }
     }
@@ -80,7 +81,7 @@ priv fn extras_valid(panel: Panel) -> bool {
 priv fn nav_badges(app: Application, s: Session) -> Map<str,u64> needs { sql.Db } fails { marrow.Error } {
     let badges: Map<str,u64> = []
     for r in app.panel.resources {
-        if (!r.nav_badge && r.badge_key.is_empty()) || !r.allowed(s) { continue }
+        if (!r.nav_badge && r.badge_key.is_empty()) || !r.offers(s, .List) { continue }
         let query = visible(app, r, s)
         if !r.badge_key.is_empty() { query = query.filter(r.badge_key, r.badge_value) }
         badges.insert(r.slug.clone(), query.count()?)
@@ -96,22 +97,16 @@ priv struct NavEntry {
 }
 
 priv fn nav_link(slug: str, label: str, symbol: str, active: str, count: Option<u64> = .None) -> str {
-    let current = if active == slug { " aria-current=\"page\"" } else { "" }
+    let (state, current) = if active == slug { (" fi-active", " aria-current=\"page\"") } else { ("", "") }
     let path = if slug == "" { "/admin" } else { "/admin/$slug" }
-    let badge = if count is .Some(n) { "<span class=\"navbadge\">$n</span>" } else { "" }
-    "<a href=\"$path\" class=\"navlink\"$current>${icon(symbol)}<span>${esc(label)}</span>$badge</a>"
-}
-
-priv fn outside_link(l: NavLink) -> str {
-    let away = if l.url.starts_with("/admin/") { "" } else { " target=\"_blank\" rel=\"noopener noreferrer\"" }
-    let hint = if away.is_empty() { "" } else { "<span class=\"fn-sr\"> (opens in a new tab)</span>" }
-    "<a href=\"${esc(l.url)}\" class=\"navlink\"$away>${icon(l.icon)}<span>${esc(l.label)}$hint</span></a>"
+    let badge = if count is .Some(n) { "<span class=\"fi-sidebar-item-badge-ctn\"><span class=\"fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400 fi-badge fi-size-md\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">$n</span></span></span></span>" } else { "" }
+    "<li class=\"fi-sidebar-item$state fi-sidebar-item-has-url\"><a href=\"$path\" class=\"fi-sidebar-item-btn\"$current>${icon(symbol, "lg", "fi-sidebar-item-icon")}<span class=\"fi-sidebar-item-label\">${esc(label)}</span>$badge</a></li>"
 }
 
 priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
     let entries: Vec<NavEntry> = []
     for r in panel.resources {
-        if !r.allowed(s) { continue }
+        if !r.offers(s, .List) { continue }
         let html = nav_link(r.slug, r.plural, r.icon, active, s.badges.lookup(r.slug))
         entries.push(NavEntry { slug: r.slug.clone(), html, group: r.group.clone(), sort: r.nav_sort })
     }
@@ -120,19 +115,25 @@ priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
         let html = nav_link(p.slug, p.title, p.icon, active)
         entries.push(NavEntry { slug: p.slug.clone(), html, group: p.group.clone(), sort: p.sort })
     }
+    if s.account.role == "Administrator" { entries.push(NavEntry { slug: "users", html: nav_link("users", "Users", "o-users", active), group: "", sort: 1000 }) }
     for l in panel.links {
         if !role_allowed(l.roles, s) { continue }
-        entries.push(NavEntry { slug: "", html: outside_link(l), group: l.group.clone(), sort: l.sort })
+        let (away, hint) = if l.url.starts_with("/admin/") { ("", "") } else {
+            (" target=\"_blank\" rel=\"noopener noreferrer\"", "<span class=\"fi-sr-only\"> (opens in a new tab)</span>")
+        }
+        let html = "<li class=\"fi-sidebar-item fi-sidebar-item-has-url\"><a href=\"${esc(l.url)}\" class=\"fi-sidebar-item-btn\"$away>${icon(l.icon, "lg", "fi-sidebar-item-icon")}<span class=\"fi-sidebar-item-label\">${esc(l.label)}$hint</span></a></li>"
+        entries.push(NavEntry { slug: "", html, group: l.group.clone(), sort: l.sort })
     }
     let groups = panel.groups.clone()
     for e in entries {
         if !e.group.is_empty() && !groups.any({ g => g.label == e.group }) { groups.push(NavGroup { label: e.group.clone() }) }
     }
     entries.sort_by_key { e => e.sort }
-    let nav = nav_link("", "Dashboard", "home", active)
+    let nav = "<ul class=\"fi-sidebar-nav-groups\"><li class=\"fi-sidebar-group${if active.is_empty() { " fi-active" } else { "" }}\"><ul class=\"fi-sidebar-group-items\">${nav_link("", "Dashboard", "home", active)}"
     for e in entries {
         if e.group.is_empty() { nav.push(e.html) }
     }
+    nav.push("</ul></li>")
     for g in groups {
         let links = ""
         let here = false
@@ -142,27 +143,45 @@ priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
             if !e.slug.is_empty() && e.slug == active { here = true }
         }
         if links.is_empty() { continue }
+        let state = if here { " fi-active" } else { "" }
+        let label = "<span class=\"fi-sidebar-group-label\">${esc(g.label)}</span>"
         if !g.collapsible {
-            nav.push("<div class=\"group\">${esc(g.label)}</div>$links")
+            nav.push("<li class=\"fi-sidebar-group$state\"><div class=\"fi-sidebar-group-btn\">$label</div><ul class=\"fi-sidebar-group-items\">$links</ul></li>")
             continue
         }
         let open = if here || !g.collapsed { " open" } else { "" }
-        nav.push("<details class=\"navgroup\"$open><summary class=\"group\">${esc(g.label)}${icon("down")}</summary>$links</details>")
+        nav.push("<li class=\"fi-sidebar-group$state fi-collapsible\"><details$open><summary class=\"fi-sidebar-group-btn\">$label<span class=\"fi-icon-btn fi-size-md fi-sidebar-group-collapse-btn\">${icon("m-chevron-up")}</span></summary><ul class=\"fi-sidebar-group-items\">$links</ul></details></li>")
     }
+    nav.push("</ul>")
     nav
 }
 
 priv fn user_menu(panel: Panel, s: Session) -> str {
-    let out = "<details class=\"user\"><summary class=\"account\"><span class=\"avatar\" aria-hidden=\"true\">${s.role[0..1]}</span><span class=\"fn-sr\">Account menu, signed in as </span><span>${esc(s.role)}</span></summary><div class=\"usermenu\"><p class=\"muted\">Signed in as <strong>${esc(s.role)}</strong></p>"
+    let initial = ""
+    let name = s.account.name
+    if !name.is_empty() { std.url.encode_component(mut initial, esc(std.text.upper(name[0..std.text.next_grapheme(name, 0)]))) }
+    let avatar = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2309090b'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-family='sans-serif' font-size='28' fill='%23fff'%3E$initial%3C/text%3E%3C/svg%3E"
+    let out = "<details class=\"fi-dropdown fi-user-menu\" data-menu><summary class=\"fi-dropdown-trigger\" aria-label=\"Account menu, signed in as ${esc(s.account.name)}\"><span class=\"fi-user-menu-trigger\"><img class=\"fi-avatar fi-circular fi-size-md fi-user-avatar\" src=\"$avatar\" alt=\"\"></span></summary>"
+    out.push("<div class=\"fi-dropdown-panel\"><div class=\"fi-dropdown-header\">${icon("m-user-circle")}<span>${esc(s.account.name)}<br>${esc(s.account.email)}</span></div>")
+    out.push("<div class=\"fi-dropdown-list\"><form method=\"post\" action=\"/admin/theme\" class=\"fi-theme-switcher\" role=\"group\" aria-label=\"Theme\">${hidden("csrf", s.csrf)}")
+    for choice in [("light", "Light", "m-sun"), ("dark", "Dark", "m-moon"), ("system", "System", "m-computer-desktop")] {
+        let (name, label, symbol) = choice
+        let (state, pressed) = if s.theme == name { (" fi-active", "true") } else { ("", "false") }
+        out.push("<button name=\"theme\" value=\"$name\" aria-label=\"$label\" title=\"$label\" aria-pressed=\"$pressed\" class=\"fi-theme-switcher-btn$state\">${icon(symbol)}</button>")
+    }
+    out.push("</form></div><div class=\"fi-dropdown-list\">")
+    for link in [("/admin/profile", "Profile", "m-user-circle"), ("/admin/profile#sessions", "Browser sessions", "m-computer-desktop")] {
+        let (url, label, symbol) = link
+        out.push("<a href=\"$url\" class=\"fi-dropdown-list-item\">${icon(symbol)}<span class=\"fi-dropdown-list-item-label\">$label</span></a>")
+    }
     for l in panel.user_links {
-        if role_allowed(l.roles, s) { out.push(outside_link(l)) }
+        if !role_allowed(l.roles, s) { continue }
+        let (away, hint) = if l.url.starts_with("/admin/") { ("", "") } else {
+            (" target=\"_blank\" rel=\"noopener noreferrer\"", "<span class=\"fi-sr-only\"> (opens in a new tab)</span>")
+        }
+        out.push("<a href=\"${esc(l.url)}\" class=\"fi-dropdown-list-item\"$away>${icon(l.icon)}<span class=\"fi-dropdown-list-item-label\">${esc(l.label)}$hint</span></a>")
     }
-    out.push("<form method=\"post\" action=\"/admin/theme\" class=\"themes\" aria-label=\"Theme\">${hidden("csrf", s.csrf)}")
-    for choice in ["light", "dark", "system"] {
-        let label = match choice { "light" => "Light", "dark" => "Dark", _ => "System" }
-        out.push("<button name=\"theme\" value=\"$choice\" aria-pressed=\"${if s.theme == choice { "true" } else { "false" }}\">$label</button>")
-    }
-    out.push("</form><form method=\"post\" action=\"/logout\">${hidden("csrf", s.csrf)}<button class=\"navlink exit\">${icon("logout")}<span>Sign out</span></button></form></div></details>")
+    out.push("<form method=\"post\" action=\"/logout\">${hidden("csrf", s.csrf)}<button class=\"fi-dropdown-list-item\">${icon("m-arrow-left-end-on-rectangle")}<span class=\"fi-dropdown-list-item-label\">Sign out</span></button></form></div></div></details>")
     out
 }
 

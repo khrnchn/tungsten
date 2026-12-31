@@ -34,8 +34,8 @@ test "stats use authorized rows only and omit absent resources" {
             chart("clients", "Also forbidden", "group"),
         ]
         let output = widgets(app, admin, items, FilterValues {})?
-        assert output.contains("<dd>2</dd>") && output.contains("RM 32,350") && output.contains("RM 32,050")
-        assert !output.contains("Forbidden") && !output.contains("forbidden") && !output.contains("fw-panels")
+        assert output.contains("stat-value\">2</div>") && output.contains("RM 32,350") && output.contains("RM 32,050")
+        assert !output.contains("Forbidden") && !output.contains("forbidden") && !output.contains("fi-wi-chart")
         app.panel.resources[0].scope_key = "status"
         app.panel.resources[0].scope_value = "Closed"
         assert widgets(app, panel_actor("Viewer"), items, FilterValues {})?.contains("RM -300")
@@ -57,7 +57,7 @@ test "widget charts and newest records retain meaningful escaped labels" {
         assert output.contains("<dt>Closed</dt><dd>2")
         assert output.contains("width:50.0%")
         assert !output.contains("<Open>")
-        assert output.contains("<small>&lt;Open&gt;</small>")
+        assert output.contains("&lt;Open&gt;")
         assert output.contains("Item &lt;8&gt;")
         assert std.text.count(output, "href=\"/admin/items/") == 5
         assert !output.contains("href=\"/admin/items/1\"")
@@ -71,7 +71,7 @@ test "widget empty states and unrepresentable sums" {
         let empty = table_of(widget_fields(), [])?
         let kinds: Vec<Widget> = [stat("items", "Total"), chart("items", "Groups", "status"), latest("items", "Latest", "title")]
         let no_rows = widgets(empty, admin, kinds, FilterValues {})?
-        assert no_rows.contains("<dd>0</dd>")
+        assert no_rows.contains("stat-value\">0</div>")
         assert std.text.count(no_rows, "No records yet") == 2
         let totals: Vec<Widget> = [stat("items", "Amount").sum("amount", "RM ")]
         let huge = table_of(widget_fields(), [widget_record(1, "", "79228162514264337593543950335"), widget_record(2, "", "1")])?

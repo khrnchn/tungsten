@@ -1,111 +1,150 @@
 namespace filament
 
-priv fn icon(name: str) -> str {
-    let d = match name {
-        "home" => "M3 10l9-7 9 7v10H3z M9 20v-7h6v7",
-        "projects" => "M3 7h18v13H3z M3 7V4h6l3 3 M3 11h18",
-        "clients" => "M15 21v-2a5 5 0 0 0-5-5H8a5 5 0 0 0-5 5v2 M9 3a4 4 0 1 0 .01 0 M16 4a4 4 0 0 1 0 7 M17 14a5 5 0 0 1 4 5v2",
-        "tasks" => "M9 5H4v16h16V5h-5 M9 3h6v4H9z M8 13l3 3 5-5",
-        "search" => "M10 3a7 7 0 1 0 .01 0 M15 15l6 6",
-        "logout" => "M10 4H4v16h6 M9 12h12 M16 7l5 5-5 5",
-        "plus" => "M12 5v14 M5 12h14",
-        "bell" => "M6 17V10a6 6 0 0 1 12 0v7l2 2H4z M10 22h4",
-        "down" => "M6 9l6 6 6-6",
-        "up" => "M6 15l6-6 6 6",
-        "filter" => "M4 5h16l-6.5 7.5V19l-3-1.5v-5z",
-        "columns" => "M4 5h16v14H4z M9.5 5v14 M14.5 5v14",
-        "external" => "M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6",
-        "page" => "M6 3h8l5 5v13H6z M14 3v5h5 M9 13h7 M9 17h7",
-        "menu" => "M3 6h18 M3 12h18 M3 18h18",
-        _ => "M4 5h16 M4 12h16 M4 19h16",
+/// The Heroicon that a name stands for. Settings for navigation and columns use the short names.
+priv fn icon_key(name: str) -> str {
+    match name {
+        "list" => "o-rectangle-stack",
+        "home" => "o-home",
+        "projects" => "o-folder",
+        "clients" => "o-users",
+        "tasks" => "o-clipboard-document-check",
+        "page" => "o-document-text",
+        "external" => "o-arrow-top-right-on-square",
+        "check" => "o-check-circle",
+        "x" => "o-x-circle",
+        "clock" => "o-clock",
+        "pencil" => "o-pencil",
+        "star" => "o-star",
+        "flag" => "o-flag",
+        "warning" => "o-exclamation-triangle",
+        "info" => "o-information-circle",
+        "lock" => "o-lock-closed",
+        "eye" => "o-eye",
+        "archive" => "o-archive-box",
+        "bolt" => "o-bolt",
+        "pause" => "o-pause-circle",
+        "up" => "o-arrow-up",
+        "down" => "o-arrow-down",
+        "minus" => "o-minus-circle",
+        _ => name.clone(),
     }
-    "<svg aria-hidden=\"true\" width=\"19\" height=\"19\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"$d\"/></svg>"
 }
 
-priv fn theme() -> str {
-    r#"
-:root{color-scheme:light dark;--ink:light-dark(#18181b,#f4f4f5);--muted:light-dark(#64646e,#acacb6);--line:light-dark(#e4e4e7,#37373e);--card:light-dark(#fff,#1d1d22);--bg:light-dark(#fafafa,#141417);--accent:light-dark(#b45309,#fbbf24);--danger:light-dark(#be123c,#fda4af);--soft:light-dark(#fff4db,#382c17);--hover:light-dark(#f4f4f5,#29292e);--brand:#fbbf24;--on-brand:#321d04;--brand-hover:#f5b512;--brand-line:#eaae23;--shadow:0 1px 2px light-dark(#18181b09,transparent)}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
-h1,h2,h3,p{margin:0}h1{font-size:28px;line-height:1.25;letter-spacing:-.035em;overflow-wrap:anywhere}h2{font-size:17px;letter-spacing:-.02em}h3{font-size:14px}
-a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
-button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}a,button,input,select,textarea,summary{outline-offset:3px}
-:focus-visible{outline:2px solid var(--accent)}svg{flex:none;vertical-align:middle}form{margin:0}
-.skip{position:fixed;top:-99px;left:12px;background:var(--card);padding:10px;z-index:5}.skip:focus{top:3px}
-.top{background:var(--card);height:65px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:18px;padding:0 30px;position:sticky;top:0;z-index:3}
-.brand{display:flex;align-items:center;gap:10px;font-weight:750;letter-spacing:-.035em;font-size:19px;color:var(--ink);text-decoration:none!important}
-.mark{display:inline-grid;place-items:center;width:30px;height:32px;background:var(--brand);color:var(--on-brand);border-radius:9px}
-.search{display:flex;gap:8px;align-items:center;border:1px solid var(--line);background:var(--bg);padding:7px 11px;border-radius:9px;width:min(32vw,330px);color:var(--muted);margin-left:auto}
-.search input{outline:none;border:0;background:none;width:100%;min-width:0;color:var(--ink);padding:0}.search:focus-within{border-color:var(--accent)}
-.account{display:flex;gap:9px;align-items:center;font-size:13px;font-weight:550}
-.avatar{display:grid;place-items:center;border-radius:50%;width:32px;height:32px;background:var(--soft);color:var(--accent);font-weight:700}
-.bell{position:relative;color:var(--muted);border-radius:7px;padding:7px}.bell:hover{background:var(--hover);color:var(--ink)}.bell .navbadge{position:absolute;top:-3px;left:20px}
-.navbadge{margin-left:auto;min-width:20px;text-align:center;border-radius:99px;padding:0 7px;font-size:11.5px;line-height:19px;font-weight:650;background:var(--soft);color:var(--accent)}
-.user{position:relative}.user summary{cursor:pointer;list-style:none;border-radius:9px;padding:3px}.user summary::-webkit-details-marker{display:none}.user summary:hover{background:var(--hover)}
-.usermenu{position:absolute;right:0;top:calc(100% + 9px);width:240px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 40px #0002;padding:10px}.usermenu>p{padding:4px 14px 8px}
-.exit{border:0;background:none;width:100%;text-align:left;margin:0}
-.themes{display:flex;gap:3px;border:1px solid var(--line);border-radius:9px;padding:3px;margin:8px 4px}.themes button{flex:1;border:0;border-radius:6px;background:none;padding:6px 4px;font-size:13px;color:var(--muted)}.themes button:hover{background:var(--hover)}.themes [aria-pressed=true]{background:var(--soft);color:var(--accent);font-weight:650}
-.layout{display:grid;grid-template-columns:225px minmax(0,1fr);max-width:1640px;margin:0 auto;gap:32px;padding:32px 36px 68px 20px}
-.side{position:sticky;top:90px;align-self:start;max-height:calc(100vh - 110px);overflow:auto}
-.navlink{display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:9px;color:var(--ink);font-weight:530;margin-bottom:3px}
-.navlink:hover{background:var(--hover);text-decoration:none}.navlink[aria-current]{background:var(--soft);color:var(--accent);font-weight:650}
-.navlink>span:not(.navbadge){min-width:0;overflow-wrap:anywhere}
-.group{font-size:12px;color:var(--muted);font-weight:600;padding:23px 14px 7px}
-summary.group{cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;border-radius:9px}summary.group::-webkit-details-marker{display:none}summary.group svg{width:14px;height:14px}.navgroup:not([open]) summary svg{transform:rotate(-90deg)}
-.mobile{display:none}main{min-width:0}.head,.controls,.horizontal{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.head{justify-content:space-between;margin:0 0 22px;gap:16px}.head>div{min-width:0}.crumbs{margin-bottom:10px;color:var(--muted);font-size:13px}.crumbs a{color:inherit}
-.btn{border:1px solid var(--line);border-radius:9px;box-shadow:var(--shadow);font-size:14px;line-height:20px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 14px;background:var(--card);color:var(--ink)}
-.btn:hover{background:var(--hover);text-decoration:none}.btn.primary{background:var(--brand);border-color:var(--brand-line);color:var(--on-brand)}.btn.primary:hover{background:var(--brand-hover)}.btn.red{color:var(--danger)}.btn.red:hover{border-color:var(--danger)}
-.card,.notice{border-radius:13px;border:1px solid var(--line);background:var(--card);box-shadow:var(--shadow);padding:22px;margin-bottom:20px;overflow-wrap:anywhere}
-.card h2{margin-bottom:14px}.card .controls{margin-top:20px}.notice{padding:13px 17px;border-left:4px solid var(--accent)}.notice.bad{color:var(--danger);border-color:var(--danger)}.muted{color:var(--muted)}
-.item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 0;border-top:1px solid var(--line);flex-wrap:wrap}
-.item>*{min-width:0;overflow-wrap:anywhere}.item:last-child{padding-bottom:0}.item .controls{margin:0}
-.auth{display:grid;min-height:95vh;place-items:center;padding:20px}.auth .card{width:min(100%,400px);padding:32px}.auth .brand{margin-bottom:32px}.auth h1{font-size:24px;margin-bottom:10px}
-.auth label{display:block;font-weight:600;margin:20px 0 6px}.auth input{display:block;width:100%;border-radius:8px;background:var(--bg);border:1px solid var(--line);padding:10px 12px}.auth button{margin-top:20px;width:100%}.auth [role=alert]{color:var(--danger);margin-top:10px}
-@media(max-width:940px){.layout{display:block;padding:24px 18px}.side{display:none}.mobile{display:block}.mobile summary{cursor:pointer;list-style:none;padding:7px}.mobile summary::-webkit-details-marker{display:none}.mobile nav{position:absolute;left:10px;top:58px;width:min(280px,90vw);max-height:78vh;background:var(--card);border:1px solid var(--line);box-shadow:0 10px 40px #0002;padding:14px;border-radius:12px;overflow:auto}.top{padding:0 16px;gap:10px}.account span:last-child{display:none}.search{width:min(38vw,300px)}}
-@media(max-width:590px){.layout{padding:21px 12px}.top{padding:0 8px;gap:6px}.search{flex:1;min-width:0;padding:7px}.search input{font-size:16px}.top .brand span:last-child{display:none}.card{padding:15px}.head{gap:12px}h1{font-size:24px}.btn{min-height:40px}.controls{gap:7px}.crumbs{margin-bottom:6px}}
-"#
+/// The drawing of a Heroicon, or nothing for an unknown name. The prefix picks the set:
+/// `o-` outlined, `m-` mini, `c-` micro.
+priv fn icon_shape(name: str) -> str {
+    match icon_key(name) {
+        "o-home" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="m2.25 12 8.954-8.955c.44-.439 1.152-.439 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75M8.25 21h8.25"/>"#,
+        "o-rectangle-stack" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M6 6.878V6a2.25 2.25 0 0 1 2.25-2.25h7.5A2.25 2.25 0 0 1 18 6v.878m-12 0c.235-.083.487-.128.75-.128h10.5c.263 0 .515.045.75.128m-12 0A2.25 2.25 0 0 0 4.5 9v.878m13.5-3A2.25 2.25 0 0 1 19.5 9v.878m0 0a2.246 2.246 0 0 0-.75-.128H5.25c-.263 0-.515.045-.75.128m15 0A2.25 2.25 0 0 1 21 12v6a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 18v-6c0-.98.626-1.813 1.5-2.122"/>"#,
+        "o-folder" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z"/>"#,
+        "o-users" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 0 0 2.625.372 9.337 9.337 0 0 0 4.121-.952 4.125 4.125 0 0 0-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 0 1 8.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0 1 11.964-3.07M12 6.375a3.375 3.375 0 1 1-6.75 0 3.375 3.375 0 0 1 6.75 0Zm8.25 2.25a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z"/>"#,
+        "o-clipboard-document-check" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M11.35 3.836c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 0 0 .75-.75 2.25 2.25 0 0 0-.1-.664m-5.8 0A2.251 2.251 0 0 1 13.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m8.9-4.414c.376.023.75.05 1.124.08 1.131.094 1.976 1.057 1.976 2.192V16.5A2.25 2.25 0 0 1 18 18.75h-2.25m-7.5-10.5H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V18.75m-7.5-10.5h6.375c.621 0 1.125.504 1.125 1.125v9.375m-8.25-3 1.5 1.5 3-3.75"/>"#,
+        "o-document-text" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"/>"#,
+        "o-arrow-top-right-on-square" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"/>"#,
+        "o-banknotes" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18.75a60.07 60.07 0 0 1 15.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 0 1 3 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75 0 0 0-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 0 1-1.125-1.125V15m1.5 1.5v-.75A.75.75 0 0 0 3 15h-.75M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm3 0h.008v.008H18V10.5Zm-12 0h.008v.008H6V10.5Z"/>"#,
+        "o-bars-3" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/>"#,
+        "o-x-mark" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/>"#,
+        "o-bell" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 0 0 5.454-1.31A8.967 8.967 0 0 1 18 9.75V9A6 6 0 0 0 6 9v.75a8.967 8.967 0 0 1-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 0 1-5.714 0m5.714 0a3 3 0 1 1-5.714 0"/>"#,
+        "o-bell-slash" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M9.143 17.082a24.248 24.248 0 0 0 3.844.148m-3.844-.148a23.856 23.856 0 0 1-5.455-1.31 8.964 8.964 0 0 0 2.3-5.542m3.155 6.852a3 3 0 0 0 5.667 1.97m1.965-2.277L21 21m-4.225-4.225a23.81 23.81 0 0 0 3.536-1.003A8.967 8.967 0 0 1 18 9.75V9A6 6 0 0 0 6.53 6.53m10.245 10.245L6.53 6.53M3 3l3.53 3.53"/>"#,
+        "o-check-circle" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/>"#,
+        "o-exclamation-circle" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z"/>"#,
+        "o-x-circle" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="m9.75 9.75 4.5 4.5m0-4.5-4.5 4.5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/>"#,
+        "m-magnifying-glass" => r#"<path fill-rule="evenodd" d="M9 3.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM2 9a7 7 0 1 1 12.452 4.391l3.328 3.329a.75.75 0 1 1-1.06 1.06l-3.329-3.328A7 7 0 0 1 2 9Z" clip-rule="evenodd"/>"#,
+        "m-chevron-up" => r#"<path fill-rule="evenodd" d="M9.47 6.47a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 1 1-1.06 1.06L10 8.06l-3.72 3.72a.75.75 0 0 1-1.06-1.06l4.25-4.25Z" clip-rule="evenodd"/>"#,
+        "m-chevron-right" => r#"<path fill-rule="evenodd" d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd"/>"#,
+        "m-chevron-down" => r#"<path fill-rule="evenodd" d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd"/>"#,
+        "m-x-mark" => r#"<path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z"/>"#,
+        "m-funnel" => r#"<path fill-rule="evenodd" d="M2.628 1.601C5.028 1.206 7.49 1 10 1s4.973.206 7.372.601a.75.75 0 0 1 .628.74v2.288a2.25 2.25 0 0 1-.659 1.59l-4.682 4.683a2.25 2.25 0 0 0-.659 1.59v3.037c0 .684-.31 1.33-.844 1.757l-1.937 1.55A.75.75 0 0 1 8 18.25v-5.757a2.25 2.25 0 0 0-.659-1.591L2.659 6.22A2.25 2.25 0 0 1 2 4.629V2.34a.75.75 0 0 1 .628-.74Z" clip-rule="evenodd"/>"#,
+        "m-view-columns" => r#"<path d="M14 17h2.75A2.25 2.25 0 0 0 19 14.75v-9.5A2.25 2.25 0 0 0 16.75 3H14v14ZM12.5 3h-5v14h5V3ZM3.25 3H6v14H3.25A2.25 2.25 0 0 1 1 14.75v-9.5A2.25 2.25 0 0 1 3.25 3Z"/>"#,
+        "m-user-circle" => r#"<path fill-rule="evenodd" d="M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-5.5-2.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM10 12a5.99 5.99 0 0 0-4.793 2.39A6.483 6.483 0 0 0 10 16.5a6.483 6.483 0 0 0 4.793-2.11A5.99 5.99 0 0 0 10 12Z" clip-rule="evenodd"/>"#,
+        "m-sun" => r#"<path d="M10 2a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 10 2ZM10 15a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 10 15ZM10 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM15.657 5.404a.75.75 0 1 0-1.06-1.06l-1.061 1.06a.75.75 0 0 0 1.06 1.06l1.06-1.06ZM6.464 14.596a.75.75 0 1 0-1.06-1.06l-1.06 1.06a.75.75 0 0 0 1.06 1.06l1.06-1.06ZM18 10a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 18 10ZM5 10a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 5 10ZM14.596 15.657a.75.75 0 0 0 1.06-1.06l-1.06-1.061a.75.75 0 1 0-1.06 1.06l1.06 1.06ZM5.404 6.464a.75.75 0 0 0 1.06-1.06l-1.06-1.06a.75.75 0 1 0-1.061 1.06l1.06 1.06Z"/>"#,
+        "m-moon" => r#"<path fill-rule="evenodd" d="M7.455 2.004a.75.75 0 0 1 .26.77 7 7 0 0 0 9.958 7.967.75.75 0 0 1 1.067.853A8.5 8.5 0 1 1 6.647 1.921a.75.75 0 0 1 .808.083Z" clip-rule="evenodd"/>"#,
+        "m-computer-desktop" => r#"<path fill-rule="evenodd" d="M2 4.25A2.25 2.25 0 0 1 4.25 2h11.5A2.25 2.25 0 0 1 18 4.25v8.5A2.25 2.25 0 0 1 15.75 15h-3.105a3.501 3.501 0 0 0 1.1 1.677A.75.75 0 0 1 13.26 18H6.74a.75.75 0 0 1-.484-1.323A3.501 3.501 0 0 0 7.355 15H4.25A2.25 2.25 0 0 1 2 12.75v-8.5Zm1.5 0a.75.75 0 0 1 .75-.75h11.5a.75.75 0 0 1 .75.75v7.5a.75.75 0 0 1-.75.75H4.25a.75.75 0 0 1-.75-.75v-7.5Z" clip-rule="evenodd"/>"#,
+        "m-arrow-left-end-on-rectangle" => r#"<path fill-rule="evenodd" d="M3 4.25A2.25 2.25 0 0 1 5.25 2h5.5A2.25 2.25 0 0 1 13 4.25v2a.75.75 0 0 1-1.5 0v-2a.75.75 0 0 0-.75-.75h-5.5a.75.75 0 0 0-.75.75v11.5c0 .414.336.75.75.75h5.5a.75.75 0 0 0 .75-.75v-2a.75.75 0 0 1 1.5 0v2A2.25 2.25 0 0 1 10.75 18h-5.5A2.25 2.25 0 0 1 3 15.75V4.25Z" clip-rule="evenodd"/><path fill-rule="evenodd" d="M19 10a.75.75 0 0 0-.75-.75H8.704l1.048-.943a.75.75 0 1 0-1.004-1.114l-2.5 2.25a.75.75 0 0 0 0 1.114l2.5 2.25a.75.75 0 1 0 1.004-1.114l-1.048-.943h9.546A.75.75 0 0 0 19 10Z" clip-rule="evenodd"/>"#,
+        "m-arrow-trending-up" => r#"<path fill-rule="evenodd" d="M12.577 4.878a.75.75 0 0 1 .919-.53l4.78 1.281a.75.75 0 0 1 .531.919l-1.281 4.78a.75.75 0 0 1-1.449-.387l.81-3.022a19.407 19.407 0 0 0-5.594 5.203.75.75 0 0 1-1.139.093L7 10.06l-4.72 4.72a.75.75 0 0 1-1.06-1.061l5.25-5.25a.75.75 0 0 1 1.06 0l3.074 3.073a20.923 20.923 0 0 1 5.545-4.931l-3.042-.815a.75.75 0 0 1-.53-.919Z" clip-rule="evenodd"/>"#,
+        "m-arrow-trending-down" => r#"<path fill-rule="evenodd" d="M1.22 5.222a.75.75 0 0 1 1.06 0L7 9.942l3.768-3.769a.75.75 0 0 1 1.113.058 20.908 20.908 0 0 1 3.813 7.254l1.574-2.727a.75.75 0 0 1 1.3.75l-2.475 4.286a.75.75 0 0 1-1.025.275l-4.287-2.475a.75.75 0 0 1 .75-1.3l2.71 1.565a19.422 19.422 0 0 0-3.013-6.024L7.53 11.533a.75.75 0 0 1-1.06 0l-5.25-5.25a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd"/>"#,
+        "m-chevron-left" => r#"<path fill-rule="evenodd" d="M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z" clip-rule="evenodd"/>"#,
+        "m-rectangle-stack" => r#"<path d="M5.127 3.502 5.25 3.5h9.5c.041 0 .082 0 .123.002A2.251 2.251 0 0 0 12.75 2h-5.5a2.25 2.25 0 0 0-2.123 1.502ZM1 10.25A2.25 2.25 0 0 1 3.25 8h13.5A2.25 2.25 0 0 1 19 10.25v5.5A2.25 2.25 0 0 1 16.75 18H3.25A2.25 2.25 0 0 1 1 15.75v-5.5ZM3.25 6.5c-.04 0-.082 0-.123.002A2.25 2.25 0 0 1 5.25 5h9.5c.98 0 1.814.627 2.123 1.502a3.819 3.819 0 0 0-.123-.002H3.25Z"/>"#,
+        "m-trash" => r#"<path fill-rule="evenodd" d="M8.75 1A2.75 2.75 0 0 0 6 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75 0 1 0 .23 1.482l.149-.022.841 10.518A2.75 2.75 0 0 0 7.596 19h4.807a2.75 2.75 0 0 0 2.742-2.53l.841-10.52.149.023a.75.75 0 0 0 .23-1.482A41.03 41.03 0 0 0 14 4.193V3.75A2.75 2.75 0 0 0 11.25 1h-2.5ZM10 4c.84 0 1.673.025 2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25v.325C8.327 4.025 9.16 4 10 4ZM8.58 7.72a.75.75 0 0 0-1.5.06l.3 7.5a.75.75 0 1 0 1.5-.06l-.3-7.5Zm4.34.06a.75.75 0 1 0-1.5-.06l-.3 7.5a.75.75 0 1 0 1.5.06l.3-7.5Z" clip-rule="evenodd"/>"#,
+        "c-check" => r#"<path fill-rule="evenodd" d="M12.416 3.376a.75.75 0 0 1 .208 1.04l-5 7.5a.75.75 0 0 1-1.154.114l-3-3a.75.75 0 0 1 1.06-1.06l2.353 2.353 4.493-6.74a.75.75 0 0 1 1.04-.207Z" clip-rule="evenodd"/>"#,
+        "c-pencil-square" => r#"<path d="M13.488 2.513a1.75 1.75 0 0 0-2.475 0L6.75 6.774a2.75 2.75 0 0 0-.596.892l-.848 2.047a.75.75 0 0 0 .98.98l2.047-.848a2.75 2.75 0 0 0 .892-.596l4.261-4.262a1.75 1.75 0 0 0 0-2.474Z"/><path d="M4.75 3.5c-.69 0-1.25.56-1.25 1.25v6.5c0 .69.56 1.25 1.25 1.25h6.5c.69 0 1.25-.56 1.25-1.25V9A.75.75 0 0 1 14 9v2.25A2.75 2.75 0 0 1 11.25 14h-6.5A2.75 2.75 0 0 1 2 11.25v-6.5A2.75 2.75 0 0 1 4.75 2H7a.75.75 0 0 1 0 1.5H4.75Z"/>"#,
+        "c-eye" => r#"<path d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z"/><path fill-rule="evenodd" d="M1.38 8.28a.87.87 0 0 1 0-.566 7.003 7.003 0 0 1 13.238.006.87.87 0 0 1 0 .566A7.003 7.003 0 0 1 1.379 8.28ZM11 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" clip-rule="evenodd"/>"#,
+        "o-clock" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/>"#,
+        "o-pencil" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L6.832 19.82a4.5 4.5 0 0 1-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 0 1 1.13-1.897L16.863 4.487Zm0 0L19.5 7.125"/>"#,
+        "o-star" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z"/>"#,
+        "o-flag" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M3 3v1.5M3 21v-6m0 0 2.77-.693a9 9 0 0 1 6.208.682l.108.054a9 9 0 0 0 6.086.71l3.114-.732a48.524 48.524 0 0 1-.005-10.499l-3.11.732a9 9 0 0 1-6.085-.711l-.108-.054a9 9 0 0 0-6.208-.682L3 4.5M3 15V4.5"/>"#,
+        "o-exclamation-triangle" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z"/>"#,
+        "o-information-circle" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z"/>"#,
+        "o-lock-closed" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"/>"#,
+        "o-eye" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>"#,
+        "o-archive-box" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="m20.25 7.5-.625 10.632a2.25 2.25 0 0 1-2.247 2.118H6.622a2.25 2.25 0 0 1-2.247-2.118L3.75 7.5M10 11.25h4M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125Z"/>"#,
+        "o-bolt" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="m3.75 13.5 10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z"/>"#,
+        "o-pause-circle" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M14.25 9v6m-4.5 0V9M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/>"#,
+        "o-arrow-up" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M4.5 10.5 12 3m0 0 7.5 7.5M12 3v18"/>"#,
+        "o-arrow-down" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 13.5 12 21m0 0-7.5-7.5M12 21V3"/>"#,
+        "o-minus-circle" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M15 12H9m12 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/>"#,
+        "o-trash" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0"/>"#,
+        "m-arrow-up" => r#"<path fill-rule="evenodd" d="M10 17a.75.75 0 0 1-.75-.75V5.612L5.29 9.77a.75.75 0 0 1-1.08-1.04l5.25-5.5a.75.75 0 0 1 1.08 0l5.25 5.5a.75.75 0 1 1-1.08 1.04l-3.96-4.158V16.25A.75.75 0 0 1 10 17Z" clip-rule="evenodd"/>"#,
+        _ => "",
+    }
 }
 
-priv fn document(title: str, body: str, theme_name: str, accent: str) -> str {
-    let page = "<!doctype html><html lang=\"en\" data-theme=\"${esc(theme_name)}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><script src=\"/panel.js\"></script><title>${esc(title)}</title><style>"
-    page.push(theme())
-    page.push(accent_css(accent))
-    page.push(notification_css())
-    page.push(form_css())
-    page.push(table_css())
-    page.push(widget_css())
-    page.push(action_css())
-    page.push(chart_css())
-    page.push(control_css())
-    page.push("</style></head><body>$body</body></html>")
+/// An icon in Filament's markup. `size` is xs, sm, md, lg or xl.
+priv fn icon(name: str, size: str = "md", class: str = "") -> str {
+    let key = icon_key(name)
+    let shape = icon_shape(name)
+    let paint = if key.starts_with("o-") { "fill=\"none\" viewBox=\"0 0 24 24\" stroke-width=\"1.5\" stroke=\"currentColor\"" }
+        else if key.starts_with("m-") { "fill=\"currentColor\" viewBox=\"0 0 20 20\"" }
+        else if key.starts_with("c-") { "fill=\"currentColor\" viewBox=\"0 0 16 16\"" }
+        else { "fill=\"currentColor\" viewBox=\"0 0 24 24\"" }
+    let extra = if class.is_empty() { "" } else { " $class" }
+    "<svg class=\"fi-icon fi-size-$size$extra\" xmlns=\"http://www.w3.org/2000/svg\" $paint aria-hidden=\"true\" data-slot=\"icon\">$shape</svg>"
+}
+
+priv fn document(title: str, class: str, body: str, theme_name: str, accent: str) -> str {
+    let mode = if theme_name == "dark" { "fi dark" } else { "fi" }
+    let page = "<!doctype html><html lang=\"en\" dir=\"ltr\" class=\"$mode\" data-theme=\"${esc(theme_name)}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><script src=\"/panel.js\"></script><title>${esc(title)}</title>"
+    page.push("<link rel=\"stylesheet\" href=\"/filament.css\"><style>${palette_css()}${accent_css(accent)}${control_css()}</style></head>")
+    page.push("<body class=\"fi-body fi-panel-admin$class\">$body</body></html>")
     page
-}
-
-priv fn brand(name: str) -> str {
-    "<a class=\"brand\" href=\"/admin\" aria-label=\"${esc(name)}\"><span class=\"mark\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M7 4h14l-3 4H6zm-1 6h11l-3 4H5zm-1 6h6l-6 5H4z\"/></svg></span><span>${esc(name)}</span></a>"
-}
-
-priv fn login_screen(panel: Panel, theme_name: str, error: str) -> str {
-    let warning = if error.is_empty() { "" } else { "<p role=\"alert\">${esc(error)}</p>" }
-    document("Sign in · ${panel.brand}", "<main class=\"auth\"><section class=\"card\">${brand(panel.brand)}<h1>Sign in to your panel</h1><p class=\"muted\">Use the local access key from your server terminal.</p>$warning<form method=\"post\" action=\"/login\"><input type=\"hidden\" autocomplete=\"username\" value=\"Panel\"><label for=\"key\">Access key</label><input id=\"key\" type=\"password\" name=\"key\" autofocus required autocomplete=\"current-password\"><button class=\"btn primary\">Sign in</button></form></section></main>", theme_name, panel.accent)
 }
 
 priv fn hidden(name: str, value: str) -> str {
     "<input type=\"hidden\" name=\"${esc(name)}\" value=\"${esc(value)}\">"
 }
 
-priv fn shell(panel: Panel, s: Session, active: str, title: str, controls: str, content: str) -> str {
-    let nav = nav_menu(panel, s, active)
-    let out = "<a class=\"skip\" href=\"#main\">Skip to content</a><header class=\"top\"><details class=\"mobile\"><summary aria-label=\"Navigation\">${icon("menu")}</summary><nav>$nav</nav></details>${brand(panel.brand)}"
-    out.push("<form class=\"search\" action=\"/admin/search\" role=\"search\">${icon("search")}<input type=\"search\" aria-label=\"Search all resources\" name=\"q\" placeholder=\"Search\" required></form>")
-    let unread = if s.unread > 0 { "<span class=\"navbadge\">${s.unread}<span class=\"fn-sr\"> unread</span></span>" } else { "" }
-    out.push("<a class=\"bell\" href=\"/admin/notifications\"><span class=\"fn-sr\">Notifications</span>${icon("bell")}$unread</a>${user_menu(panel, s)}</header>")
-    out.push("<div class=\"layout\"><nav aria-label=\"Main\" class=\"side\">$nav</nav><main id=\"main\"><div class=\"head\"><div>")
-    if panel.resource(active) is .Some(r) && title != r.plural {
-        out.push("<div class=\"crumbs\"><a href=\"${r.base()}\">${esc(r.plural)}</a> /</div>")
+// `trail` lists the breadcrumbs after the resource as (label, URL). The page itself comes last, without a URL.
+priv fn shell(panel: Panel, s: Session, active: str, title: str, controls: str, content: str, trail: Vec<(str, str)> = []) -> str {
+    let brand = "<div class=\"fi-logo\">${esc(panel.brand)}</div>"
+    let out = "<a href=\"#main\" class=\"fi-skip-link fi-sr-only\">Skip to content</a><div class=\"fi-topbar-ctn\"><nav aria-label=\"Top\" class=\"fi-topbar\">"
+    out.push("<a href=\"#fi-main-sidebar\" aria-label=\"Open sidebar\" class=\"fi-icon-btn fi-size-md fi-topbar-open-sidebar-btn\" data-sidebar=\"open\">${icon("o-bars-3", "lg")}</a>")
+    out.push("<div class=\"fi-topbar-start\"><a href=\"/admin\">$brand</a></div><div class=\"fi-topbar-end\">")
+    out.push("<div class=\"fi-global-search-ctn\"><form class=\"fi-global-search\" action=\"/admin/search\" role=\"search\"><div class=\"fi-global-search-field\"><label class=\"fi-sr-only\" for=\"fi-global-search-input\">Global search</label><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-inline\">${icon("m-magnifying-glass")}</div><div class=\"fi-input-wrp-content-ctn\"><input id=\"fi-global-search-input\" type=\"search\" name=\"q\" class=\"fi-input fi-input-has-inline-prefix\" placeholder=\"Search\" autocomplete=\"off\" maxlength=\"1000\" required></div></div></div></form></div>")
+    let unread = if s.unread == 0 { "" } else {
+        "<div class=\"fi-icon-btn-badge-ctn\"><span class=\"fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400 fi-badge fi-size-xs\">${s.unread}<span class=\"fi-sr-only\"> unread</span></span></div>"
     }
-    out.push("<h1>${esc(title)}</h1></div><div class=\"controls\">$controls</div></div>${flash_html(s.flash)}$content</main></div>")
-    document("$title · ${panel.brand}", out, s.theme, panel.accent)
+    out.push("<a href=\"/admin/notifications\" class=\"fi-icon-btn fi-size-md fi-topbar-database-notifications-btn\" data-inbox><span class=\"fi-sr-only\">Notifications</span>${icon("o-bell", "lg")}$unread</a>")
+    out.push("${user_menu(panel, s)}</div></nav></div><div class=\"fi-layout\"><a href=\"#main\" aria-label=\"Close sidebar\" tabindex=\"-1\" class=\"fi-sidebar-close-overlay\" data-sidebar=\"close\"></a>")
+    out.push("<div id=\"fi-main-sidebar\" class=\"fi-sidebar fi-main-sidebar\"><div class=\"fi-sidebar-header-ctn\"><header class=\"fi-sidebar-header\"><div class=\"fi-sidebar-header-logo-ctn\"><a href=\"/admin\">$brand</a></div></header></div><nav aria-label=\"Main\" class=\"fi-sidebar-nav\">${nav_menu(panel, s, active)}</nav></div>")
+    out.push("<div class=\"fi-main-ctn\" style=\"display:flex;opacity:1\"><main id=\"main\" class=\"fi-main fi-width-7xl\" tabindex=\"-1\">${flash_html(s.flash)}<div class=\"fi-page\"><div class=\"fi-page-header-main-ctn\">")
+    let crumbs = ""
+    if panel.resource(active) is .Some(r) {
+        crumbs = "<nav aria-label=\"Breadcrumbs\" class=\"fi-breadcrumbs\"><ol class=\"fi-breadcrumbs-list\"><li class=\"fi-breadcrumbs-item\"><a href=\"${r.base()}\" class=\"fi-breadcrumbs-item-label\">${esc(r.plural)}</a></li>"
+        let steps = trail.clone()
+        if steps.is_empty() { steps.push((title.clone(), "")) }
+        for step in steps {
+            let (label, url) = step
+            let link = if url.is_empty() { "<span aria-current=\"page\" class=\"fi-breadcrumbs-item-label\">${esc(label)}</span>" }
+                else { "<a href=\"${esc(url)}\" class=\"fi-breadcrumbs-item-label\">${esc(label)}</a>" }
+            crumbs.push("<li class=\"fi-breadcrumbs-item\">${icon("m-chevron-right", "md", "fi-breadcrumbs-item-separator fi-ltr")}$link</li>")
+        }
+        crumbs.push("</ol></nav>")
+    }
+    let kind = if crumbs.is_empty() { "fi-header" } else { "fi-header fi-header-has-breadcrumbs" }
+    let actions = if controls.is_empty() { "" } else { "<div class=\"fi-header-actions-ctn\"><div class=\"fi-ac fi-align-start\">$controls</div></div>" }
+    out.push("<header class=\"$kind\"><div>$crumbs<h1 class=\"fi-header-heading\">${esc(title)}</h1></div>$actions</header>")
+    out.push("<div class=\"fi-page-main\"><div class=\"fi-page-content\">$content</div></div></div></div></main></div></div>")
+    // The slide-over that the script fills with the notifications page.
+    out.push("<template data-inbox-template><dialog aria-label=\"Notifications\" class=\"fi-modal fi-modal-slide-over fi-modal-slide-over-from-end fi-modal-open fi-modal-has-sticky-header fi-no-database\"><div class=\"fi-modal-close-overlay\"></div><div class=\"fi-modal-window-ctn\"><div class=\"fi-modal-window fi-modal-window-has-close-btn fi-width-md\" tabindex=\"-1\" autofocus><div class=\"fi-modal-header\"><button type=\"button\" aria-label=\"Close\" title=\"Close\" class=\"fi-icon-btn fi-size-lg fi-modal-close-btn\" data-close>${icon("m-x-mark", "lg")}</button><div><h2 class=\"fi-modal-heading\">Notifications</h2></div></div><div class=\"fi-modal-content\"></div></div></div></dialog></template>")
+    document("$title - ${panel.brand}", " fi-body-has-navigation fi-body-has-topbar", out, s.theme, panel.accent)
 }

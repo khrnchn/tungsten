@@ -1,0 +1,115 @@
+namespace filament
+
+test "sessions survive a restart and the file holds no password or token" {
+    provide { std.sys.Host } {
+        let folder = "/tmp/tungsten-test-${std.sys.Clock.wall()}"
+        std.sys.Fs.make_dir_all(folder)?
+        let path = "$folder/panel.db"
+        let (token, device) = provide { sql.sqlite.Open(path, .{}) } { enter(accounts_fixture()?, "ana@example.com", 1000)? }
+        let csrf = provide { sql.sqlite.Open(path, .{}) } {
+            let who = Accounts.start()?.session(token, 1001)?.get()?
+            assert who.account.name == "Ana" && who.csrf.len() == 64
+            who.csrf.clone()
+        }
+        let bytes: Vec<u8> = []
+        for file in std.sys.Fs.list(folder)? { bytes.append_move(std.sys.Fs.read("$folder/${file.name}")?) }
+        // The email and the hash prove that the search would find the others.
+        for (text, expected) in [("ana@example.com", true), (digest(token), true), (token, false), (device, false), (csrf, false), (OWNER_PASSWORD, false)] {
+            assert (std.bytes.find(bytes, 0, bytes.len(), std.bytes.of_str(text)) < bytes.len()) == expected
+        }
+        std.sys.Fs.remove_tree(folder)?
+    }
+}
+
+test "a session expires for good and invented tokens open nothing" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let (token, _) = enter(a, "ana@example.com", 1000)?
+        assert a.session(token, 1000 + SESSION_AGE - 1)?.is_some()
+        // Use does not extend it.
+        assert a.session(token, 1000 + SESSION_AGE)?.is_none()
+        assert a.open_sessions(1, 1000 + SESSION_AGE)?.is_empty()
+        for wrong in ["", " ", digest(token), token[0..63].clone(), "0".repeat(64)] {
+            assert a.session(wrong, 1000)?.is_none()
+        }
+        // The next sign-in clears it away, so a clock set back cannot revive it.
+        let _ = enter(a, "ana@example.com", 1000 + SESSION_AGE)?
+        assert a.session(token, 1000)?.is_none()
+    }
+}
+
+test "an ended session cannot be used again" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let ben = add_account(a, "Ben", "Editor")?
+        let tokens: Vec<str> = []
+        for i in 0..4 {
+            let (token, _) = enter(a, "ana@example.com", 1000 + i.to_i64())?
+            tokens.push(token)
+        }
+        let (other, _) = enter(a, "ben@example.com", 1000)?
+        a.sign_out(tokens[0])?
+        a.sign_out(tokens[0])?
+        a.sign_out("")?
+        assert a.session(tokens[0], 1010)?.is_none()
+        let list = a.open_sessions(1, 1010)?
+        assert list.len() == 3 && list[0].seen == 1003 && list[0].agent == "Firefox/140"
+        // Only the owner can end a session by its ID.
+        a.end_session(ben, list[0].id)?
+        assert a.session(tokens[3], 1010)?.is_some()
+        a.end_session(1, list[0].id)?
+        assert a.session(tokens[3], 1010)?.is_none() && a.session(tokens[2], 1010)?.is_some()
+        a.end_sessions(1, list[1].id)?
+        assert a.session(tokens[1], 1010)?.is_none() && a.session(tokens[2], 1010)?.is_some()
+        a.end_sessions(1)?
+        assert a.session(tokens[2], 1010)?.is_none() && a.session(other, 1010)?.is_some()
+        // Signing in again on the same browser ends its earlier session.
+        let sent = Credentials { email: "ben@example.com", password: OWNER_PASSWORD, session: other.clone() }
+        assert sign_in(a, sent, 1010)? is .Open { .. }
+        assert a.session(other, 1010)?.is_none() && a.open_sessions(ben, 1010)?.len() == 1
+    }
+}
+
+test "a session follows its account: role, password and removal" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let ben = add_account(a, "Ben", "Editor")?
+        let (token, _) = enter(a, "ben@example.com", 1000)?
+        let r = Resource { slug: "posts", singular: "post", plural: "Posts", title: "title", fields: [field("title", "Title", "text")], columns: [] }
+        assert r.default_policy().offers((a.session(token, 1000)?.get()?).account, .Edit)
+        a.set_role(ben, "Viewer")?
+        assert a.session(token, 1000)?.is_none()
+        let (viewing, _) = enter(a, "ben@example.com", 1000)?
+        token = viewing
+        assert !r.default_policy().offers((a.session(token, 1000)?.get()?).account, .Edit)
+        // A changed password alone is enough, even while the row still exists.
+        let row = a.schema.query("panel_accounts").find(ben)?.get()?
+        let kept = row.values.get("password") ?? ""
+        row.values.insert("password", "$kept ")
+        row = a.schema.save("panel_accounts", ben, row.revision, row.values)?
+        assert a.session(token, 1000)?.is_none() && a.open_sessions(ben, 1000)?.len() == 1
+        row.values.insert("password", kept)
+        row = a.schema.save("panel_accounts", ben, row.revision, row.values)?
+        assert a.session(token, 1000)?.is_some()
+        a.schema.trash("panel_accounts", [row])?
+        assert a.session(token, 1000)?.is_none()
+        assert attempt(a, "ben@example.com", OWNER_PASSWORD, 1000)? is .Refused
+    }
+}
+
+test "activity is noted once a minute and old sessions make room" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let (token, _) = enter(a, "ana@example.com", 1000)?
+        let _ = a.session(token, 1059)?
+        assert a.open_sessions(1, 1059)?[0].seen == 1000
+        let first = a.session(token, 1060)?.get()?
+        assert a.open_sessions(1, 1060)?[0].seen == 1060
+        assert (a.session(token, 1061)?.get()?).csrf == first.csrf
+        let row = a.schema.query("panel_accounts").find(1)?.get()?
+        let long = "é".repeat(300)
+        for _ in 0..SESSIONS_PER_ACCOUNT { let _ = open_session(a, row, long, 1100)? }
+        assert a.open_sessions(1, 1100)?.len() == SESSIONS_PER_ACCOUNT && a.session(token, 1100)?.is_none()
+        assert a.open_sessions(1, 1100)?[0].agent.len() == 400
+    }
+}

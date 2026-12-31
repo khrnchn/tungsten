@@ -227,18 +227,18 @@ priv fn chart_summary(w: Widget, kind: str, data: ChartData) -> str {
 
 priv fn chart_table(w: Widget, data: ChartData) -> str {
     let heading = if data.interval is .Some(i) { match i { .Day => "Day", .Month => "Month", .Year => "Year" } } else { "Group" }
-    let out = "<details class=\"fw-data\"><summary>Show data<span class=\"fn-sr\"> for ${esc(w.label)}</span></summary><div tabindex=\"0\" role=\"region\" aria-label=\"${esc(w.label)} data\"><table><thead><tr><th scope=\"col\">$heading</th><th scope=\"col\">Value</th></tr></thead><tbody>"
+    let out = "<div class=\"fi-wi-chart-assistive-content fi-sr-only\"><table><caption>${esc(w.label)}</caption><thead><tr><th scope=\"col\">$heading</th><th scope=\"col\">Value</th></tr></thead><tbody>"
     for p in data.points {
         out.push("<tr><th scope=\"row\">${esc(p.label)}</th><td>${esc(widget_number(w, p.value))}</td></tr>")
     }
-    out.push("</tbody></table></div></details>")
+    out.push("</tbody></table></div>")
     out
 }
 
 // The drawing stretches to any width. Strokes keep their pixel size and all text
 // is HTML around it, so nothing is distorted or shrinks on a phone.
 priv fn plot_html(w: Widget, data: ChartData) -> str {
-    let .Some(axis) = chart_axis(data.points) else { return "<p class=\"fw-none\">The values are too large to draw.</p>${chart_table(w, data)}" }
+    let .Some(axis) = chart_axis(data.points) else { return "${widget_none("The values are too large to draw.")}${chart_table(w, data)}" }
     let n = data.points.len()
     let bars = w.kind is .Bar
     let height = axis.high - axis.low
@@ -248,57 +248,52 @@ priv fn plot_html(w: Widget, data: ChartData) -> str {
     let scale = ""
     for tick in axis.ticks {
         let y = tenths(1000.0 * (axis.high - tick.to_f64()) / height)
-        let tone = if tick.is_zero() { " class=\"fw-zero\"" } else { "" }
-        grid.push("<path$tone d=\"M0 ${y}H1000\"/>")
+        grid.push("<path d=\"M0 ${y}H1000\"/>")
         let percent = tenths(100.0 * (axis.high - tick.to_f64()) / height)
         scale.push("<span style=\"top:$percent%\">${esc(tick_label(w, axis, tick))}</span>")
     }
     let line = ""
     let marks = ""
     let hits = ""
-    let caps = ""
     for i in 0..n {
         let p = data.points[i]
         let x = if bars || n == 1 { (i.to_f64() + 0.5) * slot } else { 1000.0 * i.to_f64() / (n - 1).to_f64() }
         let y = 1000.0 * (axis.high - p.value.to_f64()) / height
         if bars {
-            if !p.value.is_zero() { marks.push("<path d=\"M${tenths(x)} ${tenths(zero)}V${tenths(y)}\"/>") }
-            if w.amount.is_empty() && n <= 12 {
-                caps.push("<span style=\"left:${tenths(x / 10.0)}%;top:${tenths(y / 10.0)}%\">${widget_number(w, p.value)}</span>")
-            }
+            // Chart.js gives a bar 72% of its slot and leaves the side on the axis open.
+            if !p.value.is_zero() { marks.push("<path d=\"M${tenths(x - slot * 0.36)} ${tenths(zero)}V${tenths(y)}H${tenths(x + slot * 0.36)}V${tenths(zero)}\"/>") }
         } else {
             line.push("${if i == 0 { "M" } else { "L" }}${tenths(x)} ${tenths(y)}")
-            if n <= 31 || i == n - 1 { marks.push("<path d=\"M${tenths(x)} ${tenths(y)}h0\"/>") }
+            marks.push("<path d=\"M${tenths(x)} ${tenths(y)}h0\"/>")
         }
         let left = std.f64.max(x - slot / 2.0, 0.0)
         let width = std.f64.min(x + slot / 2.0, 1000.0) - left
         hits.push("<rect x=\"${tenths(left)}\" y=\"0\" width=\"${tenths(width)}\" height=\"1000\"><title>${esc(p.label)}: ${esc(widget_number(w, p.value))}</title></rect>")
     }
-    // The plot is at least 230 pixels wide, so bars this thick never touch.
-    let thick = std.num.clamp(200 / n, 2, 24)
     let kind = if bars { "Bar chart" } else { "Line chart" }
-    let out = "<div class=\"fw-plot\"><div class=\"fw-scale\" aria-hidden=\"true\">$scale<i>${esc(tick_label(w, axis, axis.ticks[axis.ticks.len() - 1]))}</i><i>${esc(tick_label(w, axis, axis.ticks[0]))}</i></div>"
-    out.push("<div class=\"fw-area\"><svg role=\"img\" aria-label=\"${esc(chart_summary(w, kind, data))}\" viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\"><g class=\"fw-lines\">$grid</g>")
-    if bars { out.push("<g class=\"fw-bars\" style=\"stroke-width:${thick}px\">$marks</g>") }
-    else { out.push("<path class=\"fw-line\" d=\"$line\"/><g class=\"fw-ring\">$marks</g><g class=\"fw-dots\">$marks</g>") }
-    out.push("<g class=\"fw-hits\">$hits</g></svg>")
-    if !caps.is_empty() { out.push("<div class=\"fw-caps\" aria-hidden=\"true\">$caps</div>") }
-    out.push("</div><div class=\"${if bars && data.interval.is_none() { if n > 5 { "fw-under fw-many" } else { "fw-under" } } else { "fw-names" }}\" aria-hidden=\"true\">")
+    let out = "<div class=\"fi-wi-chart-frame fi-wi-chart-canvas-ctn fi-wi-chart-frame-no-aspect-ratio fi-color fi-color-primary\" data-chart-type=\"${if bars { "bar" } else { "line" }}\"><div class=\"chart-plot\"><div class=\"chart-scale fi-wi-chart-text-color\" aria-hidden=\"true\">$scale<i>${esc(tick_label(w, axis, axis.ticks[axis.ticks.len() - 1]))}</i><i>${esc(tick_label(w, axis, axis.ticks[0]))}</i></div>"
+    out.push("<div class=\"chart-area\"><svg role=\"img\" aria-label=\"${esc(chart_summary(w, kind, data))}\" viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\"><g class=\"chart-lines fi-wi-chart-grid-color\">$grid</g>")
+    if bars { out.push("<g class=\"chart-fill fi-wi-chart-bg-color\">$marks</g><g class=\"chart-line fi-wi-chart-border-color\">$marks</g>") }
+    else { out.push("<path class=\"chart-line fi-wi-chart-border-color\" d=\"$line\"/><g class=\"chart-dots fi-wi-chart-border-color\">$marks</g>") }
+    out.push("<g class=\"chart-hits\">$hits</g></svg>")
+    out.push("</div><div class=\"fi-wi-chart-text-color ${if bars && data.interval.is_none() { if n > 5 { "chart-under chart-many" } else { "chart-under" } } else { "chart-names" }}\" aria-hidden=\"true\">")
     if bars && data.interval.is_none() {
         for p in data.points { out.push("<span title=\"${esc(p.label)}\">${esc(p.label)}</span>") }
     } else {
-        // Labels sit under their own point. Three dates or four
-        // months fit on a phone.
-        let shown = std.num.min(n, if n % 3 == 1 && data.interval != .Some(.Day) { 4 } else { 3 })
-        for i in 0..shown {
-            let at = if shown == 1 { 0 } else { i * (n - 1) / (shown - 1) }
-            let x = if bars || n == 1 { 100.0 * (at.to_f64() + 0.5) / n.to_f64() } else { 100.0 * at.to_f64() / (n - 1).to_f64() }
+        // Up to twelve labels fit on a wide chart. A narrow one keeps three or four of them.
+        let few = std.num.min(n, if n % 3 == 1 && data.interval != .Some(.Day) { 4 } else { 3 })
+        let kept: Vec<u64> = []
+        for i in 0..few { kept.push(if few == 1 { 0 } else { i * (n - 1) / (few - 1) }) }
+        for i in 0..n {
+            if n > 12 && !kept.contains(i) { continue }
+            let x = if bars || n == 1 { 100.0 * (i.to_f64() + 0.5) / n.to_f64() } else { 100.0 * i.to_f64() / (n - 1).to_f64() }
+            let class = if kept.contains(i) { "" } else { " class=\"chart-wide\"" }
             // Labels near an edge line up with it instead of running past it.
-            let place = if x < 9.0 { "left:0" } else if x > 91.0 { "right:0" } else { "left:${tenths(x)}%;transform:translateX(-50%)" }
-            out.push("<span style=\"$place\">${esc(data.points[at].label)}</span>")
+            let place = if x < 4.0 { "left:0" } else if x > 96.0 { "right:0" } else { "left:${tenths(x)}%;transform:translateX(-50%)" }
+            out.push("<span$class style=\"$place\">${esc(data.points[i].label)}</span>")
         }
     }
-    out.push("</div></div>")
+    out.push("</div><div class=\"chart-legend fi-wi-chart-text-color\" aria-hidden=\"true\"><span><i class=\"chart-key\"></i>${esc(w.label)}</span></div></div></div>")
     out.push(chart_table(w, data))
     out
 }
@@ -308,12 +303,13 @@ priv fn plot_html(w: Widget, data: ChartData) -> str {
 priv fn doughnut_html(w: Widget, data: ChartData, names: Vec<str>) -> str {
     let total = decimal.Decimal.ZERO
     for p in data.points {
-        if p.value.is_negative() { return "<p class=\"fw-none\">A doughnut cannot show negative values.</p>${chart_table(w, data)}" }
-        total = total.checked_add(p.value) ?? { return "<p class=\"fw-none\">Unavailable: the total is too large.</p>" }
+        if p.value.is_negative() { return "${widget_none("A doughnut cannot show negative values.")}${chart_table(w, data)}" }
+        total = total.checked_add(p.value) ?? { return widget_none("Unavailable: the total is too large.") }
     }
-    if total.is_zero() { return "<p class=\"fw-none\">Every value is zero.</p>${chart_table(w, data)}" }
+    if total.is_zero() { return "${widget_none("Every value is zero.")}${chart_table(w, data)}" }
     let ring = ""
     let rows = ""
+    let legend = ""
     let start = 0.0
     for i in 0..data.points.len() {
         let p = data.points[i]
@@ -325,14 +321,15 @@ priv fn doughnut_html(w: Widget, data: ChartData, names: Vec<str>) -> str {
         let percent = tenths(share)
         if share > 0.0 {
             // The circumference is 100. A short gap separates neighbours.
-            let gap = if share > 1.5 && share < 99.9 { 0.7 } else { 0.0 }
-            ring.push("<circle class=\"fw-c$color\" cx=\"21\" cy=\"21\" r=\"15.9155\" stroke-dasharray=\"${hundredths(share - gap)} ${hundredths(100.0 - share + gap)}\" stroke-dashoffset=\"${hundredths(0.0 - start)}\"><title>${esc(p.label)}: ${esc(widget_number(w, p.value))} ($percent%)</title></circle>")
+            let gap = if share > 1.5 && share < 99.9 { 0.4 } else { 0.0 }
+            ring.push("<circle class=\"chart-c$color\" cx=\"21\" cy=\"21\" r=\"15.9155\" stroke-dasharray=\"${hundredths(share - gap)} ${hundredths(100.0 - share + gap)}\" stroke-dashoffset=\"${hundredths(0.0 - start)}\"><title>${esc(p.label)}: ${esc(widget_number(w, p.value))} ($percent%)</title></circle>")
         }
         start += share
-        rows.push("<tr><th scope=\"row\"><i class=\"fw-c$color\"></i>${esc(p.label)}</th><td>${esc(widget_number(w, p.value))}</td><td>$percent%</td></tr>")
+        legend.push("<span><i class=\"chart-key chart-c$color\"></i>${esc(p.label)}</span>")
+        rows.push("<tr><th scope=\"row\">${esc(p.label)}</th><td>${esc(widget_number(w, p.value))}</td><td>$percent%</td></tr>")
     }
-    let out = "<div class=\"fw-round\"><svg role=\"img\" aria-label=\"${esc(chart_summary(w, "Doughnut chart", data))}\" viewBox=\"0 0 42 42\"><g transform=\"rotate(-90 21 21)\">$ring</g></svg>"
-    out.push("<table><caption class=\"fn-sr\">${esc(w.label)}</caption><thead class=\"fn-sr\"><tr><th scope=\"col\">Group</th><th scope=\"col\">Value</th><th scope=\"col\">Share</th></tr></thead><tbody>$rows</tbody>")
+    let out = "<div class=\"fi-wi-chart-frame fi-wi-chart-canvas-ctn fi-wi-chart-frame-no-aspect-ratio fi-color fi-color-primary\" data-chart-type=\"doughnut\"><div class=\"chart-round\"><svg role=\"img\" aria-label=\"${esc(chart_summary(w, "Doughnut chart", data))}\" viewBox=\"0 0 42 42\"><g transform=\"rotate(-90 21 21)\">$ring</g></svg><div class=\"chart-legend fi-wi-chart-text-color\" aria-hidden=\"true\">$legend</div></div></div>"
+    out.push("<div class=\"fi-wi-chart-assistive-content fi-sr-only\"><table><caption>${esc(w.label)}</caption><thead><tr><th scope=\"col\">Group</th><th scope=\"col\">Value</th><th scope=\"col\">Share</th></tr></thead><tbody>$rows</tbody>")
     out.push("<tfoot><tr><th scope=\"row\">Total</th><td>${esc(widget_number(w, total))}</td><td></td></tr></tfoot></table></div>")
     out
 }
@@ -352,9 +349,9 @@ priv fn chart_html(w: Widget, rows: Vec<marrow.Record>, all: Vec<marrow.Record>)
         fold_points(mut data, 12)
     }
     if w.kind is .Doughnut { fold_points(mut data, CHART_SLICES) }
-    let note = if data.skipped == 0 { "" } else { "<p class=\"fw-note\">${data.skipped} without a valid date, not shown.</p>" }
-    if !data.problem.is_empty() { return "<p class=\"fw-none\">${esc(data.problem)}</p>" }
-    if data.points.is_empty() { return "<p class=\"fw-none\">No records yet</p>$note" }
+    let note = if data.skipped == 0 { "" } else { "<p class=\"fi-section-header-description\">${data.skipped} without a valid date, not shown.</p>" }
+    if !data.problem.is_empty() { return widget_none(data.problem) }
+    if data.points.is_empty() { return "${widget_none("No records yet")}$note" }
     if w.kind is .Doughnut {
         let names: Vec<str> = []
         for p in category_points(Widget { amount: "", ..w.clone() }, all).points { names.push(p.label.clone()) }
@@ -366,16 +363,17 @@ priv fn chart_html(w: Widget, rows: Vec<marrow.Record>, all: Vec<marrow.Record>)
 priv fn trend_html(w: Widget, rows: Vec<marrow.Record>) -> str {
     let data = dated_points(Widget { key: w.trend_key.clone(), ..w.clone() }, rows, .Month)
     let n = data.points.len()
-    if !data.problem.is_empty() || n == 0 { return "<dd class=\"fw-trend\">No trend available</dd>" }
+    if !data.problem.is_empty() || n == 0 { return "<div class=\"fi-wi-stats-overview-stat-description\"><span>No trend available</span></div></div>" }
     let last = data.points[n - 1]
-    if n == 1 { return "<dd class=\"fw-trend\">All in ${last.label}</dd>" }
+    if n == 1 { return "<div class=\"fi-wi-stats-overview-stat-description\"><span>All in ${last.label}</span></div></div>" }
     let before = data.points[n - 2]
     let text = "Unavailable"
+    let symbol = ""
     if (try last.value.checked_sub(before.value)).ok() is .Some(change) {
         let size = esc(widget_number(w, if change.is_negative() { change.neg() } else { change }))
         text = if change.is_zero() { "No change in ${last.label} from ${before.label}" }
-            else if change.is_negative() { "<span aria-hidden=\"true\">↓</span> Down $size in ${last.label} from ${before.label}" }
-            else { "<span aria-hidden=\"true\">↑</span> Up $size in ${last.label} from ${before.label}" }
+            else { "${if change.is_negative() { "Down" } else { "Up" }} $size in ${last.label} from ${before.label}" }
+        if !change.is_zero() { symbol = icon(if change.is_negative() { "m-arrow-trending-down" } else { "m-arrow-trending-up" }) }
     }
     let first = if n > 12 { n - 12 } else { 0 }
     let shown: Vec<ChartPoint> = []
@@ -384,54 +382,22 @@ priv fn trend_html(w: Widget, rows: Vec<marrow.Record>) -> str {
         shown.push(data.points[i].clone())
         spoken.push("${data.points[i].label} ${widget_number(w, data.points[i].value)}")
     }
-    let .Some(axis) = chart_axis(shown) else { return "<dd class=\"fw-trend\">$text</dd>" }
-    let line = ""
+    let .Some(axis) = chart_axis(shown) else { return "<div class=\"fi-wi-stats-overview-stat-description\"><span>$text</span>$symbol</div></div>" }
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
     for i in 0..shown.len() {
-        let x = 1000.0 * i.to_f64() / (shown.len() - 1).to_f64()
-        let y = 1000.0 * (axis.high - shown[i].value.to_f64()) / (axis.high - axis.low)
-        line.push("${if i == 0 { "M" } else { "L" }}${tenths(x)} ${tenths(y)}")
+        xs.push(1000.0 * i.to_f64() / (shown.len() - 1).to_f64())
+        ys.push(1000.0 * (axis.high - shown[i].value.to_f64()) / (axis.high - axis.low))
+    }
+    // Curves with a tension of 0.5, whose control points stay inside the chart.
+    let line = "M${tenths(xs[0])} ${tenths(ys[0])}"
+    for i in 1..shown.len() {
+        let from = if i > 1 { ys[i] - ys[i - 2] } else { 0.0 }
+        let to = if i + 1 < shown.len() { ys[i + 1] - ys[i - 1] } else { 0.0 }
+        let step = xs[i] - xs[i - 1]
+        line.push("C${tenths(xs[i - 1] + step / 2.0)} ${tenths(std.f64.clamp(ys[i - 1] + from / 4.0, 0.0, 1000.0))} ${tenths(xs[i] - step / 2.0)} ${tenths(std.f64.clamp(ys[i] - to / 4.0, 0.0, 1000.0))} ${tenths(xs[i])} ${tenths(ys[i])}")
     }
     let label = std.text.join(spoken, ", ")
-    "<dd class=\"fw-trend\">$text</dd><dd class=\"fw-spark\"><svg role=\"img\" aria-label=\"Trend: ${esc(label)}\" viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\"><path class=\"fw-line\" d=\"$line\"/></svg></dd>"
+    "<div class=\"fi-wi-stats-overview-stat-description\"><span>$text</span>$symbol</div></div><div class=\"fi-wi-stats-overview-stat-chart\"><svg role=\"img\" aria-label=\"Trend: ${esc(label)}\" viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\"><path class=\"chart-fill fi-wi-stats-overview-stat-chart-bg-color\" d=\"${line}V1000H0Z\"/><path class=\"chart-line fi-wi-stats-overview-stat-chart-border-color\" d=\"$line\"/></svg></div>"
 }
 
-priv fn chart_css() -> str {
-    r#"
-.fw-plot{display:grid;grid-template:minmax(12.5rem,1fr) auto/auto minmax(0,1fr);gap:.5rem .6rem;padding:1.5rem 1.4rem .8rem;font-size:.78rem;color:var(--muted);flex:1}
-.fw-scale{position:relative;text-align:right}.fw-scale i{display:block;visibility:hidden;height:0;font-style:normal;white-space:nowrap}
-.fw-scale span{position:absolute;right:0;transform:translateY(-50%);line-height:1;white-space:nowrap}
-.fw-area{position:relative}.fw-area svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
-.fw-area path,.fw-spark path{vector-effect:non-scaling-stroke;fill:none}
-.fw-lines{stroke:var(--line);stroke-width:1px}.fw-lines .fw-zero{stroke:color-mix(in srgb,var(--muted) 60%,var(--line))}
-.fw-line{stroke:var(--accent);stroke-width:2px;stroke-linejoin:round;stroke-linecap:round}
-.fw-ring{stroke:var(--card);stroke-width:11px;stroke-linecap:round}.fw-dots{stroke:var(--accent);stroke-width:7px;stroke-linecap:round}
-.fw-bars{stroke:var(--accent)}.fw-hits{fill:transparent}.fw-hits rect:hover{fill:color-mix(in srgb,var(--muted) 12%,transparent)}
-.fw-caps span{position:absolute;transform:translate(-50%,-115%);color:var(--ink);font-weight:600;line-height:1.1;pointer-events:none}
-.fw-names{grid-column:2;position:relative;height:1.3em;line-height:1.3}.fw-names span{position:absolute;white-space:nowrap}
-.fw-under{grid-column:2;display:flex;gap:.3rem;line-height:1.3}.fw-under span{flex:1 1 0;min-width:0;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fw-data{padding:0 1.4rem 1rem;font-size:.84rem}.fw-data summary{cursor:pointer;color:var(--muted);width:max-content}
-.fw-data>div{max-height:15rem;overflow:auto;margin-top:.5rem}
-.fw-data table,.fw-round table,.fw-rows table{width:100%;border-collapse:collapse}.fw-data td,.fw-round td{text-align:right;white-space:nowrap}
-.fw-data th,.fw-round th{text-align:left;font-weight:500}.fw-data th,.fw-data td,.fw-round th,.fw-round td{padding:.32rem .3rem;border-top:1px solid var(--line)}
-.fw-data thead th{border:0;color:var(--muted)}.fw-data thead th:last-child{text-align:right}
-.fw-round{display:flex;flex-wrap:wrap;gap:1.3rem;align-items:center;padding:1.4rem;flex:1;font-size:.86rem}
-.fw-round svg{width:10rem;margin:auto}.fw-round table{flex:1 1 13rem;width:auto}.fw-round tbody tr:first-child>*{border-top:0}
-.fw-round td:last-child{color:var(--muted);padding-left:.6rem}.fw-round tfoot{font-weight:640}.fw-round tfoot th{font-weight:640}
-.fw-round circle{fill:none;stroke:var(--c);stroke-width:6}.fw-round i{display:inline-block;width:.65rem;height:.65rem;border-radius:3px;background:var(--c);margin-right:.55rem}
-.fw-c1{--c:light-dark(#257de0,#338ced)}.fw-c2{--c:light-dark(#f47230,#e76624)}.fw-c3{--c:light-dark(#00b894,#00a888)}.fw-c4{--c:light-dark(#f2a600,#d28e05)}
-.fw-c5{--c:light-dark(#ee7fac,#e24d8b)}.fw-c6{--c:light-dark(#008a17,#0aac23)}.fw-c7{--c:light-dark(#6a4ce2,#9887ef)}.fw-c8{--c:light-dark(#ec4647,#eb6263)}
-.fw-note{padding:0 1.4rem 1rem;font-size:.8rem;color:var(--muted)}
-.fw-intro{padding-top:1rem;padding-bottom:0}
-.fw-stat .fw-about,.fw-stat .fw-trend{font-size:.83rem;font-weight:500;letter-spacing:0;line-height:1.45;color:var(--muted);margin-top:.5rem}
-.fw-stat .fw-spark{height:2.1rem;margin-top:.7rem}.fw-spark svg{width:100%;height:100%;overflow:visible;display:block}
-.fw-rows{overflow-x:auto;font-size:.88rem}.fw-rows th,.fw-rows td{padding:.75rem .7rem;text-align:left;border-top:1px solid var(--line);vertical-align:top}
-.fw-rows thead th{border:0;font-size:.8rem;color:var(--muted);font-weight:600;white-space:nowrap}.fw-rows tr>:first-child{padding-left:1.4rem}.fw-rows tr>:last-child{padding-right:1.4rem}
-.fw-rows td{white-space:nowrap}.fw-rows td:first-child{white-space:normal;overflow-wrap:break-word;min-width:9rem}.fw-rows .ft-number{text-align:right}
-.fw-tag{font-size:.75rem;font-weight:600;color:var(--accent);background:var(--soft);border-radius:99px;padding:.05rem .55rem;margin-left:auto;white-space:nowrap}
-.fw-filter{display:flex;flex-wrap:wrap;gap:.9rem;align-items:flex-end}.fw-filter label{display:grid;gap:.3rem;font-size:.84rem;font-weight:600;flex:0 1 12rem;min-width:0}
-.fw-filter input,.fw-filter select{width:100%;min-width:0;height:2.45rem;border-radius:9px;border:1px solid var(--line);background:var(--bg);padding:0 .7rem;font-weight:400;font-size:.9rem}
-.fw-cols{grid-template-columns:repeat(12,minmax(0,1fr))}.fw-cols>*{grid-column:span var(--span)}
-@media(max-width:1180px){.fw-cols>*{grid-column:span 12}.fw-cols>.fw-half{grid-column:span 6}}
-@media(max-width:640px){.fw-many span{writing-mode:vertical-rl;max-height:7.5rem;margin:auto;margin-top:0;flex:none}.fw-many{justify-content:space-around;gap:0}.fw-cols>.fw-half{grid-column:span 12}.fw-plot,.fw-round{padding:1.2rem 1.1rem .8rem}.fw-data,.fw-note{padding:0 1.1rem 1rem}.fw-filter label{flex:1 1 9rem}.fw-filter input,.fw-filter select{font-size:16px}}
-"#
-}

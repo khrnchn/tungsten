@@ -31,16 +31,37 @@ cd tungsten
 make run
 ```
 
-Open <http://127.0.0.1:8789/admin> and sign in with the admin key printed in the terminal. The demo data goes to `.build/panel.db`. Delete that file to start again.
+Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one account per role and prints their passwords in the terminal, once. They go with the demo data in `.build/panel.db`. Delete that file to start again with new ones.
 
 | Variable | What it sets |
 | --- | --- |
-| `FILAMENT_ADMIN_KEY` | Administrator key. A new one is made on every run if this is empty |
-| `FILAMENT_EDITOR_KEY` | Editor key. Editors can create and edit, but not delete |
-| `FILAMENT_VIEWER_KEY` | Viewer key. Viewers can only read |
+| `FILAMENT_ADMIN_KEY` | Setup key for the first administrator, see below. One is made up and printed if this is empty |
 | `FILAMENT_PORT` | Port, 8789 by default |
 | `FILAMENT_DATA` | Path of the SQLite database |
-| `FILAMENT_SEED` | Set to `0` to start without demo data |
+| `FILAMENT_SEED` | Set to `0` to start without demo data and demo accounts |
+
+## Accounts and roles
+
+A database without accounts asks for its first administrator. Only someone with the setup key from the terminal can create it, and the key does nothing after that.
+
+| Role | What it may do |
+| --- | --- |
+| Administrator | Everything, including the Users page |
+| Editor | Read, create and edit |
+| Viewer | Read |
+
+Administrators create and disable accounts on the Users page. They set roles there, and temporary passwords that must be changed at the next sign-in. The last active administrator cannot be disabled or given another role. Everyone can change their own name, email and password in their profile, and sign out their other browsers.
+
+A resource can replace these rules with its own policy. This one lets editors delete tasks, but only finished ones:
+
+```blood
+policy: .Some(policy().allow_all("Administrator")
+    .allow("Editor", [.List, .View, .Create, .Edit, .Delete])
+    .when("Editor", .Delete, "status", .Is("Done"))
+    .allow("Viewer", [.List, .View])),
+```
+
+Use `.only("Editor", "owner", .Me)` to show people nothing but records that hold their own account ID.
 
 ## A resource
 
@@ -73,20 +94,21 @@ app.schema.query("projects").filter("status", "Active").between("budget", "5000"
 - **Tables:** search, sort, filters, grouping, totals, inline editing, column types, paging and CSV export
 - **Forms:** tabs, sections, repeaters, tags, multi-selects, markdown, fields that depend on other fields, and validation on the server
 - **Actions:** custom actions that ask for input, bulk actions, replicate and CSV import
-- **Resources:** relation tables with attach and detach, trash and restore, and access per role
+- **Resources:** relation tables with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
+- **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
 - **Panel:** notifications, navigation groups and badges, accent color, light and dark themes, and search across all resources
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
-Not here yet: file uploads, a rich text editor, nested repeaters, user accounts, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
+Not here yet: file uploads, a rich text editor, nested repeaters, password reset by email, two-factor sign-in, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
 
 ## Before you use it
 
-Do not put this on the internet. It listens on your own machine only, and sign-in is a shared key per role. Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
+Do not put this on the internet. It listens on your own machine only and has no HTTPS. Passwords are stored as Argon2id hashes and session tokens as SHA-256, but Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
 
 ## Development
 
-`make check` runs the typecheck, lint and tests. Some tests use fixtures copied from Filament's own conformance suite.
+`make check` runs the typecheck, lint, project rules and tests. The rules are in [`rules.sh`](rules.sh), and each one says how to fix what it finds. Some tests use fixtures copied from Filament's own conformance suite.
 
 The earlier TypeScript version of this repo is in the git history, up to commit `7e394a1`.
 

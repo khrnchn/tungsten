@@ -1,0 +1,88 @@
+namespace filament
+
+/// The person behind a request, as their account is right now.
+pub struct SignedIn {
+    /// The session. It is safe to show, unlike the token.
+    pub id: u64
+    pub account: Account
+    /// Every form of this session must send this back.
+    pub csrf: str
+    /// They may do nothing else before they replace a temporary password.
+    pub temporary: bool = false
+}
+
+/// A signed-in browser, for the list on the profile page.
+pub struct OpenSession {
+    pub id: u64
+    pub agent: str
+    pub started: i64
+    pub seen: i64
+}
+
+const SESSION_AGE: i64 = 28800
+const SESSIONS_PER_ACCOUNT: u64 = 20
+
+// `credential` ties the session to the stored password, so a changed password
+// ends it in the same write, before its row is gone.
+priv fn open_session(a: Accounts, account: marrow.Record, agent: str, now: i64) -> str
+    needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let old = a.schema.query("panel_sessions").where_sql(sql"t.expires <= $now").get()?
+    for row in a.schema.query("panel_sessions").filter("account", "${account.id}").limit(100, SESSIONS_PER_ACCOUNT - 1).get()? {
+        if !old.any({ other => other.id == row.id }) { old.push(row.clone()) }
+    }
+    if !old.is_empty() { a.schema.delete("panel_sessions", old)? }
+    let token = std.enc.hex_str(std.sys.Random.bytes(32) catch { _ => fail .Io })
+    let _ = a.schema.save("panel_sessions", 0, 0, marrow.values([
+        ("token", digest(token)), ("account", "${account.id}"), ("credential", digest(account.values.get("password") ?? "")),
+        ("agent", agent[0..agent.floor_char_boundary(std.num.min(agent.len(), 400))].clone()),
+        ("started", "$now"), ("seen", "$now"), ("expires", "${now + SESSION_AGE}"),
+    ]))?
+    token
+}
+
+/// Who this token belongs to, unless the session has ended or the account is disabled.
+pub fn Accounts.session(a: Accounts, token: str, now: i64) -> Option<SignedIn> needs { sql.Db } fails { marrow.Error } {
+    if token.is_empty() { return .None }
+    let .Some(row) = a.schema.query("panel_sessions").filter("token", digest(token)).first()? else { return .None }
+    if number_in(row, "expires") <= now { return .None }
+    let owner = std.num.parse_u64(row.values.get("account") ?? "") ?? 0
+    let .Some(account) = a.schema.query("panel_accounts").find(owner)? else { return .None }
+    if account.values.lookup("disabled") == .Some("1") { return .None }
+    if row.values.lookup("credential") != .Some(digest(account.values.get("password") ?? "")) { return .None }
+    // Every write waits for the disk, so note the activity once a minute.
+    if now - number_in(row, "seen") >= 60 {
+        row.values.insert("seen", "$now")
+        let _ = a.schema.save("panel_sessions", row.id, row.revision, row.values)?
+    }
+    // Derived from the token, so the database never holds it.
+    let csrf = std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(token), std.bytes.of_str("csrf")))
+    .Some(SignedIn { id: row.id, account: account_from(account), csrf, temporary: account.values.lookup("temporary") == .Some("1") })
+}
+
+pub fn Accounts.sign_out(a: Accounts, token: str) needs { sql.Db } fails { marrow.Error } {
+    let rows = a.schema.query("panel_sessions").filter("token", digest(token)).get()?
+    if !rows.is_empty() { a.schema.delete("panel_sessions", rows)? }
+}
+
+/// The most recently used first.
+pub fn Accounts.open_sessions(a: Accounts, account: u64, now: i64) -> Vec<OpenSession> needs { sql.Db } fails { marrow.Error } {
+    let out: Vec<OpenSession> = []
+    for row in a.schema.query("panel_sessions").filter("account", "$account").where_sql(sql"t.expires > $now").sort("seen", true).get()? {
+        out.push(OpenSession {
+            id: row.id, agent: row.values.get("agent") ?? "", started: number_in(row, "started"), seen: number_in(row, "seen"),
+        })
+    }
+    out
+}
+
+/// End one session of this account. The ID of someone else's session does nothing.
+pub fn Accounts.end_session(a: Accounts, account: u64, id: u64) needs { sql.Db } fails { marrow.Error } {
+    let rows = a.schema.query("panel_sessions").filter("account", "$account").filter("id", "$id").get()?
+    if !rows.is_empty() { a.schema.delete("panel_sessions", rows)? }
+}
+
+/// End every session of this account, except the one to keep.
+pub fn Accounts.end_sessions(a: Accounts, account: u64, keep: u64 = 0) needs { sql.Db } fails { marrow.Error } {
+    let rows = a.schema.query("panel_sessions").filter("account", "$account").where_sql(sql"t.id <> $keep").get()?
+    if !rows.is_empty() { a.schema.delete("panel_sessions", rows)? }
+}

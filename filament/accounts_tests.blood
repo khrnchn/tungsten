@@ -1,0 +1,347 @@
+namespace filament
+
+const OWNER_PASSWORD: str = "correct horse battery"
+
+// Each call as the server makes it: hash what it stops at, then start again.
+priv fn sign_in(a: Accounts, sent: Credentials, now: i64) -> SignIn needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let done: Vec<PasswordHash> = []
+    loop {
+        let needed = try { return a.sign_in(sent, now, done)? } catch {
+            HashNeeded { password, against } => HashNeeded { password, against },
+            e => fail e,
+        }
+        done.push(needed.hash()?)
+    }
+}
+
+priv fn create_first(a: Accounts, form: SetupForm, secret: str, now: i64) -> Map<str,str> needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let done: Vec<PasswordHash> = []
+    loop {
+        let needed = try { return a.create_first(form, secret, now, done)? } catch {
+            HashNeeded { password, against } => HashNeeded { password, against },
+            e => fail e,
+        }
+        done.push(needed.hash()?)
+    }
+}
+
+priv fn create(a: Accounts, new: NewAccount) -> Map<str,str> needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let done: Vec<PasswordHash> = []
+    loop {
+        let needed = try { return a.create(new, done)? } catch {
+            HashNeeded { password, against } => HashNeeded { password, against },
+            e => fail e,
+        }
+        done.push(needed.hash()?)
+    }
+}
+
+priv fn edit_profile(a: Accounts, who: SignedIn, form: ProfileForm, now: i64) -> ProfileResult needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let done: Vec<PasswordHash> = []
+    loop {
+        let needed = try { return a.edit_profile(who, form, "", now, done)? } catch {
+            HashNeeded { password, against } => HashNeeded { password, against },
+            e => fail e,
+        }
+        done.push(needed.hash()?)
+    }
+}
+
+priv fn set_temporary(a: Accounts, id: u64, password: str) -> Map<str,str> needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let done: Vec<PasswordHash> = []
+    loop {
+        let needed = try { return a.set_temporary_password(id, password, done)? } catch {
+            HashNeeded { password, against } => HashNeeded { password, against },
+            e => fail e,
+        }
+        done.push(needed.hash()?)
+    }
+}
+
+priv fn replace_password(a: Accounts, who: SignedIn, password: str, confirmation: str, now: i64) -> ProfileResult needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let done: Vec<PasswordHash> = []
+    loop {
+        let needed = try { return a.replace_password(who, password, confirmation, "", now, done)? } catch {
+            HashNeeded { password, against } => HashNeeded { password, against },
+            e => fail e,
+        }
+        done.push(needed.hash()?)
+    }
+}
+
+priv fn accounts_fixture() -> Accounts needs { sql.Db, std.sys.Random } fails { marrow.Error, std.sys.IoError } {
+    let accounts = Accounts.start()?
+    let errors = create_first(accounts, SetupForm {
+        key: "setup", name: " Ana ", email: "Ana@Example.com ", password: OWNER_PASSWORD, confirmation: OWNER_PASSWORD,
+    }, "setup", 0)?
+    assert errors.is_empty()
+    accounts
+}
+
+// Another account with the password of the first, without the time a hash takes.
+priv fn add_account(a: Accounts, name: str, role: str) -> u64 needs { sql.Db } fails { marrow.Error } {
+    let owner = a.schema.query("panel_accounts").find(1)?.unwrap_or(marrow.Record { id: 0, revision: 0, values: [] })
+    owner.values.insert("name", name.clone())
+    owner.values.insert("email", "${std.text.lower(name)}@example.com")
+    owner.values.insert("role", role.clone())
+    a.schema.save("panel_accounts", 0, 0, owner.values)?.id
+}
+
+priv fn attempt(a: Accounts, email: str, password: str, now: i64, device: str = "") -> SignIn
+    needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    sign_in(a, Credentials { email: email.clone(), password: password.clone(), device: device.clone(), agent: "Firefox/140" }, now)?
+}
+
+// The session and device tokens of a sign-in that must work.
+priv fn enter(a: Accounts, email: str, now: i64, device: str = "") -> (str, str)
+    needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let result = attempt(a, email, OWNER_PASSWORD, now, device)?
+    let .Open { session, device: trusted } = result else { fail .Conflict }
+    (session.clone(), trusted.clone())
+}
+
+test "a password hash is standard Argon2id and only its own password matches" {
+    // Computed with the Argon2 of Node 24.
+    let stored = password_hash("password", "$$argon2id$$v=19$$m=19456,t=2,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$")?
+    let known = std.enc.hex_decode_vec("4fde6aed2db4e6d7fd588e078583990c842630c01b9ed69c1974c892ed205d3f")?
+    assert stored == "$$argon2id$$v=19$$m=19456,t=2,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$${std.enc.base64_str(known, .StandardNoPad)}"
+    assert password_hash("password", stored)? == stored
+    assert password_hash("Password", stored)? != stored && password_hash("", stored)? != stored
+    // The cost is read back, so a password from before a change of cost still works.
+    let light = std.crypto.argon2id(std.bytes.of_str("password"), std.bytes.of_str("saltsaltsaltsalt"), 64, 1, 1, 32)?
+    let old = "$$argon2id$$v=19$$m=64,t=1,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$${std.enc.base64_str(light, .StandardNoPad)}"
+    assert password_hash("password", old)? == old
+    for broken in ["", "password", "$$argon2id$$v=19$$m=64$$c2FsdA$$", "$$argon2i$$v=19$$m=64,t=1,p=1$$c2FsdHNhbHQ$$"] {
+        assert (try password_hash("", broken)).is_err()
+    }
+}
+
+test "only an empty database and the setup key create the first administrator" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = Accounts.start()?
+        assert a.unused()?
+        let form = SetupForm { key: "", name: " ", email: "nobody", password: "short", confirmation: "short" }
+        assert create_first(a, form, "", 0)?.contains("key") && create_first(a, form, "setup", 0)?.contains("key")
+        form.key = "setup"
+        let errors = create_first(a, form, "setup", 0)?
+        assert errors.len() == 3 && errors.contains("name") && errors.contains("email") && errors.contains("password")
+        form.name = " Ana "
+        form.email = "Ana@Example.com "
+        form.password = OWNER_PASSWORD.clone()
+        assert create_first(a, form, "setup", 0)?.contains("confirmation")
+        form.confirmation = OWNER_PASSWORD.clone()
+        // Guessing the key is limited as well.
+        form.key = "guess"
+        for _ in 0..3 { assert create_first(a, form, "setup", 0)?.lookup("key") == .Some("The setup key is incorrect.") }
+        form.key = "setup"
+        assert create_first(a, form, "setup", 10)?.lookup("key") == .Some("Too many attempts. Please try again in 50 seconds.")
+        assert a.unused()?
+        assert create_first(a, form, "setup", 60)?.is_empty()
+        assert a.find("ANA@example.com")? == .Some(Account { id: 1, name: "Ana", email: "ana@example.com", role: "Administrator" })
+        form.email = "eve@example.com"
+        assert !a.unused()? && (try create_first(a, form, "setup", 60)).err() == .Some(.Conflict)
+        // An account in the trash still counts.
+        a.schema.trash("panel_accounts", a.schema.query("panel_accounts").get()?)?
+        assert !a.unused()? && (try create_first(a, form, "setup", 60)).err() == .Some(.Conflict)
+    }
+}
+
+test "accounts need a known role and an address of their own" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let new = NewAccount { name: "Ben", email: "ANA@example.com", role: "Editor", password: OWNER_PASSWORD }
+        assert create(a, new)?.contains("email") && create(a, NewAccount { password: "", ..new.clone() })?.contains("password")
+        assert (try create(a, NewAccount { role: "Owner", ..new.clone() })).err() == .Some(.Invalid)
+        assert create(a, NewAccount { email: "ben@example.com", ..new.clone() })?.is_empty()
+        assert (try a.set_role(2, "Owner")).err() == .Some(.Invalid)
+        assert (try a.set_role(1, "Editor")).err() == .Some(.Invalid)
+        a.set_role(2, "Administrator")?
+        a.set_role(1, "Editor")?
+        assert (try a.set_role(2, "Viewer")).err() == .Some(.Invalid)
+        assert a.find("ana@example.com")?.is_some() && a.find("ben@example.com")?.is_some()
+    }
+}
+
+test "an unknown email and a wrong password get the same answer after the same work" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let quickest: Vec<i64> = [std.i64.MAX, std.i64.MAX]
+        for round in 0..2 {
+            for (i, email) in [(0u64, "ana@example.com"), (1u64, "nobody@example.com")] {
+                let start = std.time.wall_ns()
+                assert attempt(a, email, "wrong password", 1000 + round.to_i64())? is .Refused
+                quickest[i] = std.num.min(quickest[i], std.time.wall_ns() - start)
+            }
+        }
+        // Without a hash the unknown email would answer hundreds of times faster.
+        assert quickest[1] * 3 > quickest[0] && quickest[0] * 3 > quickest[1]
+        assert a.open_sessions(1, 1000)?.is_empty()
+    }
+}
+
+test "tries run out for one email, known or not, and come back after a minute" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let _ = enter(a, "ana@example.com", 1000)?
+        for _ in 0..5 { assert attempt(a, "ana@example.com", "wrong", 1000)? is .Refused }
+        // Another spelling is the same address, and the right password does not help.
+        assert attempt(a, " ANA@example.com", OWNER_PASSWORD, 1010)? is .Wait(50)
+        for _ in 0..5 { assert attempt(a, "nobody@example.com", "wrong", 1010)? is .Refused }
+        assert attempt(a, "nobody@example.com", "wrong", 1010)? is .Wait(60)
+        // Success gave its try back, so ten of twelve are gone for the whole panel.
+        for i in 0..2 { assert attempt(a, "guess$i@example.com", "wrong", 1010)? is .Refused }
+        assert attempt(a, "other@example.com", "wrong", 1010)? is .Wait(50)
+        let _ = enter(a, "ana@example.com", 1060)?
+        // A clock that was set back must not lock anyone out for long.
+        for _ in 0..5 { let _ = attempt(a, "ana@example.com", "wrong", 90000)? }
+        let _ = enter(a, "ana@example.com", 1100)?
+    }
+}
+
+test "a browser that signed in before keeps its own tries for its own account" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let _ = add_account(a, "Ben", "Editor")?
+        let (_, device) = enter(a, "ana@example.com", 1000)?
+        for _ in 0..5 { let _ = attempt(a, "ana@example.com", "wrong", 1000)? }
+        assert attempt(a, "ana@example.com", OWNER_PASSWORD, 1000)? is .Wait(60)
+        assert attempt(a, "ana@example.com", OWNER_PASSWORD, 1000, "made up")? is .Wait(60)
+        let (_, next) = enter(a, "ana@example.com", 1000, device)?
+        // Each sign-in replaces the token, and it opens no other account.
+        assert attempt(a, "ana@example.com", OWNER_PASSWORD, 1000, device)? is .Wait(60)
+        for _ in 0..5 { let _ = attempt(a, "ben@example.com", "wrong", 1000)? }
+        assert attempt(a, "ben@example.com", OWNER_PASSWORD, 1000, next)? is .Wait(60)
+        for _ in 0..5 { assert attempt(a, "ana@example.com", "wrong", 1000, next)? is .Refused }
+        assert attempt(a, "ana@example.com", OWNER_PASSWORD, 1000, next)? is .Wait(60)
+        // Thirty days later it is a stranger again.
+        let (_, late) = enter(a, "ana@example.com", 2000, next)?
+        for _ in 0..5 { let _ = attempt(a, "ana@example.com", "wrong", 2000 + DEVICE_AGE)? }
+        assert attempt(a, "ana@example.com", OWNER_PASSWORD, 2000 + DEVICE_AGE, late)? is .Wait(60)
+    }
+}
+
+test "a name changes freely, an email needs the password" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let _ = add_account(a, "Ben", "Editor")?
+        let (token, _) = enter(a, "ana@example.com", 1000)?
+        let who = a.session(token, 1000)?.get()?
+        let form = ProfileForm { name: "Ana B", email: "ana@example.com" }
+        let saved = edit_profile(a, who, form, 1000)?
+        assert saved.errors.is_empty() && saved.session.is_empty()
+        form.email = "new@example.com"
+        form.name = "Not saved"
+        assert edit_profile(a, who, form, 1000)?.errors.contains("current")
+        form.current = "wrong"
+        for _ in 0..5 { assert edit_profile(a, who, form, 1000)?.errors.lookup("current") == .Some("The password is incorrect.") }
+        form.current = OWNER_PASSWORD
+        assert (edit_profile(a, who, form, 1000)?.errors.get("current") ?? "").starts_with("Too many attempts.")
+        assert a.session(token, 1000)?.get()?.account.name == "Ana B"
+        form.email = "ben@example.com"
+        assert edit_profile(a, who, form, 1060)?.errors.contains("email")
+        form.email = "New@example.com"
+        assert edit_profile(a, who, form, 1060)?.errors.is_empty()
+        // The session stays, and the old address no longer signs in.
+        assert a.session(token, 1060)?.get()?.account.email == "new@example.com"
+        assert attempt(a, "ana@example.com", OWNER_PASSWORD, 1060)? is .Refused
+    }
+}
+
+test "a new password ends every session and replaces the current one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let ben = add_account(a, "Ben", "Editor")?
+        let (here, _) = enter(a, "ana@example.com", 1000)?
+        let (there, _) = enter(a, "ana@example.com", 1000)?
+        let (other, _) = enter(a, "ben@example.com", 1000)?
+        let who = a.session(here, 1000)?.get()?
+        let form = ProfileForm { name: "Ana", email: "ana@example.com", password: "short", confirmation: "short", current: OWNER_PASSWORD }
+        assert edit_profile(a, who, form, 1000)?.errors.contains("password")
+        form.password = "a much better password"
+        assert edit_profile(a, who, form, 1000)?.errors.contains("confirmation")
+        form.confirmation = form.password.clone()
+        form.current = ""
+        assert edit_profile(a, who, form, 1000)?.errors.contains("current")
+        assert a.session(there, 1000)?.is_some()
+        form.current = OWNER_PASSWORD
+        let result = edit_profile(a, who, form, 1000)?
+        assert result.errors.is_empty() && result.session.len() == 64 && result.session != here
+        assert a.session(here, 1000)?.is_none() && a.session(there, 1000)?.is_none()
+        assert a.session(result.session, 1000)?.get()?.account.id == 1
+        assert a.open_sessions(1, 1000)?.len() == 1 && a.open_sessions(ben, 1000)?.len() == 1
+        assert a.session(other, 1000)?.is_some()
+        assert attempt(a, "ana@example.com", OWNER_PASSWORD, 1000)? is .Refused
+        assert attempt(a, "ana@example.com", "a much better password", 1000)? is .Open { .. }
+    }
+}
+
+test "nothing hashes a password before its caller lets go of the lock" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let sent = Credentials { email: "ana@example.com", password: OWNER_PASSWORD }
+        // A hash of something else does not count.
+        let tries: Vec<Vec<PasswordHash>> = [[], [PasswordHash { password: "another", against: "", text: "" }]]
+        for done in tries {
+            let asked = try { a.sign_in(sent, 1000, done)?; false } catch { HashNeeded { .. } => true, e => fail e }
+            assert asked && a.open_sessions(1, 1000)?.is_empty()
+        }
+        // The try was counted once, before the hash.
+        assert number_in(a.schema.query("panel_attempts").filter("subject", "panel").first()?.get()?, "tries") == 1
+        assert sign_in(a, sent, 1000)? is .Open { .. }
+    }
+}
+
+test "a new role or disabling ends the sessions, and one active administrator always remains" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let ben = add_account(a, "Ben", "Administrator")?
+        let (ana_token, _) = enter(a, "ana@example.com", 1000)?
+        let (token, _) = enter(a, "ben@example.com", 1000)?
+        a.set_role(ben, "Administrator")?
+        assert a.session(token, 1000)?.is_some()
+        a.set_disabled(ben, true)?
+        assert a.session(token, 1000)?.is_none() && a.open_sessions(ben, 1000)?.is_empty()
+        // A disabled account answers like a wrong password, even to the right one.
+        assert attempt(a, "ben@example.com", OWNER_PASSWORD, 1000)? is .Refused
+        // Ben does not count while disabled.
+        assert (try a.set_disabled(1, true)).err() == .Some(.Invalid) && (try a.set_role(1, "Viewer")).err() == .Some(.Invalid)
+        assert a.session(ana_token, 1000)?.is_some()
+        a.set_disabled(ben, false)?
+        assert a.session(token, 1000)?.is_none()
+        let (again, _) = enter(a, "ben@example.com", 1000)?
+        a.set_role(ben, "Editor")?
+        assert a.session(again, 1000)?.is_none() && a.open_sessions(ben, 1000)?.is_empty()
+        assert (try a.set_disabled(1, true)).err() == .Some(.Invalid)
+        // Disabling counts for a session that is still stored, too.
+        let (last, _) = enter(a, "ben@example.com", 1000)?
+        let row = a.schema.query("panel_accounts").find(ben)?.get()?
+        row.values.insert("disabled", "1")
+        let _ = a.schema.save("panel_accounts", ben, row.revision, row.values)?
+        assert a.open_sessions(ben, 1000)?.len() == 1 && a.session(last, 1000)?.is_none()
+    }
+}
+
+test "a temporary password works until its owner replaces it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let ben = add_account(a, "Ben", "Editor")?
+        let (before, _) = enter(a, "ben@example.com", 1000)?
+        assert set_temporary(a, ben, "short")?.contains("password") && set_temporary(a, ben, "")?.contains("password")
+        assert a.session(before, 1000)?.is_some()
+        assert set_temporary(a, ben, "temporary words")?.is_empty()
+        assert a.session(before, 1000)?.is_none() && attempt(a, "ben@example.com", OWNER_PASSWORD, 1000)? is .Refused
+        let signed = attempt(a, "ben@example.com", "temporary words", 1000)?
+        let .Open { session, .. } = signed else { fail marrow.Error.Conflict }
+        let who = a.session(session, 1000)?.get()?
+        assert who.temporary
+        assert replace_password(a, who, "temporary words", "temporary words", 1000)?.errors.contains("password")
+        assert replace_password(a, who, "short", "short", 1000)?.errors.contains("password")
+        assert replace_password(a, who, "my own new words", "my own new word", 1000)?.errors.contains("confirmation")
+        assert a.session(session, 1000)?.get()?.temporary
+        let result = replace_password(a, who, "my own new words", "my own new words", 1000)?
+        assert result.errors.is_empty() && a.session(session, 1000)?.is_none()
+        assert !(a.session(result.session, 1000)?.get()?).temporary
+        assert attempt(a, "ben@example.com", "temporary words", 1000)? is .Refused
+        assert attempt(a, "ben@example.com", "my own new words", 1000)? is .Open { .. }
+    }
+}

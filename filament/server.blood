@@ -1,30 +1,20 @@
 namespace filament
 
-/// Local access keys are supplied by the host application and never sent to the browser.
-pub struct Keys {
-    pub admin: str
-    pub editor: str = ""
-    pub viewer: str = ""
+/// The secret that creates the first administrator, from the environment or made up for this run.
+pub fn setup_key(app: Application) -> str
+    needs { std.sys.Env, std.sys.Random, std.sys.Stdio, sql.Db } fails { std.os.Errno, std.sys.IoError, marrow.Error } {
+    let key = std.sys.Env.var("FILAMENT_ADMIN_KEY") ?? ""
+    if key.is_empty() && app.accounts.unused()? {
+        key = std.enc.hex_str(std.sys.Random.bytes(24)?)
+        std.sys.Stdio.write_out("Setup key for the first administrator: $key\n")?
+    }
+    key
 }
 
-pub fn access_keys() -> Keys needs { std.sys.Env, std.sys.Random, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
-    let admin = std.sys.Env.var("FILAMENT_ADMIN_KEY") ?? ""
-    if admin.is_empty() {
-        admin = std.enc.hex_str(std.sys.Random.bytes(24)?)
-        std.sys.Stdio.write_out("Local admin key for this run: $admin\n")?
-    }
-    Keys {
-        admin: move admin
-        editor: std.sys.Env.var("FILAMENT_EDITOR_KEY") ?? ""
-        viewer: std.sys.Env.var("FILAMENT_VIEWER_KEY") ?? ""
-    }
-}
-
-// Only flash outlives a request. The server and dispatch refill the rest each time.
+// One request of a signed-in person. The server and dispatch fill in the rest.
 priv struct Session {
-    role: str
+    account: Account
     csrf: str
-    expires: u64
     // When this request arrived, in whole UTC seconds. Empty if unknown.
     now: str = ""
     flash: Vec<Notification> = []
@@ -33,29 +23,10 @@ priv struct Session {
     unread: u64 = 0
 }
 
-// A browser that signed in before. It may keep trying a key for that same role
-// while failed attempts from elsewhere have closed sign-in for unknown browsers.
-priv struct Device {
-    role: str
-    attempts: u64 = 0
-    reset: u64 = 0
-}
-
-priv struct LoginState {
-    keys: Keys
+priv struct Gate {
+    // Creates the first administrator. Useless once there is one.
+    setup_key: str
     port: u16
-    sessions: Map<str,Session> = []
-    attempts: u64 = 0
-    reset: u64 = 0
-    devices: Map<str,Device> = []
-}
-
-priv fn get_role(keys: Keys, key: str) -> str {
-    if key.is_empty() { return "" }
-    if std.crypto.ct_eq(keys.admin, key) { return "Administrator" }
-    if std.crypto.ct_eq(keys.editor, key) { return "Editor" }
-    if std.crypto.ct_eq(keys.viewer, key) { return "Viewer" }
-    ""
 }
 
 priv fn params_of(bytes: [u8]) -> Option<Map<str,str>> {
@@ -68,7 +39,8 @@ priv fn params_of(bytes: [u8]) -> Option<Map<str,str>> {
             std.Malformed { .. } => return .None,
         }
         if out.contains(p.key) || p.key.is_empty() || out.len() >= 256 { return .None }
-        out.insert(move p.key, move p.value)
+        // Browsers send every line break of a field as CRLF.
+        out.insert(move p.key, p.value.replace("\r\n", "\n"))
     }
     .Some(move out)
 }
@@ -86,66 +58,69 @@ priv fn secured(move response: http.Response) -> http.Response {
     response.with_header("Cache-Control", cache)
         .with_header("X-Content-Type-Options", "nosniff")
         .with_header("Referrer-Policy", "same-origin")
-        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 }
 
-const SIGN_IN_WINDOW: u64 = 60000000000
-const SIGN_IN_ATTEMPTS: u64 = 12
-
-priv fn sign_in(mut state: LoginState, panel: Panel, theme_name: str, key: str, now: u64, old: str, device: str)
-    -> http.Response needs { std.sys.Random } {
-    if now >= state.reset {
-        state.reset = now + SIGN_IN_WINDOW
-        state.attempts = 0
-    }
-    let role = get_role(state.keys, key)
-    let known = state.devices.lookup(device)
-    if state.attempts >= SIGN_IN_ATTEMPTS {
-        // Every rejection here looks the same, so a device cookie for one role
-        // cannot be used to test keys for another.
-        let closed = page(429, login_screen(panel, theme_name, "Too many attempts. Try again in a minute."))
-        let .Some(own) = known else { return closed }
-        if now >= own.reset {
-            own.reset = now + SIGN_IN_WINDOW
-            own.attempts = 0
+// Both sign-in and the first setup, since they share an address.
+priv fn enter_panel(gate: Gate, app: Application, theme_name: str, params: Map<str,str>, sent: Credentials, now: i64, done: Vec<PasswordHash>)
+    -> http.Response needs { std.sys.Random, sql.Db } fails { marrow.Error, HashNeeded } {
+    let result: SignIn = if app.accounts.unused()? {
+        let form = SetupForm {
+            key: params.get("key") ?? "", name: params.get("name") ?? "", email: sent.email.clone(),
+            password: sent.password.clone(), confirmation: params.get("confirmation") ?? "",
         }
-        if own.attempts >= SIGN_IN_ATTEMPTS { return closed }
-        if role != own.role {
-            own.attempts += 1
-            state.devices.insert(device.clone(), own)
-            return closed
-        }
-    } else if role.is_empty() {
-        state.attempts += 1
-        return page(403, login_screen(panel, theme_name, "That access key is invalid."))
+        let errors = app.accounts.create_first(form, gate.setup_key, now, done)?
+        if !errors.is_empty() { return page(422, document("Set up - ${app.panel.brand}", "", first_admin_page(app.panel, form.name, form.email, errors), theme_name, app.panel.accent)) }
+        // Knowing the setup key is enough. Checking the new password would only take time.
+        admit(app.accounts, (app.accounts.find(sent.email)? ?? { fail .Conflict }).id, sent, now)?
+    } else { app.accounts.sign_in(sent, now, done)? }
+    match result {
+        .Open { session, device } => redirect("/admin")
+            .with_header("Set-Cookie", session_cookie(gate.port, session))
+            .with_added_header("Set-Cookie", "filament_device_${gate.port}=$device; Path=/login; Max-Age=$DEVICE_AGE; HttpOnly; SameSite=Strict"),
+        .Refused => page(403, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, sent.email, "These credentials do not match our records."), theme_name, app.panel.accent)),
+        .Wait(seconds) => page(429, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, sent.email, "Too many login attempts. Please try again in $seconds seconds."), theme_name, app.panel.accent)),
     }
-    let token = std.enc.hex_str(std.sys.Random.bytes(32) ?? { return http.Response.status(503) })
-    let csrf = std.enc.hex_str(std.sys.Random.bytes(32) ?? { return http.Response.status(503) })
-    let trusted = std.enc.hex_str(std.sys.Random.bytes(32) ?? { return http.Response.status(503) })
-    let expired: Vec<str> = []
-    for k in state.sessions.keys_view() {
-        if state.sessions.get_view(k) is .Some(v) && v.expires <= now { expired.push(k.clone()) }
-    }
-    for k in expired { let _ = state.sessions.remove(k) }
-    let _ = state.sessions.remove(old)
-    if state.sessions.len() >= 128 { return http.Response.status(503) }
-    let _ = state.devices.shift_remove(device)
-    if state.devices.len() >= 128 {
-        let oldest = state.devices.keys_view()[0].clone()
-        let _ = state.devices.shift_remove(oldest)
-    }
-    state.devices.insert(trusted.clone(), Device { role: role.clone() })
-    state.sessions.insert(token.clone(), Session { role: move role, csrf: move csrf, expires: now + 28800000000000 })
-    redirect("/admin")
-        .with_header("Set-Cookie", "filament_${state.port}=$token; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict")
-        .with_added_header("Set-Cookie", "filament_device_${state.port}=$trusted; Path=/login; Max-Age=2592000; HttpOnly; SameSite=Strict")
 }
 
-priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Request) -> http.Response
-    needs { std.sys.Random, std.sys.Clock, sql.Db } {
+priv fn session_cookie(port: u16, token: str) -> str {
+    "filament_$port=$token; Path=/; Max-Age=$SESSION_AGE; HttpOnly; SameSite=Strict"
+}
+
+priv fn profile(gate: Gate, app: Application, who: SignedIn, s: Session, path: str, post: bool, params: Map<str,str>, agent: str, now: i64, done: Vec<PasswordHash>)
+    -> http.Response needs { std.sys.Random, sql.Db } fails { marrow.Error, HashNeeded } {
+    if path == "/admin/profile/sessions" {
+        if !post { return http.Response.status(405) }
+        let chosen = params.get("session") ?? ""
+        if chosen == "others" { app.accounts.end_sessions(who.account.id, who.id)? }
+        else { app.accounts.end_session(who.account.id, std.num.parse_u64(chosen) ?? 0)? }
+        return redirect("/admin/profile")
+    }
+    let form = ProfileForm { name: who.account.name.clone(), email: who.account.email.clone() }
+    let result = ProfileResult {}
+    if post {
+        form = ProfileForm {
+            name: params.get("name") ?? "", email: params.get("email") ?? "", password: params.get("password") ?? "",
+            confirmation: params.get("confirmation") ?? "", current: params.get("current") ?? "",
+        }
+        result = app.accounts.edit_profile(who, form, agent, now, done)?
+        if result.errors.is_empty() {
+            let id = if result.session.is_empty() { who.id } else { app.accounts.open_sessions(who.account.id, now)?[0].id }
+            app.accounts.notify(who.account.id, Notification { title: "Profile saved." }, now, id)?
+            let back = redirect("/admin/profile")
+            if result.session.is_empty() { return back }
+            return back.with_header("Set-Cookie", session_cookie(gate.port, result.session))
+        }
+    }
+    let content = "${flash_html(s.flash)}${profile_page(who, form, result.errors, app.accounts.open_sessions(who.account.id, now)?)}"
+    page(if result.errors.is_empty() { 200 } else { 422 }, document("Profile - ${app.panel.brand}", "", content, s.theme, app.panel.accent))
+}
+
+priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done: Vec<PasswordHash>) -> http.Response
+    needs { std.sys.Random, std.sys.Clock, sql.Db } fails { marrow.Error, HashNeeded } {
     if http.unmatched_response(req) is .Some(res) { return res }
     let host = req.header("Host") ?? ""
-    if host != "127.0.0.1:${state.port}" && host != "localhost:${state.port}" { return http.Response.status(400) }
+    if host != "127.0.0.1:${gate.port}" && host != "localhost:${gate.port}" { return http.Response.status(400) }
     let post = req.method() == .Post
     if post {
         let origin = req.header("Origin") ?? ""
@@ -154,42 +129,65 @@ priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Re
         if content.split(";")[0] != "application/x-www-form-urlencoded" { return http.Response.status(415) }
     }
     let path = std.text.from_utf8_slice(req.path()) ?? { return http.Response.status(400) }
-    if path == "/panel.js" || path == "/filament.css" {
+    if path == "/panel.js" || path == "/filament.css" || path == "/inter.woff2" {
         // Browsers keep these files but ask every time, so an upgrade shows at once.
-        let (source, kind) = if path == "/panel.js" { (panel_script(), "javascript") } else { (filament_css(), "css") }
+        let (source, kind) = match path {
+            "/panel.js" => (panel_script(), "text/javascript; charset=utf-8"),
+            "/filament.css" => (filament_css(), "text/css; charset=utf-8"),
+            _ => (inter_font(), "font/woff2"),
+        }
         let tag = "\"${std.enc.hex_str(std.hash.blake3(std.bytes.of_str(source)))}\""
-        let same = (req.header("If-None-Match") ?? "") == tag
-        let file = if same { http.Response.status(304) } else { http.Response.text(200, source).with_content_type("text/$kind; charset=utf-8") }
+        let file = if (req.header("If-None-Match") ?? "") == tag { http.Response.status(304) }
+            else if path != "/inter.woff2" { http.Response.text(200, source).with_content_type(kind) }
+            else {
+                let bytes = try std.enc.base64_decode_vec(std.bytes.of_str(source), .Standard)
+                http.Response.bytes(200, bytes.ok() ?? []).with_content_type(kind)
+            }
         return file.with_header("ETag", tag).with_header("Cache-Control", "no-cache")
     }
     let raw = if post { req.body_bytes() } else { req.query() }
     let .Some(params) = params_of(raw) else { return http.Response.status(400) }
-    let now = std.sys.Clock.now()
+    let now = std.time.wall_ns() / 1000000000
+    let agent = req.header("User-Agent") ?? ""
     let cookie = req.header("Cookie") ?? ""
-    let token = http.Cookie.get(cookie, "filament_${state.port}") ?? ""
-    let theme_name = match http.Cookie.get(cookie, "filament_theme_${state.port}") ?? "" {
+    let token = http.Cookie.get(cookie, "filament_${gate.port}") ?? ""
+    let theme_name = match http.Cookie.get(cookie, "filament_theme_${gate.port}") ?? "" {
         "light" => "light",
         "dark" => "dark",
         _ => "system",
     }
     if path == "/login" {
-        let device = http.Cookie.get(cookie, "filament_device_${state.port}") ?? ""
-        if post { return sign_in(mut state, app.panel, theme_name, params.get("key") ?? "", now, token, device) }
-        return page(200, login_screen(app.panel, theme_name, ""))
+        let device = http.Cookie.get(cookie, "filament_device_${gate.port}") ?? ""
+        if post {
+            let sent = Credentials { email: params.get("email") ?? "", password: params.get("password") ?? "", session: token, device, agent }
+            return enter_panel(gate, app, theme_name, params, sent, now, done)?
+        }
+        if app.accounts.unused()? { return page(200, document("Set up - ${app.panel.brand}", "", first_admin_page(app.panel, "", "", []), theme_name, app.panel.accent)) }
+        return page(200, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, "", ""), theme_name, app.panel.accent))
     }
-    let .Some(session) = state.sessions.lookup(token) else { return redirect("/login") }
-    if now >= session.expires { return redirect("/login") }
+    let .Some(who) = app.accounts.session(token, now)? else { return redirect("/login") }
     let submitted = params.get("csrf") ?? ""
-    if post && !std.crypto.ct_eq(session.csrf, submitted) { return http.Response.status(403) }
+    if post && !std.crypto.ct_eq(who.csrf, submitted) { return http.Response.status(403) }
     if post && path == "/logout" {
-        let _ = state.sessions.remove(token)
-        return redirect("/login").with_header("Set-Cookie", "filament_${state.port}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+        app.accounts.sign_out(token)?
+        return redirect("/login").with_header("Set-Cookie", "filament_${gate.port}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
     }
-    if path == "/" { return redirect("/admin") }
+    if who.temporary {
+        if path != "/admin/password" { return redirect("/admin/password") }
+        let errors: Map<str,str> = []
+        if post {
+            let result = app.accounts.replace_password(who, params.get("password") ?? "", params.get("confirmation") ?? "", agent, now, done)?
+            if result.errors.is_empty() { return redirect("/admin").with_header("Set-Cookie", session_cookie(gate.port, result.session)) }
+            errors = result.errors.clone()
+        }
+        return page(if post { 422 } else { 200 }, document("Choose a password - ${app.panel.brand}", "", new_password_page(app.panel, who, errors), theme_name, app.panel.accent))
+    }
+    if path == "/" || path == "/admin/password" { return redirect("/admin") }
     if !path.starts_with("/admin/") && path != "/admin" { return http.Response.status(404) }
-    let clock = std.time.Timestamp { ns: std.time.wall_ns() / 1000000000 * 1000000000 }
-    session.now = std.time.format_rfc3339(clock)
-    session.theme = theme_name.clone()
+    let session = Session {
+        account: who.account.clone(), csrf: who.csrf.clone(), theme: theme_name.clone(),
+        now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: app.accounts.flash(who)?,
+    }
     if post && path == "/admin/theme" {
         let choice = params.get("theme") ?? ""
         if choice != "light" && choice != "dark" && choice != "system" { return http.Response.status(400) }
@@ -204,63 +202,139 @@ priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Re
             let shown = try dispatch(mut app, session, target[0..split].clone(), false, query)
             if shown.ok() is .Some(res) && res.status == 200 { back = target }
         }
-        return redirect(back).with_header("Set-Cookie", "filament_theme_${state.port}=$choice; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+        return redirect(back).with_header("Set-Cookie", "filament_theme_${gate.port}=$choice; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
     }
-    let response = dispatch(mut app, session, path, post, params) catch { e => failed_write(app.panel, session, e) }
-    // Every HTML answer from dispatch renders the shell, which shows the flash.
+    let response = try {
+        if path == "/admin/profile" || path.starts_with("/admin/profile/") {
+            profile(gate, app, who, session, path, post, params, agent, now, done)?
+        } else if path == "/admin/users" || path.starts_with("/admin/users/") {
+            users(mut app, session, path, post, params, done)?
+        } else {
+            dispatch(mut app, session, path, post, params)?
+        }
+    } catch {
+        HashNeeded { password, against } => fail HashNeeded { password, against },
+        e => failed_write(app.panel, session, e),
+    }
+    // Every HTML answer shows the flash.
     let html = (response.header("Content-Type") ?? "").starts_with("text/html")
-    if html && (post || req.method() == .Get) { session.flash.clear() }
+    if html && (post || req.method() == .Get) { app.accounts.clear_flash(who)? }
     let sent = std.mem.take(mut app.outbox)
-    for note in sent {
-        app.inbox.deliver(session.role, note, clock.ns)
-        session.flash.push(note.clone())
-    }
-    while session.flash.len() > 5 { let _ = session.flash.try_remove(0) }
-    state.sessions.insert(token, session)
+    for note in sent { app.accounts.notify(who.account.id, note, now, who.id)? }
     response
 }
 
 priv struct Runtime {
-    login: LoginState
+    gate: Gate
     app: Application
 }
 
-priv layer PanelServer(state: std.sync.Mutex<Runtime>): http.App needs { std.sys.Clock, sql.Db, std.sys.Random } {
+priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request) -> http.Response
+    needs { std.sys.Clock, sql.Db, std.sys.Random } fails { marrow.Error } {
+    let done: Vec<PasswordHash> = []
+    loop {
+        let needed = try { return state.with { mut run => handle_request(run.gate, mut run.app, req, done)? } } catch {
+            HashNeeded { password, against } => HashNeeded { password, against },
+            e => fail e,
+        }
+        // Everyone else may use the panel meanwhile.
+        done.push(needed.hash()?)
+    }
+}
+
+priv layer PanelServer(state: std.sync.Mutex<Runtime>): http.Exchange needs { std.sys.Clock, sql.Db, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/", 1)?
-        b.add(.Get, "/login", 2)?
-        b.add(.Post, "/login", 3)?
-        b.add(.Post, "/logout", 4)?
-        b.add(.Get, "/admin", 5)?
-        b.add(.Get, "/panel.js", 6)?
-        b.add(.Get, "/filament.css", 7)?
-        let id: u32 = 8
-        for path in ["/admin/{slug}", "/admin/{slug}/{id}", "/admin/{slug}/{id}/{act}", "/admin/{slug}/{id}/{act}/{arg}"] {
+        let id: u32 = 1
+        for path in ["/", "/panel.js", "/filament.css", "/inter.woff2", "/admin"] {
             b.add(.Get, path, id)?
-            b.add(.Post, path, id + 1)?
+            id += 1
+        }
+        b.add(.Post, "/logout", id)?
+        // These may hash a password, which must not hold up the thread of all other requests.
+        for path in ["/login", "/admin/profile", "/admin/password", "/admin/users/create", "/admin/users/{id}/password"] {
+            b.add(.Get, path, id + 1)?
+            b.add_with_plan(.Post, path, id + 2, .Worker {})?
+            id += 2
+        }
+        for path in ["/admin/{slug}", "/admin/{slug}/{id}", "/admin/{slug}/{id}/{act}", "/admin/{slug}/{id}/{act}/{arg}"] {
+            b.add(.Get, path, id + 1)?
+            b.add(.Post, path, id + 2)?
             id += 2
         }
     }
-    fn handle(mut req: http.Request) -> http.Response {
-        state.with { mut ctx => secured(handle_request(mut ctx.login, mut ctx.app, req)) }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let response = try answer(state, req)
+        .Reply(secured(response.ok() ?? http.Response.status(503)))
+    }
+}
+
+priv linear struct Job {
+    req: http.Request
+    reply: std.sync.Sink<http.Response>
+}
+
+priv fn drop_job(move job: Job) {
+    let Job { req: _, reply } = move job
+    reply.release()
+}
+
+// A worker of the HTTP server cannot use the database, but a forked thread can.
+// So each worker passes its request on and waits for the answer.
+priv layer HandOver(jobs: std.sync.Sink<Job>): http.WorkerHandler {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let back = std.sync.Channel.new<http.Response>(1)
+        defer back.release()
+        let mine = std.mem.replace(mut req, http.Request { head: req.head, body_span: req.body_span, rx: std.bytes.Bytes.new() })
+        match jobs.send(Job { req: mine, reply: back.sink() }) {
+            .Ok(_) => (),
+            .Err(.Closed { item }) | .Err(.Full { item }) => drop_job(item),
+        }
+        .Reply(back.recv() catch { std.sync.ChannelClosed {} => secured(http.Response.status(503)) })
+    }
+}
+
+priv fn take_jobs(jobs: std.sync.Channel<Job>, state: std.sync.Mutex<Runtime>) needs { std.sys.Clock, sql.Db, std.sys.Random } {
+    loop {
+        let Job { req, reply } = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+        let response = try answer(state, req)
+        let _ = reply.try_send(secured(response.ok() ?? http.Response.status(503)))
+        reply.release()
     }
 }
 
 /// Run the panel on the database in scope. This also prepares its tables.
-pub fn serve(move app: Application, move keys: Keys, port: u16)
-    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll }
-    fails { std.sys.IoError, http.RouteConflict } {
-    let login = LoginState { keys: move keys, port }
-    let state = std.sync.Mutex.new(Runtime { login: move login, app: move app })
+pub fn serve(move app: Application, setup_key: str, port: u16)
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    let state = std.sync.Mutex.new(Runtime { gate: Gate { setup_key: setup_key.clone(), port }, app: move app })
     defer { let _ = state.into_inner() }
     run_panel(state, port)?
 }
 
 priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
-    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll }
-    fails { std.sys.IoError, http.RouteConflict } {
-    provide { PanelServer(state) } {
-        let options = http.ServeOptions { addr: http.LOOPBACK, max_conns: 64, config: http.Config { max_body: 131072 } }
-        http.serve_with(port, options, { _ => .Continue })?
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers: 2, offload: http.OffloadOptions { max_in_flight: 16 } })?
+    defer pool.release()
+    let jobs = std.sync.Channel.new<Job>(16)
+    defer jobs.close_drain({ move job => drop_job(job) })
+    let sink = jobs.sink()
+    defer sink.release()
+    provide { HandOver(sink), http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
+        scope {
+            let one = fork { take_jobs(jobs, state) }
+            let two = fork { take_jobs(jobs, state) }
+            let workers = fork { pool.run() }
+            defer {
+                pool.close()
+                workers.join_ok()
+                jobs.close()
+                one.join_ok()
+                two.join_ok()
+            }
+            provide { http.WorkerLane.FromPool(pool), PanelServer(state) } {
+                http.serve_exchange(port, http.ServeOptions { addr: http.LOOPBACK, max_conns: 64, config: http.Config { max_body: 131072 } })?
+            }
+        }
     }
 }

@@ -110,17 +110,6 @@ pub fn Widget.subtitle(move w: Widget, key: str) -> Widget {
     Widget { detail: key.clone(), ..w }
 }
 
-priv fn widget_icon(key: str) -> str {
-    let path = match key {
-        "clients" => "M16 20v-1a5 5 0 0 0-5-5H8a5 5 0 0 0-5 5v1M13 7.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM17 4.3a3.5 3.5 0 0 1 0 6.4M18 14a5 5 0 0 1 3 5v1",
-        "tasks" => "M9 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3M9 3h6v3H9zM8 13l3 3 5-6",
-        "total" => "M3 6h18v12H3zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM6 12h.1M18 12h.1",
-        "next" => "m9 6 6 6-6 6",
-        _ => "M3 7V6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18",
-    }
-    "<svg aria-hidden=\"true\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"$path\"/></svg>"
-}
-
 priv fn widgets_valid(panel: Panel, items: Vec<Widget>) -> bool {
     for w in items {
         let .Some(r) = panel.resource(w.slug) else { return false }
@@ -151,12 +140,11 @@ priv fn widget_value(w: Widget, rows: Vec<marrow.Record>) -> str {
     esc(widget_number(w, total))
 }
 
-priv fn widget_stat(w: Widget, rows: Vec<marrow.Record>, value: str) -> str {
-    let icon = if w.amount.is_empty() { widget_icon(w.slug) } else { widget_icon("total") }
-    let html = "<dt><span class=\"fw-icon\">$icon</span>${esc(w.label)}</dt><dd>$value</dd>"
-    if !w.about.is_empty() { html.push("<dd class=\"fw-about\">${esc(w.about)}</dd>") }
-    if !w.trend_key.is_empty() { html.push(trend_html(w, rows)) }
-    html
+priv fn widget_stat(w: Widget, symbol: str, rows: Vec<marrow.Record>, value: str, tag: str) -> str {
+    let html = "<div class=\"fi-wi-stats-overview-stat\"><div class=\"fi-wi-stats-overview-stat-content\"><div class=\"fi-wi-stats-overview-stat-label-ctn\">${icon(symbol)}<span class=\"fi-wi-stats-overview-stat-label\">${esc(w.label)}</span>$tag</div><div class=\"fi-wi-stats-overview-stat-value\">$value</div>"
+    if !w.about.is_empty() { html.push("<div class=\"fi-wi-stats-overview-stat-description\"><span>${esc(w.about)}</span></div>") }
+    if w.trend_key.is_empty() { return "$html</div></div>" }
+    "$html${trend_html(w, rows)}</div>"
 }
 
 priv struct WidgetGroup {
@@ -184,71 +172,67 @@ priv fn widget_groups(w: Widget, rows: Vec<marrow.Record>) -> Vec<WidgetGroup> {
     groups
 }
 
+priv fn widget_none(text: str) -> str {
+    "<div class=\"fi-empty-state fi-empty-state-not-contained\"><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-x-mark", "lg")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">${esc(text)}</h2></div></div></div>"
+}
+
 priv fn widget_chart(w: Widget, rows: Vec<marrow.Record>) -> str {
     let groups = widget_groups(w, rows)
-    if groups.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
+    if groups.is_empty() { return widget_none("No records yet") }
     let largest = groups[0].count
-    let bars = "<dl class=\"fw-chart\">"
+    let bars = "<dl class=\"chart-list fi-color fi-color-primary\">"
     for group in groups {
         let name = if group.label.is_empty() { "Unspecified" } else { esc(group.label) }
         let tenths = group.count * 1000 / largest
         let width = "${tenths / 10}.${tenths % 10}%"
-        bars.push("<div><dt>$name</dt><dd>${group.count}<span class=\"fw-track\" aria-hidden=\"true\"><span style=\"width:$width\"></span></span></dd></div>")
+        bars.push("<div><dt>$name</dt><dd>${group.count}<span class=\"chart-track\" aria-hidden=\"true\"><span class=\"fi-wi-chart-border-color\" style=\"width:$width\"></span></span></dd></div>")
     }
     bars.push("</dl>")
     bars
 }
 
-priv fn widget_latest(w: Widget, rows: Vec<marrow.Record>, path: str) -> str {
-    if rows.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
-    let list = "<ol class=\"fw-latest\">"
-    for row in rows {
-        let title = row.values.get(w.key) ?? ""
-        let name = if title.is_empty() { "#${row.id}" } else { esc(title) }
-        let detail = shown_value(row, w.detail)
-        list.push("<li><a href=\"$path/${row.id}\"><span>$name</span>")
-        if !w.detail.is_empty() && !detail.is_empty() { list.push("<small>${esc(detail)}</small>") }
-        list.push(widget_icon("next"))
-        list.push("</a></li>")
-    }
-    list.push("</ol>")
-    list
-}
-
-priv fn widget_table(w: Widget, rows: Vec<marrow.Record>, total: u64, path: str) -> str {
-    if rows.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
-    let out = "<div class=\"fw-rows\" tabindex=\"0\" role=\"region\" aria-label=\"${esc(w.label)}\"><table><thead><tr>"
-    for c in w.columns {
-        let align = if c.is_numeric { " class=\"ft-number\"" } else { "" }
-        out.push("<th scope=\"col\"$align>${esc(c.label)}</th>")
+// The markup of a list page table. Only the first cell links to the record.
+priv fn widget_table(w: Widget, columns: Vec<Column>, rows: Vec<marrow.Record>, total: u64, path: str, tag: str) -> str {
+    let about = if rows.is_empty() { w.about.clone() } else if w.about.is_empty() { "Newest ${rows.len()} of $total" } else { "${w.about} Newest ${rows.len()} of $total." }
+    let out = "<div class=\"fi-ta\"><div class=\"fi-ta-ctn fi-ta-ctn-with-header\"><div class=\"fi-ta-main\"><div class=\"fi-ta-header-ctn\"><div class=\"fi-ta-header fi-ta-header-adaptive-actions-position\"><div><h2 class=\"fi-ta-header-heading\">${esc(w.label)}</h2>"
+    if !about.is_empty() { out.push("<p class=\"fi-ta-header-description\">${esc(about)}</p>") }
+    out.push("</div>$tag<div class=\"fi-ta-actions fi-align-start fi-wrapped\"><a href=\"$path\" class=\"fi-link fi-size-md fi-ac-link-action fi-color fi-color-primary fi-text-color-700 hover:fi-text-color-700 dark:fi-text-color-400 dark:hover:fi-text-color-400\">View all<span class=\"fi-sr-only\">: ${esc(w.label)}</span></a></div></div></div>")
+    if rows.is_empty() { return "$out${widget_none("No records yet")}</div></div></div>" }
+    out.push("<div class=\"fi-ta-content-ctn\" tabindex=\"0\" role=\"region\" aria-label=\"${esc(w.label)}\"><table class=\"fi-ta-table\"><thead><tr>")
+    for c in columns {
+        let align = if c.is_numeric { " fi-align-end" } else { "" }
+        out.push("<th scope=\"col\" class=\"fi-ta-header-cell$align\">${esc(c.label)}</th>")
     }
     out.push("</tr></thead><tbody>")
     for row in rows {
-        out.push("<tr>")
-        for i in 0..w.columns.len() {
-            let c = w.columns[i]
-            let align = if c.is_numeric { " class=\"ft-number\"" } else { "" }
-            let cell = table_cell(c, row.values.get(c.name) ?? "", table_stored(row, c.name))
-            if i == 0 { cell = "<a href=\"$path/${row.id}\">$cell</a>" }
-            out.push("<td$align>$cell</td>")
+        out.push("<tr class=\"fi-ta-row fi-clickable\">")
+        for i in 0..columns.len() {
+            let c = columns[i]
+            let align = if c.is_numeric { " fi-align-end" } else { "" }
+            let cell = table_cell(c, shown_value(row, c.name), table_stored(row, c.name))
+            out.push(if i == 0 { "<td class=\"fi-ta-cell$align\"><a href=\"$path/${row.id}\" class=\"fi-ta-col\">$cell</a></td>" }
+                else { "<td class=\"fi-ta-cell$align\"><div class=\"fi-ta-col\">$cell</div></td>" })
         }
         out.push("</tr>")
     }
-    out.push("</tbody></table></div><p class=\"fw-note\">Newest ${rows.len()} of $total</p>")
+    out.push("</tbody></table></div></div></div></div>")
     out
 }
 
-/// Without spans, consecutive small and large cards form rows. One explicit span
-/// puts every card on a 12 column grid.
+/// Stats that follow each other share one overview across the page. Other widgets sit in two
+/// columns, or on a 12 column grid once any widget names a span.
 priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: FilterValues) -> str
     needs { sql.Db } fails { marrow.Error } {
     let html = ""
-    let current = ""
+    let stats = ""
+    let stat_count: u64 = 0
     let spans = items.any({ w => w.span > 0 })
     let known: Map<str,Vec<Field>> = []
-    for w in items {
+    let shown = items.clone()
+    shown.retain { w => (app.panel.resource(w.slug) ?? { return false }).offers(s, .List) }
+    for at in 0..shown.len() {
+        let w = shown[at]
         let .Some(r) = app.panel.resource(w.slug) else { continue }
-        if !r.allowed(s) { continue }
         if !known.contains(r.slug) { known.insert(r.slug.clone(), schema(app, r, s)?) }
         let fields = known.get(r.slug) ?? []
         let needed: Vec<str> = []
@@ -268,43 +252,41 @@ priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: Filter
         } else if !counted {
             rows = labelled(query, fields, query.get()?)
         }
-        let small = w.kind is .Stat
-        let layout = if spans { "fw-cols" } else if small { "fw-stats" } else { "fw-panels" }
-        if layout != current {
-            if !current.is_empty() { html.push("</div>") }
-            html.push("<div class=\"fw-grid $layout\">")
-            current = layout.clone()
-        }
-        let place = ""
-        let class = ""
-        if spans {
-            let span = if w.span > 0 { w.span } else if small { 4 } else { 6 }
-            place = " style=\"--span:$span\""
-            if span <= 6 { class = " fw-half" }
-        }
-        let tag = if filter_applies(filter, w) { "<span class=\"fw-tag\">Filtered</span>" } else { "" }
-        if small {
-            html.push("<dl class=\"fw-stat$class\"$place>${widget_stat(w, rows, if counted { esc(widget_number(w, decimal.Decimal.from_u64(query.count()?))) } else { widget_value(w, rows) })}")
-            if !tag.is_empty() { html.push("<dd class=\"fw-about\">$tag</dd>") }
-            html.push("</dl>")
+        let tag = if filter_applies(filter, w) { "<span class=\"fi-badge fi-size-sm\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">Filtered</span></span></span>" } else { "" }
+        if w.kind is .Stat {
+            let value = if counted { esc(widget_number(w, decimal.Decimal.from_u64(query.count()?))) } else { widget_value(w, rows) }
+            let symbol = if w.amount.is_empty() { r.icon.clone() } else { "o-banknotes" }
+            let card = widget_stat(w, symbol, rows, value, tag)
+            stats.push(if w.span == 0 { card } else { "<div class=\"fi-grid-col @xl:fi-grid-col-span\" style=\"--col-span-default:1/-1;--col-span-cxl:span ${w.span}/span ${w.span}\">$card</div>" })
+            stat_count += 1
+            if at + 1 < shown.len() && shown[at + 1].kind is .Stat { continue }
+            let columns: u64 = if stats.contains("--col-span-cxl") { 12 } else if stat_count >= 3 && stat_count % 3 == 1 { 4 } else { 3 }
+            html.push("<div class=\"fi-grid-col fi-wi-widget fi-wi-stats-overview\" style=\"--col-span-default:1/-1\"><section class=\"fi-section fi-section-not-contained\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content fi-grid-ctn\"><div class=\"fi-sc fi-sc-has-gap fi-grid @xl:fi-grid-cols\" style=\"--cols-default:repeat(1,minmax(0,1fr));--cols-cxl:repeat($columns,minmax(0,1fr))\">$stats</div></div></div></section></div>")
+            stats = ""
+            stat_count = 0
             continue
         }
         let path = "/admin/"
         std.url.encode_component(mut path, w.slug)
-        html.push("<section class=\"fw-panel$class\"$place><header><h2>${esc(w.label)}</h2>$tag")
-        if w.kind is .Latest | .Table { html.push("<a class=\"fw-all\" href=\"$path\">View all</a>") }
-        html.push("</header>")
-        if !w.about.is_empty() { html.push("<p class=\"fw-note fw-intro\">${esc(w.about)}</p>") }
-        html.push(match w.kind {
-            .Latest => widget_latest(w, rows, path),
-            .Table => widget_table(w, rows, query.count()?, path),
-            .Chart => widget_chart(w, rows),
-            _ => chart_html(w, rows, if w.kind is .Doughnut { labelled(query, fields, every.get()?) } else { [] }),
-        })
-        html.push("</section>")
+        let span = if w.span > 0 { w.span } else if spans { 6 } else { 1 }
+        let place = "style=\"--col-span-default:1/-1;--col-span-lg:span $span/span $span\""
+        if newest {
+            let columns = w.columns.clone()
+            if w.kind is .Latest {
+                for key in [w.key.clone(), w.detail.clone()] {
+                    for f in fields { if f.name == key { columns.push(column(key, f.label)) } }
+                }
+            }
+            html.push("<div class=\"fi-grid-col lg:fi-grid-col-span fi-wi-widget fi-wi-table\" $place>${widget_table(w, columns, rows, query.count()?, path, tag)}</div>")
+            continue
+        }
+        let about = if w.about.is_empty() { "" } else { "<p class=\"fi-section-header-description\">${esc(w.about)}</p>" }
+        let after = if tag.is_empty() { "" } else { "<div class=\"fi-section-header-after-ctn\">$tag</div>" }
+        let body = if w.kind is .Chart { widget_chart(w, rows) } else { chart_html(w, rows, if w.kind is .Doughnut { labelled(query, fields, every.get()?) } else { [] }) }
+        html.push("<div class=\"fi-grid-col lg:fi-grid-col-span fi-wi-widget fi-wi-chart\" $place><section class=\"fi-section fi-section-has-header\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 class=\"fi-section-header-heading\">${esc(w.label)}</h2>$about</div></div>$after</header><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\">$body</div></div></section></div>")
     }
-    if !current.is_empty() { html.push("</div>") }
-    html
+    if html.is_empty() { return "" }
+    "<div class=\"fi-wi fi-grid lg:fi-grid-cols\" style=\"--cols-default:repeat(1,minmax(0,1fr));--cols-lg:repeat(${if spans { "12" } else { "2" }},minmax(0,1fr))\">$html</div>"
 }
 
 /// Group the integer part of a signed decimal without rounding or dropping
@@ -327,61 +309,4 @@ pub fn grouped_number(decimal: str) -> str {
     }
     out.push(decimal[last..decimal.len()])
     out
-}
-
-pub fn widget_css() -> str {
-    r#"
-.fw-grid {
-    display:grid; gap:1.25rem; color:var(--ink); overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
-}
-.fw-grid+.fw-grid { margin-top:1.25rem }
-.fw-stats { grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)) }
-.fw-panels { grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr)) }
-.fw-stat,.fw-panel {
-    min-width:0; border-radius:.95rem; margin:0; background:var(--card);
-    border:1px solid var(--line); box-shadow:0 1px 3px #00000008;
-}
-.fw-stat { padding:1.2rem 1.4rem }
-.fw-stat dt { display:flex; align-items:center; gap:.55rem; font-size:.89rem; color:var(--muted); font-weight:550 }
-.fw-icon { display:inline-flex; color:var(--accent) }
-.fw-stat dd { margin:.55rem 0 0; font-size:clamp(1.65rem,2.5vw,2rem); font-weight:640; letter-spacing:-.04em; line-height:1.15 }
-.fw-panel { display:flex; flex-direction:column }
-.fw-panel>header {
-    padding:1.15rem 1.4rem; display:flex; align-items:center; justify-content:space-between;
-    gap:.75rem; border-bottom:1px solid var(--line);
-}
-.fw-panel>header h2 { font-size:1rem; line-height:1.5; font-weight:620; letter-spacing:-.018em; margin:0 }
-.fw-panel a:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
-.fw-panel .fw-all { font-size:.84rem; font-weight:600; color:color-mix(in srgb,var(--accent) 74%,var(--ink)); white-space:nowrap }
-.fw-all:hover { text-decoration:underline; text-underline-offset:3px }
-.fw-none { color:var(--muted); text-align:center; font-size:.94rem; padding:2rem; margin:auto }
-.fw-chart {
-    display:grid; gap:1.1rem; margin:0; max-height:24rem; overflow:auto;
-    flex:1; padding:1.5rem 1.4rem; align-content:space-evenly;
-}
-.fw-chart>div { position:relative; display:flex; justify-content:space-between; padding-bottom:1rem; gap:1rem; font-size:.9rem }
-.fw-chart dd { margin:0; font-weight:600 }
-.fw-track,.fw-track>span { position:absolute; border-radius:1rem; inset:0; display:block }
-.fw-track { top:auto; background:var(--bg); height:.55rem }
-.fw-track>span { background:var(--accent); min-width:2px }
-.fw-chart>div:nth-child(4n+2) .fw-track>span { background:#14b8a6 }
-.fw-chart>div:nth-child(4n+3) .fw-track>span { background:#818cf8 }
-.fw-chart>div:nth-child(4n+4) .fw-track>span { background:#94a3b8 }
-.fw-latest { margin:0; padding:0; list-style:none }
-.fw-latest li+li { border-top:1px solid var(--line) }
-.fw-latest li:last-child a { border-radius:0 0 .95rem .95rem }
-.fw-latest a {
-    display:flex; align-items:center; gap:.6rem; padding:1rem 1.4rem; color:inherit;
-    font-size:.89rem; font-weight:520; text-decoration:none;
-}
-.fw-latest a:hover { background:var(--bg) }
-.fw-latest a>span { flex:1; min-width:0 }
-.fw-latest small { color:var(--muted); max-width:40%; text-align:end; font-size:.8rem; font-weight:400 }
-.fw-latest svg { flex-shrink:0; color:var(--muted); width:1rem; height:1rem }
-@media(max-width:640px) {
-    .fw-grid { gap:.8rem }
-    .fw-grid+.fw-grid { margin-top:.8rem }
-    .fw-stat,.fw-panel>header,.fw-latest a { padding:1rem 1.1rem }
-}
-"#
 }

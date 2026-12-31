@@ -228,7 +228,10 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
         return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first, including any in the trash.")
     }
     if step == "purge" {
+        let files: Vec<StoredFile> = []
+        for row in selected { files.append_move(record_files(app,r,row)?) }
         app.schema.delete(r.slug,selected) catch { e => return failed_write(app.panel,s,e) }
+        app.loose.append_move(move files)
         return finish(mut app, "purged", "${selected.len()} from ${r.plural}", "${r.base()}/trash")
     }
     let inputs = hidden("csrf",s.csrf)

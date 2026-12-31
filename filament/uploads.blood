@@ -75,38 +75,64 @@ pub fn Application.open_uploads(mut app: Application, folder: str)
     for r in app.panel.resources { collect_uploads(app,r)? }
 }
 
-// Run under the same request lock as writes. Read every live, trashed and
-// historical value before removing anything. An unreadable snapshot aborts.
+// A file belongs to one record. Its key never moves to another.
+priv struct StoredFile { slug: str, record: u64, key: str }
+
+/// Every file that a record or an earlier version of it names.
+priv fn record_files(app: Application, r: Resource, row: marrow.Record) -> Vec<StoredFile> needs { sql.Db } fails { marrow.Error } {
+    let out: Vec<StoredFile> = []
+    if app.uploads.is_empty() || !r.fields.any({ f => f.upload() }) { return out }
+    let versions = app.schema.history(r.slug,row.id)?
+    for i in 0..=versions.len() {
+        for f in r.fields {
+            if !f.upload() { continue }
+            let value = if i == 0 { row.values.get(f.name) ?? "" } else { versions[i-1].values.get(f.name) ?? "" }
+            if value.is_empty() { continue }
+            let files: Vec<Attachment> = std.json.decode(value) ?? { fail .Io }
+            for file in files { out.push(StoredFile { slug: r.slug.clone(), record: row.id, key: file.key.clone() }) }
+        }
+    }
+    out
+}
+
+/// Remove at the start what an interrupted request left behind. This reads every
+/// live, trashed and historical value first. An unreadable snapshot aborts.
 priv fn collect_uploads(app: Application, r: Resource)
     needs { sql.Db, std.sys.Fs } fails { marrow.Error } {
     if app.uploads.is_empty() || !r.fields.any({ f => f.upload() }) { return }
-    if !private_folder(app.uploads) { fail .Io }
     let owned: Vec<UploadKey> = sql"select token, field from panel_uploads where resource = ${r.slug}".query_as() ?? { fail .Io }
     if owned.is_empty() { return }
     let keep: Set<str> = Set.new()
     for row in app.schema.query(r.slug).with_trashed().get()? {
-        let versions = app.schema.history(r.slug,row.id)?
-        for i in 0..=versions.len() {
-            for f in r.fields {
-                if !f.upload() { continue }
-                let value = if i == 0 { row.values.get(f.name) ?? "" } else { versions[i-1].values.get(f.name) ?? "" }
-                if value.is_empty() { continue }
-                let files: Vec<Attachment> = std.json.decode(value) ?? { fail .Io }
-                for file in files { let _ = keep.insert(file.key.clone()) }
-            }
-        }
+        for file in record_files(app,r,row)? { let _ = keep.insert(file.key.clone()) }
     }
     for item in owned {
-        if !upload_key(item.token) || keep.contains(item.token) { continue }
-        if !r.fields.any({ f => f.upload() && f.name == item.field }) { continue }
-        let path = std.path.join(app.uploads,item.token)
-        if std.sys.Fs.exists(path) ?? { fail .Io } {
-            let stat = std.sys.Fs.lstat(path) ?? { fail .Io }
-            if !(stat.kind is .File) { continue }
-            std.sys.Fs.remove(path) catch { _ => fail .Io }
-        }
-        let _ = sql"delete from panel_uploads where token = ${item.token}".exec() ?? { fail .Io }
+        if keep.contains(item.token) || !r.fields.any({ f => f.upload() && f.name == item.field }) { continue }
+        remove_upload(app,item.token)?
     }
+}
+
+/// Remove the files of a finished request that their record no longer names.
+priv fn release_uploads(app: Application, loose: Vec<StoredFile>)
+    needs { sql.Db, std.sys.Fs } fails { marrow.Error } {
+    for file in loose {
+        let .Some(r) = app.panel.resource(file.slug) else { continue }
+        let row = app.schema.query(r.slug).with_trashed().find(file.record)?
+        if row is .Some(kept) && record_files(app,r,kept)?.any({ f => f.key == file.key }) { continue }
+        remove_upload(app,file.key)?
+    }
+}
+
+priv fn remove_upload(app: Application, key: str) needs { sql.Db, std.sys.Fs } fails { marrow.Error } {
+    if !upload_key(key) { return }
+    if !private_folder(app.uploads) { fail .Io }
+    let path = std.path.join(app.uploads,key)
+    if std.sys.Fs.exists(path) ?? { fail .Io } {
+        let stat = std.sys.Fs.lstat(path) ?? { fail .Io }
+        if !(stat.kind is .File) { return }
+        std.sys.Fs.remove(path) catch { _ => fail .Io }
+    }
+    let _ = sql"delete from panel_uploads where token = $key".exec() ?? { fail .Io }
 }
 
 priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>, files: Vec<FilePart>)
@@ -157,7 +183,11 @@ priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.
             std.sys.AtomicFile.commit_durable(move staging,.Ordered) catch { _ => fail .Io }
         }
     }
-    write_row(mut app,r,s,row,input,if creating { "created" } else { "saved" },if creating { .Create } else { .Edit })?
+    let response = write_row(mut app,r,s,row,input,if creating { "created" } else { "saved" },if creating { .Create } else { .Edit })?
+    if response.status != 303 {
+        for key in keys { app.loose.push(StoredFile { slug: r.slug.clone(), record: row.id, key: key.clone() }) }
+    }
+    response
 }
 
 priv fn download_upload(app: Application, r: Resource, s: Session, row: marrow.Record, key: str, preview: bool)

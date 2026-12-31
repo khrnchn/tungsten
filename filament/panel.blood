@@ -55,6 +55,8 @@ pub struct Application {
     /// Off unless its config holds a key.
     pub assistant: Assistant = Assistant {}
     priv uploads: str = ""
+    // Files that the current request may have left without a record. The server empties this too.
+    priv loose: Vec<StoredFile> = []
     // Messages from the current request. The server empties this after every request.
     priv outbox: Vec<Notification> = []
 }

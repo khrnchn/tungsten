@@ -190,3 +190,41 @@ test "uploads never serve a symlink or content changed after the save" {
         assert std.sys.Fs.lstat(target)?.kind is .Symlink && std.sys.Fs.read_text(other)? == "<svg>"
     }
 }
+
+test "uploads are removed when the assistant deletes its record for good" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = dir.join("private")?
+        let app = Panel { brand: "Test", resources: [Resource {
+            slug: "notes", title: "name", singular: "Note", plural: "Notes",
+            fields: [field("name", "Name", "text").required(), field("doc", "File", "file")],
+            columns: [column("name", "Name")],
+        }] }.start()?
+        app.open_uploads(folder)?
+        app.assistant = awake()
+        let hash = password_hash(OWNER_PASSWORD, "$$argon2id$$v=19$$m=19456,t=2,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$")?
+        let _ = app.accounts.schema.save("panel_accounts", 0, 0, marrow.values([
+            ("name", "Ada"), ("email", "ada@example.com"), ("role", "Administrator"), ("password", hash),
+        ]))?
+        let doc = FilePart { field: "doc", name: "a.txt", data: std.bytes.of_str("private") }
+        assert dispatch(mut app, panel_actor("Administrator"), "/admin/notes/create", true, panel_values("name=One"), [doc])?.status == 303
+        let state = std.sync.Mutex.new(Runtime { gate: Gate { setup_key: "", port: 9000 }, app })
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=ada%40example.com&password=correct+horse+battery"), "filament_9000")
+        let csrf = csrf_of(exchange(state, "GET", "/admin/notes/create", me, "").body)
+        assert exchange(state, "POST", "/admin/assistant", me, "csrf=$csrf&do=ask&text=Delete+it").status == 303
+        // exchange hands the waiting request to a closed queue, so play the provider directly.
+        state.with { mut run =>
+            for id in run.app.assistant.conversations.keys_view().to_vec() {
+                let talk = run.app.assistant.conversations.remove(id) ?? { continue }
+                talk.reply = .Some(assistant_reply("gemini", calls("delete_record", "{\"resource\":\"notes\",\"id\":1}")))
+                run.app.assistant.conversations.insert(id, talk)
+            }
+        }
+        let html = exchange(state, "GET", "/admin/assistant", me, "").body
+        assert exchange(state, "POST", "/admin/assistant", me, "csrf=$csrf&do=confirm&id=${proposal_id(html)}").status == 303
+        assert exchange(state, "GET", "/admin/notes/1", me, "").status == 404
+        assert std.sys.Fs.list(folder)?.is_empty()
+    }
+}

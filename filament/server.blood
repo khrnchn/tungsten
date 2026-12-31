@@ -223,13 +223,7 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
         } else if path == "/admin/users" || path.starts_with("/admin/users/") {
             users(mut app, session, path, post, params, done)?
         } else {
-            let result = try dispatch(mut app, session, path, post, params, form.files)
-            if post && !app.uploads.is_empty() && path.split("/").get_cloned(2) is .Some(slug) && app.panel.resource(slug) is .Some(r) {
-                if (try collect_uploads(app,r)).is_err() {
-                    app.outbox.push(Notification { tone: .Warning, title: "File cleanup could not finish." })
-                }
-            }
-            result?
+            dispatch(mut app, session, path, post, params, form.files)?
         }
     } catch {
         HashNeeded { password, against } => fail HashNeeded { password, against },
@@ -238,6 +232,10 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
     // Every HTML answer shows the flash.
     let html = (response.header("Content-Type") ?? "").starts_with("text/html")
     if html && (post || req.method() == .Get) { app.accounts.clear_flash(who)? }
+    let loose = std.mem.take(mut app.loose)
+    if (try release_uploads(app, loose)).is_err() {
+        app.outbox.push(Notification { tone: .Warning, title: "File cleanup could not finish." })
+    }
     let sent = std.mem.take(mut app.outbox)
     for note in sent { app.accounts.notify(who.account.id, note, now, who.id)? }
     response

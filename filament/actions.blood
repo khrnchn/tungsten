@@ -131,6 +131,13 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let saved = app.schema.save(r.slug, row.id, row.revision, updated.values, s.account.email, s.now) catch {
         e => return failed_write(app.panel, s, e),
     }
+    for f in r.fields {
+        if !f.upload() { continue }
+        let kept = saved.values.get(f.name) ?? ""
+        for file in attachments(row.values.get(f.name) ?? "") {
+            if !kept.contains(file.key) { app.loose.push(StoredFile { slug: r.slug.clone(), record: row.id, key: file.key.clone() }) }
+        }
+    }
     finish(mut app, event, "${r.singular} #${saved.id}", "${r.base()}/${saved.id}")
 }
 
@@ -232,7 +239,10 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
         app.schema.trash(r.slug, selected, s.account.email, s.now) catch { e => return failed_write(app.panel,s,e) }
         return finish(mut app, "trashed", "${selected.len()} from ${r.plural}", r.base())
     }
+    let files: Vec<StoredFile> = []
+    for row in selected { files.append_move(record_files(app,r,row)?) }
     app.schema.delete(r.slug, selected) catch { e => return failed_write(app.panel,s,e) }
+    app.loose.append_move(move files)
     finish(mut app, "deleted", "${selected.len()} from ${r.plural}", r.base())
 }
 

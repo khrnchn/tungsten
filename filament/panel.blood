@@ -1,0 +1,157 @@
+namespace filament
+
+/// A resource is registered once. Its field and column sets drive all pages.
+pub struct Resource {
+    pub slug: str
+    pub singular: str
+    pub plural: str
+    pub title: str
+    pub fields: Vec<Field>
+    pub columns: Vec<Column>
+    pub group: str = "Workspace"
+    pub icon: str = "list"
+    pub parents: Map<str,str> = []
+    pub actions: Vec<Action> = []
+    pub admins_only: bool = false
+    pub read_only: bool = false
+    pub allow_delete: bool = true
+    pub scope_key: str = ""
+    pub scope_value: str = ""
+}
+
+pub struct Action {
+    pub name: str
+    pub label: str
+    pub key: str
+    pub value: str
+    pub admins_only: bool = false
+}
+
+pub struct Panel {
+    pub brand: str
+    pub resources: Vec<Resource>
+    pub widgets: Vec<Widget> = []
+}
+
+pub struct Application {
+    pub panel: Panel
+    pub store: Store
+}
+
+pub fn Resource.base(r: Resource) -> str { "/admin/${r.slug}" }
+
+pub fn Panel.resource(panel: Panel, slug: str) -> Option<Resource> {
+    for r in panel.resources {
+        if r.slug == slug { return .Some(r.clone()) }
+    }
+    .None
+}
+
+priv fn identifier(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+pub fn Panel.valid(panel: Panel) -> bool {
+    let seen: Set<str> = Set.new()
+    for r in panel.resources {
+        if !identifier(r.slug) || !seen.insert(r.slug.clone()) || r.slug == "search" { return false }
+        let names: Set<str> = Set.new()
+        for f in r.fields {
+            if !identifier(f.name) || !names.insert(f.name.clone()) || f.name == "csrf" || f.name == "revision" { return false }
+        }
+        if !names.contains(r.title) { return false }
+        for key in r.parents.keys_view() {
+            let slug = r.parents.get(key) ?? ""
+            if !names.contains(key) || panel.resource(slug).is_none() || slug == r.slug { return false }
+        }
+        let actions: Set<str> = Set.new()
+        for a in r.actions {
+            if !identifier(a.name) || !actions.insert(a.name.clone()) || !names.contains(a.key) { return false }
+        }
+    }
+    !panel.resources.is_empty()
+}
+
+pub fn Resource.allowed(r: Resource, session: Session) -> bool {
+    !r.admins_only || session.role == "Administrator"
+}
+
+pub fn Resource.writable(r: Resource, session: Session) -> bool {
+    r.allowed(session) && !r.read_only && (session.role == "Administrator" || session.role == "Editor")
+}
+
+pub fn Resource.deletable(r: Resource, session: Session) -> bool {
+    r.writable(session) && r.allow_delete && session.role == "Administrator"
+}
+
+pub fn Resource.visible(r: Resource, session: Session, row: Record) -> bool {
+    if !r.allowed(session) { return false }
+    if r.scope_key == "" || session.role == "Administrator" { return true }
+    row.values.lookup(r.scope_key) == .Some(r.scope_value.clone())
+}
+
+priv fn visible_rows(app: Application, r: Resource, session: Session) -> Vec<Record> {
+    let result = rows(app.store, r.slug)
+    result.retain { row => r.visible(session, row) }
+    result
+}
+
+priv fn record_title(r: Resource, row: Record) -> str {
+    let title = row.values.get(r.title) ?? ""
+    if title.trim() == "" { return "#${row.id}" }
+    title
+}
+
+/// Resolve relationship choices for this user on every read AND every submit.
+priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field> {
+    let fields = r.fields.clone()
+    for f in mut fields {
+        let .Some(slug) = r.parents.lookup(f.name) else { continue }
+        f.choices.clear()
+        f.choice_labels.clear()
+        let .Some(parent) = app.panel.resource(slug) else { continue }
+        for row in visible_rows(app, parent, session) {
+            f.choices.push("${row.id}")
+            f.choice_labels.push(record_title(parent, row))
+        }
+    }
+    fields
+}
+
+priv fn display_rows(app: Application, r: Resource, session: Session) -> Vec<Record> {
+    let data = visible_rows(app, r, session)
+    if r.parents.is_empty() { return data }
+    let fields = schema(app, r, session)
+    for row in mut data {
+        for f in fields {
+            if !r.parents.contains(f.name) { continue }
+            let value = row.values.get(f.name) ?? ""
+            let label = "—"
+            for i in 0..f.choices.len() {
+                if f.choices[i] == value { label = f.choice_labels[i].clone() }
+            }
+            row.values.insert(f.name.clone(), move label)
+        }
+    }
+    data
+}
+
+// Restrict deletion even if the referring resource is not visible to the actor.
+priv fn referenced(app: Application, r: Resource, selected: Vec<Record>) -> bool {
+    let ids: Set<str> = Set.new()
+    for row in selected { let _ = ids.insert("${row.id}") }
+    for child in app.panel.resources {
+        for key in child.parents.keys_view() {
+            if (child.parents.get(key) ?? "") != r.slug { continue }
+            for row in rows(app.store, child.slug) {
+                if ids.contains(row.values.get(key) ?? "") { return true }
+            }
+        }
+    }
+    false
+}

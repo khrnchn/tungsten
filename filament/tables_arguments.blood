@@ -1,0 +1,77 @@
+namespace filament
+
+priv fn table_capability(cols: Vec<Column>, name: str, op: str) -> bool {
+    for c in cols {
+        if name != c.name { continue }
+        return match op {
+            "columnSearches" => c.can_target,
+            "filters" => c.can_filter,
+            "grouping" => c.can_group,
+            "sort" => c.can_sort,
+            _ => false,
+        }
+    }
+    false
+}
+
+priv fn table_argument_text(value: std.json.Cursor) -> Option<str> {
+    let text = value.as_str() ?? { return .None }
+    if text.contains("\0") { return .None }
+    .Some(text)
+}
+
+/// Translate Filament list arguments into the same selection used by HTML and
+/// CSV. Returns the invalid argument path so callers can report a field error.
+/// A grouped sort named e.g. "status_then_name" requires both capabilities.
+pub fn table_arguments(cols: Vec<Column>, args: std.json.Cursor) -> Result<Map<str,str>,str> {
+    let data: Map<str,str> = []
+    let fields = args
+    while (fields.next_field() ?? { return .Err("arguments") }) is .Some(f) {
+        let key = f.key_str() ?? { return .Err("arguments") }
+        let path = "arguments.$key"
+        if key == "columnSearches" || key == "filters" {
+            let prefix = if key == "columnSearches" { "search" } else { "filter" }
+            let nested = f.value
+            while (nested.next_field() ?? { return .Err(path) }) is .Some(item) {
+                let name = item.key_str() ?? { return .Err(path) }
+                let input = "${prefix}_$name"
+                if !table_capability(cols, name, key) || data.contains(input) { return .Err("$path.$name") }
+                let text = table_argument_text(item.value) ?? { return .Err("$path.$name") }
+                data.insert(input, text)
+            }
+        } else if key == "page" || key == "perPage" {
+            let number = f.value.as_u64() ?? { return .Err(path) }
+            if number == 0 { return .Err(path) }
+            if key == "perPage" && !table_sizes().contains(number) { return .Err(path) }
+            data.insert(if key == "page" { "page" } else { "per_page" }, "$number")
+        } else {
+            let text = table_argument_text(f.value) ?? { return .Err(path) }
+            match key {
+                "search" => data.insert("q", text),
+                "sort" => data.insert("sort", text),
+                "grouping" => {
+                    if !table_capability(cols, text, key) { return .Err(path) }
+                    data.insert("group", text)
+                }
+                "direction" | "groupingDirection" => {
+                    if text != "asc" && text != "desc" { return .Err(path) }
+                    data.insert(if key == "direction" { "dir" } else { "group_dir" }, text)
+                }
+                _ => return .Err(path),
+            }
+        }
+    }
+    let sort = data.get("sort") ?? ""
+    if !sort.is_empty() && !table_capability(cols, sort, "sort") {
+        let parts = sort.split("_then_")
+        if parts.len() != 2 || data.contains("group")
+            || !table_capability(cols, parts[0], "grouping") || !table_capability(cols, parts[1], "sort") {
+            return .Err("arguments.sort")
+        }
+        let direction = data.get("dir") ?? "asc"
+        data.insert("group", parts[0].clone())
+        data.insert("sort", parts[1].clone())
+        data.insert("group_dir", direction)
+    }
+    .Ok(data)
+}

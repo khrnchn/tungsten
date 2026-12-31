@@ -1,0 +1,267 @@
+namespace filament
+
+@derive(Copy)
+pub struct TableAccess {
+    pub writable: bool = false
+    pub deletable: bool = false
+    pub exportable: bool = false
+}
+
+priv fn table_param(mut url: str, key: str, value: str) {
+    url.push("&")
+    std.url.push_query(mut url, key, value)
+}
+
+// Links carry only the server-approved state, never arbitrary query parameters.
+priv fn table_query(base: str, page: TableSelection, target: u64, sort: str, desc: bool) -> str {
+    let url = "$base?page=$target"
+    if page.per_page != 10 { table_param(mut url, "per_page", "${page.per_page}") }
+    if !page.search.is_empty() { table_param(mut url, "q", page.search) }
+    if !page.group.is_empty() { table_param(mut url, "group", page.group) }
+    if page.group_descending { table_param(mut url, "group_dir", "desc") }
+    for key in page.targeted.keys_view() {
+        table_param(mut url, "search_$key", page.targeted.get(key) ?? "")
+    }
+    for key in page.hidden { table_param(mut url, "hide_$key", "1") }
+    if !sort.is_empty() {
+        table_param(mut url, "sort", sort)
+        if desc { table_param(mut url, "dir", "desc") }
+    }
+    for key in page.filters.keys_view() {
+        table_param(mut url, "filter_$key", page.filters.get(key) ?? "")
+    }
+    esc(url)
+}
+
+priv fn table_option(value: str, label: str, selected: bool) -> str {
+    let active = if selected { " selected" } else { "" }
+    "<option value=\"${esc(value)}\"$active>${esc(label)}</option>"
+}
+
+priv fn table_boolean(value: str) -> str {
+    match std.text.lower(value) {
+        "1" | "on" | "yes" | "true" => "Yes",
+        "0" | "off" | "no" | "false" => "No",
+        _ => value.clone(),
+    }
+}
+
+priv fn table_choices(c: Column, rows: Vec<Record>, active: str) -> str {
+    let choices: Vec<str> = []
+    for row in rows {
+        let v = row.values.get(c.name) ?? ""
+        if !v.is_empty() { choices.push(v) }
+    }
+    if !active.is_empty() { choices.push(active.clone()) }
+    choices.sort()
+    let html = "<select name=\"filter_${esc(c.name)}\" aria-label=\"Filter by ${esc(c.label)}\">"
+    html.push(table_option("", "All · ${c.label}", active.is_empty()))
+    let previous = ""
+    for v in choices {
+        if v == previous { continue }
+        previous = v.clone()
+        let label = if c.as_boolean { table_boolean(v) } else { v.clone() }
+        html.push(table_option(v, label, v == active))
+    }
+    html.push("</select>")
+    html
+}
+
+priv fn table_options(cols: Vec<Column>, page: TableSelection) -> str {
+    let body = ""
+    for c in cols {
+        if c.can_target {
+            let text = esc(page.targeted.get(c.name) ?? "")
+            body.push("<label>Search ${esc(c.label)} <input name=\"search_${esc(c.name)}\" type=\"search\" value=\"$text\"></label>")
+        }
+        if c.can_hide {
+            let checked = if page.hidden.contains(c.name) { " checked" } else { "" }
+            body.push("<label><input type=\"checkbox\" name=\"hide_${esc(c.name)}\" value=\"1\"$checked> Hide ${esc(c.label)}</label>")
+        }
+    }
+    if !page.group.is_empty() {
+        let checked = if page.group_descending { " checked" } else { "" }
+        body.push("<label><input type=\"checkbox\" name=\"group_dir\" value=\"desc\"$checked> Reverse groups</label>")
+    }
+    if body.is_empty() { return "" }
+    let active = !page.targeted.is_empty() || !page.hidden.is_empty() || page.group_descending
+    let state = if active { " open" } else { "" }
+    "<details class=\"ft-options\"$state><summary>Table options</summary><div>$body</div></details>"
+}
+
+priv fn table_controls(cols: Vec<Column>, rows: Vec<Record>, page: TableSelection, base: str, exportable: bool) -> str {
+    let html = "<form class=\"ft-tools\" method=\"get\" action=\"${esc(base)}\" role=\"search\">"
+    if !page.sort.is_empty() {
+        html.push("<input type=\"hidden\" name=\"sort\" value=\"${esc(page.sort)}\">")
+        if page.descending { html.push("<input type=\"hidden\" name=\"dir\" value=\"desc\">") }
+    }
+    let search = false
+    let groups = ""
+    for c in cols {
+        if c.can_search { search = true }
+        if c.can_group { groups.push(table_option(c.name, c.label, page.group == c.name)) }
+    }
+    if search {
+        html.push("<label class=\"ft-search\"><svg aria-hidden=\"true\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle cx=\"10.5\" cy=\"10.5\" r=\"6.5\"/><path d=\"m16 16 5 5\"/></svg>")
+        html.push("<input type=\"search\" aria-label=\"Search records\" placeholder=\"Search\" name=\"q\" value=\"${esc(page.search)}\"></label>")
+    }
+    for c in cols {
+        if c.can_filter { html.push(table_choices(c, rows, page.filters.get(c.name) ?? "")) }
+    }
+    if !groups.is_empty() {
+        html.push("<select name=\"group\" aria-label=\"Group by\"><option value=\"\">Group by</option>$groups</select>")
+    }
+    html.push("<select name=\"per_page\" aria-label=\"Records per page\">")
+    for n in table_sizes() { html.push(table_option("$n", "$n per page", page.per_page == n)) }
+    html.push("</select><button class=\"ft-apply\" type=\"submit\">Apply</button>")
+    if !page.targeted.is_empty() || !page.hidden.is_empty() || !page.search.is_empty() || !page.filters.is_empty() || !page.group.is_empty() || !page.sort.is_empty() || page.per_page != 10 {
+        html.push("<a class=\"ft-reset\" href=\"${esc(base)}\">Reset</a>")
+    }
+    if exportable {
+        let path = table_query("$base/export", page, 1, page.sort, page.descending)
+        html.push("<a class=\"ft-export\" href=\"$path\" download>Export CSV</a>")
+    }
+    html.push(table_options(cols, page))
+    html.push("</form>")
+    html
+}
+
+priv fn table_header(cols: Vec<Column>, page: TableSelection, base: str, deletable: bool) -> str {
+    let html = "<thead><tr>"
+    if deletable { html.push("<th scope=\"col\" class=\"ft-select\"><span class=\"ft-sr\">Select</span></th>") }
+    for c in cols {
+        let active = c.can_sort && page.sort == c.name
+        let order = if page.descending { "descending" } else { "ascending" }
+        let sort_attr = if active { " aria-sort=\"$order\"" } else { "" }
+        let align = if c.is_numeric { " class=\"ft-number\"" } else { "" }
+        html.push("<th scope=\"col\"$sort_attr$align>")
+        if c.can_sort {
+            let href = table_query(base, page, 1, c.name, active && !page.descending)
+            let arrow = if !active { "↕" } else if page.descending { "↓" } else { "↑" }
+            html.push("<a href=\"$href\">${esc(c.label)} <span aria-hidden=\"true\">$arrow</span></a>")
+        } else {
+            html.push(esc(c.label))
+        }
+        html.push("</th>")
+    }
+    html.push("<th scope=\"col\" class=\"ft-links\"><span class=\"ft-sr\">Actions</span></th></tr></thead>")
+    html
+}
+
+priv fn table_tone(value: str) -> str {
+    match std.text.lower(value) {
+        "published" | "approved" | "active" | "yes" | "paid" | "completed" | "done" => "good",
+        "pending" | "review" | "in progress" | "scheduled" | "processing" => "wait",
+        "rejected" | "overdue" | "failed" | "cancelled" | "blocked" => "bad",
+        _ => "neutral",
+    }
+}
+
+priv fn table_cell(c: Column, value: str) -> str {
+    if value.is_empty() { return "<span class=\"ft-faint\">${esc(c.fallback)}</span>" }
+    let display = if c.as_boolean { table_boolean(value) } else { value.clone() }
+    if c.is_numeric {
+        if c.currency.is_empty() { display = grouped_number(value) }
+        else if (try decimal.Decimal.parse_exact(value)).ok() is .Some(n) { display = table_amount(c, n) }
+    }
+    let text = esc(display)
+    if c.max_length > 0 && display.len() > c.max_length {
+        let end: u64 = 0
+        let length: u64 = 0
+        while end < display.len() && length < c.max_length {
+            end = std.text.next_grapheme(display, end)
+            length += 1
+        }
+        if end < display.len() {
+            text = "<span title=\"$text\">${esc(display[0..end].clone())}…</span>"
+        }
+    }
+    if c.as_badge || c.as_boolean { return "<span class=\"ft-pill ft-${table_tone(display)}\">$text</span>" }
+    text
+}
+
+priv fn table_row(cols: Vec<Column>, row: Record, base: str, writable: bool, deletable: bool) -> str {
+    let path = "${esc(base)}/${row.id}"
+    let html = "<tr>"
+    if deletable {
+        html.push("<td class=\"ft-select\"><input aria-label=\"Select record ${row.id}\" type=\"checkbox\" name=\"row_${row.id}\" value=\"${row.revision}\"></td>")
+    }
+    for c in cols {
+        let align = if c.is_numeric { "ft-cell ft-number" } else { "ft-cell" }
+        let cell = table_cell(c, row.values.get(c.name) ?? "")
+        html.push("<td class=\"$align\" data-label=\"${esc(c.label)}\"><div>$cell</div></td>")
+    }
+    html.push("<td class=\"ft-links\"><a href=\"$path\">View<span class=\"ft-sr\"> record ${row.id}</span></a>")
+    if writable { html.push("<a href=\"$path/edit\">Edit<span class=\"ft-sr\"> record ${row.id}</span></a>") }
+    html.push("</td></tr>")
+    html
+}
+
+priv fn table_paging(page: TableSelection, base: str) -> str {
+    let total = page.indices.len()
+    if total == 0 { return "" }
+    let html = "<div class=\"ft-page\"><span>Showing <b>${page.first + 1}–${page.last}</b> of <b>$total</b></span>"
+    if page.pages > 1 {
+        html.push("<nav aria-label=\"Table pages\">")
+        if page.page > 1 {
+            let prev = table_query(base, page, page.page - 1, page.sort, page.descending)
+            html.push("<a rel=\"prev\" href=\"$prev\">Previous</a>")
+        }
+        html.push("<span aria-current=\"page\">${page.page} / ${page.pages}</span>")
+        if page.page < page.pages {
+            let next = table_query(base, page, page.page + 1, page.sort, page.descending)
+            html.push("<a rel=\"next\" href=\"$next\">Next</a>")
+        }
+        html.push("</nav>")
+    }
+    html.push("</div>")
+    html
+}
+
+pub fn render_table(
+    cols: Vec<Column>, rows: Vec<Record>, params: Map<str,str>, base: str,
+    csrf: str, access: TableAccess,
+) -> str {
+    let writable = access.writable
+    let deletable = access.deletable
+    let page = select_table(cols, rows, params)
+    let html = "<section class=\"ft-table\" aria-label=\"Records\">"
+    html.push(table_controls(cols, rows, page, base, access.exportable))
+    if page.indices.is_empty() {
+        let message = if rows.is_empty() { "No records yet" } else { "No matching records" }
+        html.push("<div class=\"ft-empty\">$message</div></section>")
+        return html
+    }
+    if deletable {
+        html.push("<form class=\"ft-bulk\" method=\"post\" action=\"${esc(base)}/bulk\"><input name=\"csrf\" type=\"hidden\" value=\"${esc(csrf)}\">")
+    }
+    html.push("<div class=\"ft-scroll\"><table aria-label=\"Records\">")
+    let visible: Vec<Column> = []
+    for c in cols {
+        if !page.hidden.contains(c.name) { visible.push(c.clone()) }
+    }
+    html.push(table_header(visible, page, base, deletable))
+    html.push("<tbody>")
+    let group = ""
+    for i in page.first..page.last {
+        let row = rows[page.indices[i]]
+        if !page.group.is_empty() {
+            let label = row.values.get(page.group) ?? ""
+            if i == page.first || group != label {
+                group = label.clone()
+                let span = visible.len() + (if deletable { 2 } else { 1 })
+                let heading = if label.is_empty() { "No value" } else { esc(label) }
+                html.push("<tr class=\"ft-group\"><th colspan=\"$span\">$heading</th></tr>")
+            }
+        }
+        html.push(table_row(visible, row, base, writable, deletable))
+    }
+    html.push("</tbody></table></div>")
+    if deletable {
+        html.push("<div class=\"ft-delete\"><button type=\"submit\">Delete selected</button></div></form>")
+    }
+    html.push(table_sums(visible, rows, page))
+    html.push(table_paging(page, base))
+    html.push("</section>")
+    html
+}

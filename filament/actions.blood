@@ -1,0 +1,156 @@
+namespace filament
+
+priv fn revision(params: Map<str,str>) -> u64 {
+    std.num.parse_u64(params.get("revision") ?? "") ?? std.u64.MAX
+}
+
+priv fn denied(p: Panel, s: Session) -> http.Response {
+    problem(p, s, 403, "Your account cannot perform this action.")
+}
+
+priv fn failed_write(panel: Panel, s: Session, error: StoreError) -> http.Response {
+    match error {
+        .Conflict => problem(panel, s, 409, "The record changed or was deleted. Open the latest version before trying again."),
+        .Invalid => problem(panel, s, 422, "Check the selected records and try again."),
+        .Io | .Corrupt => problem(panel, s, 503, "Storage is unavailable. Your change was not saved."),
+    }
+}
+
+priv fn write_row(mut app: Application, r: Resource, s: Session, row: Record,
+    input: Map<str,str>, event: str) -> http.Response needs { std.sys.Fs } {
+    if !r.writable(s) { return denied(app.panel, s) }
+    let fields = schema(app, r, s)
+    let errors = validate(fields, input)
+    if !errors.is_empty() {
+        if event == "saved" || event == "created" { return edit_page(app, r, s, row, input, errors) }
+        return problem(app.panel, s, 422, "This change no longer passes validation. Edit the record to review it.")
+    }
+    let updated = row.clone()
+    let changes = clean(fields, input)
+    for key in changes.keys_view() {
+        updated.values.insert(key.clone(), changes.get(key) ?? "")
+    }
+    if !r.visible(s, updated) { return denied(app.panel, s) }
+    let saved = save_record(mut app.store, r.slug, row.id, row.revision, updated.values) catch {
+        e => return failed_write(app.panel, s, e),
+    }
+    redirect("${r.base()}/${saved.id}?done=$event")
+}
+
+priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<Record>) -> http.Response {
+    let out = "<form class=\"card\" method=\"post\" action=\"${r.base()}/bulk/delete\">${hidden("csrf",s.csrf)}<h2>Delete these records permanently?</h2>"
+    for row in selection {
+        out.push(hidden("row_${row.id}", "${row.revision}"))
+        out.push("<div class=\"item\">${esc(record_title(r,row))}</div>")
+    }
+    out.push("<div class=\"controls\"><button class=\"btn red\">Confirm deletion</button><a class=\"btn\" href=\"${r.base()}\">Cancel</a></div></form>")
+    page(200, shell(panel, s, r.slug, "Delete selection", "", out))
+}
+
+priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>, confirmed: bool)
+    -> http.Response needs { std.sys.Fs } {
+    if !r.deletable(s) { return denied(app.panel,s) }
+    let selected: Vec<Record> = []
+    for key in params.keys_view() {
+        if key == "csrf" { continue }
+        if !key.starts_with("row_") { return http.Response.status(400) }
+        let id = std.num.parse_u64(key[4..]) ?? 0
+        let v = std.num.parse_u64(params.get(key) ?? "") ?? 0
+        if key != "row_$id" || id == 0 { return http.Response.status(400) }
+        let .Some(row) = find_record(app.store, r.slug, id) else { return failed_write(app.panel,s,.Conflict) }
+        if !r.visible(s,row) { return denied(app.panel,s) }
+        if row.revision != v { return failed_write(app.panel,s,.Conflict) }
+        selected.push(row.clone())
+    }
+    if selected.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
+    if referenced(app,r,selected) {
+        return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first.")
+    }
+    if !confirmed { return confirm_delete(app.panel,r,s,selected) }
+    delete_records(mut app.store, r.slug, selected) catch { e => return failed_write(app.panel,s,e) }
+    redirect("${r.base()}?done=deleted")
+}
+
+priv fn run_action(mut app: Application, r: Resource, s: Session, row: Record, key: str, post: bool)
+    -> http.Response needs { std.sys.Fs } {
+    if !r.writable(s) { return denied(app.panel,s) }
+    for a in r.actions {
+        if a.name != key { continue }
+        if a.admins_only && s.role != "Administrator" { return denied(app.panel,s) }
+        let path = "${r.base()}/${row.id}"
+        if !post {
+            let confirm = "<form class=\"card\" method=\"post\" action=\"$path/action/$key\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}<h2>${esc(record_title(r,row))}</h2><p>Set ${esc(a.key)} to <strong>${esc(a.value)}</strong>?</p><div class=\"controls\"><button class=\"btn primary\">${esc(a.label)}</button><a class=\"btn\" href=\"$path\">Cancel</a></div></form>"
+            return page(200,shell(app.panel,s,r.slug,a.label,"",confirm))
+        }
+        let input = row.values.clone()
+        input.insert(a.key.clone(),a.value.clone())
+        return write_row(mut app,r,s,row,input,"action")
+    }
+    http.Response.status(404)
+}
+
+priv fn dispatch(mut app: Application, s: Session, path: str, post: bool, params: Map<str,str>)
+    -> http.Response needs { std.sys.Fs } {
+    if path == "/admin" && !post { return dashboard(app,s) }
+    if path == "/admin/search" && !post { return search_page(app,s,params) }
+    let parts = path.split("/")
+    if !path.starts_with("/admin/") || parts.len() < 3 || parts.len() > 6 { return http.Response.status(404) }
+    let .Some(r) = app.panel.resource(parts[2]) else { return problem(app.panel,s,404,"Unknown resource.") }
+    if !r.allowed(s) { return denied(app.panel,s) }
+    if parts.len() == 3 {
+        if post { return http.Response.status(405) }
+        return list_page(app,r,s,params)
+    }
+    let key = parts[3]
+    if key == "export" && !post && parts.len() == 4 {
+        return http.Response.text(200,table_csv(r.columns,display_rows(app,r,s),params))
+            .with_content_type("text/csv; charset=utf-8")
+            .with_header("Content-Disposition","attachment; filename=\"${r.slug}.csv\"")
+    }
+    if key == "create" && parts.len() == 4 {
+        if !r.writable(s) { return denied(app.panel,s) }
+        let row = Record { id: 0, revision: 0, values: [] }
+        if !post {
+            let defaults: Map<str,str> = []
+            for field_name in r.parents.keys_view() {
+                if params.lookup(field_name) is .Some(id) { defaults.insert(field_name.clone(),id.clone()) }
+            }
+            return edit_page(app,r,s,row,defaults,[])
+        }
+        return write_row(mut app,r,s,row,params,"created")
+    }
+    if key == "bulk" && post {
+        if parts.len() == 4 { return bulk(mut app,r,s,params,false) }
+        if parts.len() == 5 && parts[4] == "delete" { return bulk(mut app,r,s,params,true) }
+        return http.Response.status(404)
+    }
+    let id = std.num.parse_u64(key) ?? 0
+    if id == 0 || key != "$id" { return http.Response.status(404) }
+    let .Some(row) = find_record(app.store, r.slug, id) else { return problem(app.panel,s,404,"Record unavailable.") }
+    if !r.visible(s,row) { return problem(app.panel,s,404,"Record unavailable.") }
+    if parts.len() == 4 && !post { return detail(app,r,s,row,params) }
+    if !r.writable(s) && (post || parts.len() == 5) { return denied(app.panel,s) }
+    if post && revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
+    if parts.len() == 5 {
+        if parts[4] == "edit" {
+            if !post { return edit_page(app,r,s,row,row.values,[]) }
+            return write_row(mut app,r,s,row,params,"saved")
+        }
+        if parts[4] == "delete" && !post {
+            if !r.deletable(s) { return denied(app.panel,s) }
+            return confirm_delete(app.panel,r,s,[row.clone()])
+        }
+    }
+    if parts.len() == 6 {
+        if parts[4] == "action" { return run_action(mut app,r,s,row,parts[5],post) }
+        if parts[4] == "history" {
+            if s.role != "Administrator" { return denied(app.panel,s) }
+            let version = std.num.parse_u64(parts[5]) ?? 0
+            if !post { return history_page(app,r,s,row,version) }
+            if version == 0 || version >= row.revision { return http.Response.status(404) }
+            let old = record_history(app.store,r.slug,id)[version - 1]
+            return write_row(mut app,r,s,row,old.values,"restored")
+        }
+    }
+    http.Response.status(404)
+}

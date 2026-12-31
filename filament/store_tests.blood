@@ -1,0 +1,237 @@
+namespace filament
+
+priv fn sample_values(title: str) -> Map<str, str> {
+    let fields: Map<str, str> = Map.new()
+    fields.insert("title", title.clone())
+    fields
+}
+
+test "store creates, updates and deletes without recycling IDs" {
+    provide { std.sys.MemFs } {
+        let store = load_store("data.json")?
+        let a = save_record(mut store, "posts", 0, 0, sample_values("First"))?
+        let b = save_record(mut store, "posts", 0, 0, sample_values("Second"))?
+        let c = save_record(mut store, "posts", a.id, a.revision, sample_values("Edited"))?
+        assert a.id == 1 && b.id == 2
+        assert c.id == a.id && c.revision == 2
+        let copies = rows(load_store("data.json")?, "posts")
+        assert copies.len() == 2
+        assert copies[0].values.get("title")? == "Edited"
+        delete_records(mut store, "posts", [b, c])?
+        let reopened = load_store("data.json")?
+        assert rows(reopened, "posts").is_empty()
+        let d = save_record(mut reopened, "posts", 0, 0, sample_values("Next"))?
+        assert d.id == 3
+    }
+}
+
+test "store scopes identical IDs to separate resources and isolates returned values" {
+    provide { std.sys.MemFs } {
+        let store = load_store("panel.json")?
+        let post = save_record(mut store, "posts", 0, 0, sample_values("سلام ✨\n“Quoted”"))?
+        let person = save_record(mut store, "people", 0, 0, sample_values("Amir"))?
+        assert post.id == person.id
+        let .Some(copy) = find_record(store, "posts", post.id) else {
+            assert false
+            return
+        }
+        copy.values.insert("title", "Uncommitted")
+        assert rows(store, "posts")[0].values.get("title")? == "سلام ✨\n“Quoted”"
+        delete_records(mut store, "posts", [post])?
+        let reopened = load_store("panel.json")?
+        assert find_record(reopened, "posts", 1).is_none()
+        assert record_history(reopened, "posts", 1).is_empty()
+        assert rows(reopened, "people")[0].values.get("title")? == "Amir"
+    }
+}
+
+test "store rejects invalid or stale single and bulk writes as a unit" {
+    provide { std.sys.MemFs } {
+        let store = load_store("panel.json")?
+        let a = save_record(mut store, "posts", 0, 0, sample_values("First"))?
+        let b = save_record(mut store, "posts", 0, 0, sample_values("Second"))?
+        let c = save_record(mut store, "posts", b.id, 1, sample_values("Edited"))?
+        let original = std.sys.Fs.read_text("panel.json")?
+        let missing = Record { id: 123, revision: 1, values: Map.new() }
+        assert (try save_record(mut store, "posts", b.id, b.revision, a.values)).err() == .Some(.Conflict)
+        assert (try save_record(mut store, "posts", 0, 1, b.values)).err() == .Some(.Invalid)
+        assert (try save_record(mut store, "posts", b.id, 0, b.values)).err() == .Some(.Invalid)
+        assert (try save_record(mut store, "posts", 123, 1, b.values)).err() == .Some(.Conflict)
+        assert (try save_record(mut store, " ", 0, 0, b.values)).err() == .Some(.Invalid)
+        assert (try delete_records(mut store, "posts", [a.clone(), b])).err() == .Some(.Conflict)
+        assert (try delete_records(mut store, "posts", [a.clone(), missing])).err() == .Some(.Conflict)
+        assert (try delete_records(mut store, "posts", [a.clone(), a.clone()])).err() == .Some(.Invalid)
+        assert (try delete_records(mut store, "posts", [])).err() == .Some(.Invalid)
+        assert rows(store, "posts").len() == 2
+        assert rows(store, "posts")[1].revision == 2
+        assert std.sys.Fs.read_text("panel.json")? == original
+        delete_records(mut store, "posts", [a, c])?
+        assert rows(load_store("panel.json")?, "posts").is_empty()
+    }
+}
+
+test "store rejects stale file snapshots, active locks and replaced files" {
+    provide { std.sys.MemFs } {
+        let fresh = load_store("panel.json")?
+        let stale = load_store("panel.json")?
+        let saved = save_record(mut fresh, "posts", 0, 0, sample_values("One"))?
+        assert (try save_record(mut stale, "posts", 0, 0, sample_values("Two"))).err() == .Some(.Conflict)
+        assert rows(stale, "posts").is_empty()
+        let locked = std.sys.Fs.lock_path("panel.json")?
+        let collision = try delete_records(mut fresh, "posts", [saved.clone()])
+        std.sys.Fs.Lock.release(move locked)
+        assert collision.err() == .Some(.Conflict)
+        assert rows(load_store("panel.json")?, "posts").len() == 1
+        std.sys.write_text("panel.json", "partial")?
+        assert (try delete_records(mut fresh, "posts", [saved])).err() == .Some(.Conflict)
+        assert std.sys.Fs.read_text("panel.json")? == "partial"
+    }
+}
+
+test "store never treats broken persisted data as a new empty panel" {
+    provide { std.sys.MemFs } {
+        let data = [
+            "",
+            "{",
+            r#"{"format":2,"resources":[]}"#,
+            r#"{"format":1,"resources":[],"unknown":true}"#,
+            r#"{"format":1,"resources":[{"slug":"posts","next_id":0,"records":[]}]}"#,
+            r#"{"format":1,"resources":[{"slug":"posts","next_id":1,"records":[[]]}]}"#,
+            r#"{"format":1,"resources":[{"slug":"posts","next_id":1,"records":[[{"id":1,"revision":1,"values":{}}]]}]}"#,
+            r#"{"format":1,"resources":[{"slug":"posts","next_id":2,"records":[[{"id":1,"revision":2,"values":{}}]]}]}"#,
+            r#"{"format":1,"resources":[{"slug":"posts","next_id":2,"records":[[{"id":1,"revision":1,"values":{}}],[{"id":1,"revision":1,"values":{}}]]}]}"#,
+            r#"{"format":1,"resources":[{"slug":"posts","next_id":1,"records":[]},{"slug":"posts","next_id":1,"records":[]}]}"#,
+        ]
+        for bad in data {
+            std.sys.write_text("broken.json", bad)?
+            assert (try load_store("broken.json")).err() == .Some(.Corrupt)
+            assert std.sys.Fs.read_text("broken.json")? == bad
+        }
+        std.sys.Fs.write("broken.json", [255])?
+        assert (try load_store("broken.json")).err() == .Some(.Corrupt)
+        std.sys.Fs.make_dir_all("directory")?
+        assert (try load_store("directory")).err() == .Some(.Io)
+    }
+}
+
+priv layer RejectPublish: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "test")
+    }
+    ..
+}
+
+priv layer RejectFlush: std.sys.Fs needs { std.sys.Fs } {
+    fn sync_dir_os(_dir: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "test")
+    }
+    ..
+}
+
+test "store rejects pre-rename failure without advancing either snapshot or consuming IDs" {
+    provide { std.sys.MemFs } {
+        let store = load_store("panel.json")?
+        let a = save_record(mut store, "posts", 0, 0, sample_values("First"))?
+        let original = std.sys.Fs.read_text("panel.json")?
+        let count = std.sys.Fs.list(".")?.len()
+        provide { RejectPublish } {
+            assert (try save_record(mut store, "posts", 0, 0, a.values)).err() == .Some(.Io)
+            assert (try delete_records(mut store, "posts", [a.clone()])).err() == .Some(.Io)
+        }
+        assert std.sys.Fs.list(".")?.len() == count
+        assert std.sys.Fs.read_text("panel.json")? == original
+        assert rows(store, "posts").len() == 1
+        assert save_record(mut store, "posts", 0, 0, a.values)?.id == 2
+    }
+}
+
+test "store follows a published file even if a directory flush fails" {
+    provide { std.sys.MemFs } {
+        let store = load_store("panel.json")?
+        provide { RejectFlush } {
+            assert save_record(mut store, "posts", 0, 0, sample_values("First"))?.id == 1
+        }
+        assert store.sync_pending
+        assert rows(store, "posts").len() == 1
+        assert rows(load_store("panel.json")?, "posts").len() == 1
+        assert save_record(mut store, "posts", 0, 0, sample_values("Next"))?.id == 2
+        assert !store.sync_pending
+    }
+}
+
+test "store persists history exclusions and rejects invalid reversals" {
+    provide { std.sys.MemFs } {
+        let store = load_store("panel.json")?
+        exclude_from_history(mut store, "posts", ["title"])?
+        let initial = save_record(mut store, "posts", 0, 0, sample_values("Old"))?
+        let _ = save_record(mut store, "posts", initial.id, initial.revision, sample_values("New"))?
+        let reopened = load_store("panel.json")?
+        exclude_from_history(mut reopened, "posts", ["title"])?
+        assert (try exclude_from_history(mut reopened, "posts", ["different"])).err() == .Some(.Conflict)
+        assert withheld_changes(reopened, "posts", initial.id, 2) == ["title"]
+        assert (try recovery_values(reopened, "posts", initial.id, 2, ["title"])).err() == .Some(.Invalid)
+        assert (try recovery_values(reopened, "posts", initial.id, 1, ["title"])).err() == .Some(.Invalid)
+        assert (try recovery_values(reopened, "posts", initial.id, 6, ["title"])).err() == .Some(.Invalid)
+        assert (try recovery_values(reopened, "posts", initial.id, 2, [])).err() == .Some(.Invalid)
+        assert (try recovery_values(reopened, "other", initial.id, 2, ["title"])).err() == .Some(.Conflict)
+    }
+}
+
+test "store reversal distinguishes absent fields and empty text" {
+    provide { std.sys.MemFs } {
+        let store = load_store("panel.json")?
+        let data = sample_values("Example")
+        data.insert("empty", "")
+        let initial = save_record(mut store, "posts", 0, 0, data)?
+        let _ = data.remove("empty")
+        data.insert("added", "New")
+        let _ = save_record(mut store, "posts", initial.id, initial.revision, data)?
+        let preview = recovery_values(store, "posts", initial.id, 2, ["empty", "added"])?
+        assert preview.get("empty")? == ""
+        assert !preview.contains("added")
+    }
+}
+
+test "store writes and reopens a private file on the host filesystem" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("filament")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("panel data.json")?
+        let store = load_store(path)?
+        let row = save_record(mut store, "posts", 0, 0, sample_values("Hello 🌙"))?
+        let second = load_store(path)?
+        assert rows(second, "posts")[0].values == row.values
+        delete_records(mut second, "posts", [row])?
+        assert rows(load_store(path)?, "posts").is_empty()
+    }
+}
+
+test "store batch edits and inserts across resources publish together or stay entirely unchanged" {
+    provide { std.sys.MemFs } {
+        let store = load_store("batch.json")?
+        let draft = Write { slug: "posts", values: sample_values("New") }
+        let author = Write { slug: "people", values: sample_values("Alex") }
+        let edit = Write { slug: "posts", id: 1, revision: 1, values: sample_values("Edited") }
+        let rename = Write { slug: "people", id: 1, revision: 1, values: sample_values("Ali") }
+        let missing = Write { slug: "posts", id: 2, revision: 1, values: sample_values("Injected") }
+        assert (try save_records(mut store, [])).err() == .Some(.Invalid)
+        assert (try save_records(mut store, [draft.clone(), edit.clone()])).err() == .Some(.Conflict)
+        assert !std.sys.Fs.exists("batch.json")?
+        let init = save_records(mut store, [draft.clone(), author.clone()])?
+        assert init[0].id == 1 && init[1].id == 1
+        let original = std.sys.Fs.read_text("batch.json")?
+        assert (try save_records(mut store, [draft.clone(), missing])).err() == .Some(.Conflict)
+        assert (try save_records(mut store, [edit.clone(), edit.clone()])).err() == .Some(.Invalid)
+        assert std.sys.Fs.read_text("batch.json")? == original
+        let result = save_records(mut store, [draft.clone(), edit.clone(), rename, draft.clone()])?
+        assert result.len() == 4
+        assert result[0].id == 2 && result[1].id == 1 && result[2].id == 1 && result[3].id == 3
+        assert result[1].revision == 2 && result[2].revision == 2
+        assert (try save_records(mut store, [author, draft, edit])).err() == .Some(.Conflict)
+        let reopened = load_store("batch.json")?
+        assert rows(reopened, "posts").len() == 3
+        assert rows(reopened, "people").len() == 1
+        assert record_history(reopened, "posts", 1)[1].values.get("title")? == "Edited"
+        assert record_history(reopened, "people", 1)[1].values.get("title")? == "Ali"
+    }
+}

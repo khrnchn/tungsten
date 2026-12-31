@@ -1,0 +1,174 @@
+namespace filament
+
+test "forms preserve explicit clears and option zero" {
+    let fields: Vec<Field> = [
+        field("title", "Title", "text").default_value("Untitled").required(),
+        field("status", "Status", "select").options(["0", "1"]).option_labels(["Draft", "Published"]).required(),
+        field("featured", "Featured", "toggle").default_value("1"),
+    ]
+    let values: Map<str, str> = Map.new()
+    let empty: Map<str, str> = Map.new()
+    let initial = render_fields(fields, values, empty)
+    assert initial.contains("value=\"Untitled\"")
+    assert initial.contains("role=\"switch\" checked")
+    values.insert("title", "  ")
+    values.insert("status", "0")
+    let errors = validate(fields, values)
+    assert errors.len() == 1
+    assert errors.contains("title")
+    let retry = render_fields(fields, values, errors)
+    assert !retry.contains("Untitled")
+    assert !retry.contains("role=\"switch\" checked")
+    assert retry.contains("value=\"0\" selected>Draft")
+    assert retry.contains("aria-invalid=\"true\"")
+    assert retry.contains("aria-describedby=\"fi-title-error\"")
+    assert retry.contains("id=\"fi-title-error\"")
+    values.insert("title", "  A first post  ")
+    assert validate(fields, values).len() == 0
+    let data = clean(fields, values)
+    assert (data.get("title") ?? "") == "A first post"
+    assert (data.get("status") ?? "") == "0"
+    assert (data.get("featured") ?? "") == "0"
+}
+
+test "form state excludes disabled hidden undeclared and unsaved attributes" {
+    let fields: Vec<Field> = [
+        field("state", "State", "radio").options(["draft", "live"]).required(),
+        field("url", "URL", "url").visible_when("state", "live").required(),
+        field("allow", "Permission", "checkbox").visible_when("state", "live"),
+        field("notes", "Notes", "textarea").visible_when("allow", "1").required(),
+        field("owner", "Owner", "text").required().readonly(),
+        field("terms", "Terms", "checkbox").required().unsaved(),
+        field("token", "Token", "hidden"),
+    ]
+    let input: Map<str, str> = Map.new()
+    input.insert("state", "draft")
+    input.insert("url", "javascript:alert(1)")
+    input.insert("owner", "999")
+    input.insert("allow", "1")
+    input.insert("unexpected", "payload")
+    input.insert("token", "0")
+    assert validate(fields, input).contains("terms")
+    input.insert("terms", "on")
+    assert validate(fields, input).len() == 0
+    let data = clean(fields, input)
+    assert data.len() == 2
+    assert data.contains("state")
+    assert data.contains("token")
+    input.insert("state", "live")
+    let rejected = validate(fields, input)
+    assert rejected.len() == 2
+    assert rejected.contains("notes")
+    assert rejected.contains("url")
+    let html = render_fields(fields, input, rejected)
+    assert html.contains("type=\"radio\"")
+    assert html.contains("type=\"hidden\"")
+    assert html.contains("name=\"owner\" disabled")
+    assert html.contains("fi-opt-1:checked")
+    input.insert("url", "https://example.org/path")
+    input.insert("notes", "Approved")
+    assert validate(fields, input).len() == 0
+}
+
+test "form validation rejects forged choice booleans and overflowing numbers" {
+    let fields: Vec<Field> = [
+        field("type", "Type", "select").options(["a", "b"]),
+        field("tags", "Tags", "radio").options([]),
+        field("active", "Active", "toggle"),
+        field("qty", "Quantity", "number").range(-5, 50),
+        field("title", "Title", "text").limit(2),
+    ]
+    let input: Map<str, str> = Map.new()
+    input.insert("type", "c")
+    input.insert("tags", "forged")
+    input.insert("active", "unexpected")
+    input.insert("qty", "9223372036854775808")
+    input.insert("title", "猫🦊a")
+    assert validate(fields, input).len() == 5
+    input.insert("type", "b")
+    input.insert("tags", "")
+    input.insert("active", "true")
+    input.insert("title", "猫🦊")
+    for n in ["-6", "51", "0.2", "NaN", "0x01"] {
+        input.insert("qty", n.clone())
+        assert validate(fields, input).contains("qty")
+    }
+    input.insert("qty", "-5")
+    assert validate(fields, input).len() == 0
+    assert (clean(fields, input).get("active") ?? "") == "1"
+}
+
+test "dates times links colours and email validate on the server" {
+    let fields: Vec<Field> = [
+        field("email", "Email", "email"),
+        field("url", "Site", "url"),
+        field("date", "Date", "date"),
+        field("time", "Time", "time"),
+        field("start", "Start", "datetime-local"),
+        field("color", "Accent", "color"),
+    ]
+    let input: Map<str, str> = Map.new()
+    input.insert("email", "a..b@-example.org")
+    input.insert("url", "file:///etc/passwd")
+    input.insert("date", "2027-02-29")
+    input.insert("time", "24:01")
+    input.insert("start", "2028-02-30T11:45")
+    input.insert("color", "#00XX22")
+    assert validate(fields, input).len() == 6
+    input.insert("email", "a.b+admin@example.org")
+    input.insert("url", "https://example.org/posts?key=0&value=1")
+    input.insert("date", "2028-02-29")
+    input.insert("time", "23:59")
+    input.insert("start", "2028-02-29T11:45")
+    input.insert("color", "#1a2b3c")
+    assert validate(fields, input).len() == 0
+    let details = infolist(fields, input)
+    assert details.contains("href=\"https://example.org/posts?key=0&amp;value=1\"")
+}
+
+test "forms and details escape markup and suppress secrets" {
+    let fields: Vec<Field> = [
+        field("title", "<em>Title</em>", "textarea").section("A & B").hint("<script>").placeholder("<script>"),
+        field("password", "Password", "password"),
+        field("secret", "Secret", "hidden"),
+        field("code", "Code", "select").options(["1"]).option_labels(["<script>"]),
+        field("enabled", "Enabled", "toggle"),
+        field("url", "Site", "url"),
+    ]
+    let input: Map<str, str> = Map.new()
+    input.insert("title", "</textarea><script>alert(1)</script>")
+    input.insert("password", "  passphrase  ")
+    input.insert("secret", "undeclared-in-details")
+    input.insert("code", "1")
+    input.insert("enabled", "on")
+    input.insert("url", "javascript:alert(1)")
+    let errors: Map<str, str> = Map.new()
+    errors.insert("unexpected", "Missing <record>")
+    let html = render_fields(fields, input, errors)
+    assert html.contains("Missing &lt;record&gt;")
+    assert html.contains("&lt;/textarea&gt;")
+    assert !html.contains("passphrase")
+    assert (clean(fields, input).get("password") ?? "") == "  passphrase  "
+    let details = infolist(fields, input)
+    assert !details.contains("passphrase")
+    assert !details.contains("undeclared-in-details")
+    assert !details.contains("href=")
+    assert details.contains(">Yes</dd>")
+    for text in [html, details] {
+        assert !text.contains("<script>")
+        assert text.contains("A &amp; B")
+        assert text.contains("&lt;em&gt;Title&lt;/em&gt;")
+        assert text.contains("&lt;script&gt;")
+    }
+}
+
+test "unavailable relationship IDs stay out of detail and edit views" {
+    let fields: Vec<Field> = [
+        field("client", "Client", "select").options(["1"]).option_labels(["Public client"]),
+    ]
+    let input: Map<str, str> = []
+    input.insert("client", "899803")
+    assert validate(fields, input).contains("client")
+    assert !render_fields(fields, input, []).contains("899803")
+    assert !infolist(fields, input).contains("899803")
+}

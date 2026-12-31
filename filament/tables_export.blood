@@ -1,0 +1,42 @@
+namespace filament
+
+// RFC 4180 quoting preserves cell boundaries. Spreadsheet expression parsing is
+// a separate step. Prefix risky strings with an apostrophe before CSV encoding.
+priv fn table_formula(value: str) -> bool {
+    for ch in value.chars() {
+        if ch == '\t' || ch == '\r' || ch == '\n' { return true }
+        if ch <= 32 || ch == 0xfeff || ch == 0x200b || std.text.is_whitespace(ch) { continue }
+        return ch == '=' || ch == '+' || ch == '-' || ch == '@'
+            || ch == 0xff1d || ch == 0xff0b || ch == 0xff0d || ch == 0xff20
+    }
+    false
+}
+
+priv fn table_csv_field(mut out: std.bytes.Bytes, text: str) {
+    if table_formula(text) {
+        csv.write_field(mut out, "'$text", csv.Options.rfc4180())
+    } else {
+        csv.write_field(mut out, text, csv.Options.rfc4180())
+    }
+}
+
+/// Export every matching authorized row in the same order as the table. Use only
+/// configured columns and untruncated values. The caller controls export access.
+pub fn table_csv(cols: Vec<Column>, rows: Vec<Record>, params: Map<str,str>) -> str {
+    if cols.is_empty() { return "" }
+    let page = select_table(cols, rows, params)
+    let out = std.bytes.Bytes.new()
+    for i in 0..cols.len() {
+        if i > 0 { out.push_byte(',') }
+        table_csv_field(mut out, cols[i].label)
+    }
+    out.push_str("\r\n")
+    for idx in page.indices {
+        for i in 0..cols.len() {
+            if i > 0 { out.push_byte(',') }
+            table_csv_field(mut out, rows[idx].values.get(cols[i].name) ?? "")
+        }
+        out.push_str("\r\n")
+    }
+    out.to_str() ?? ""
+}

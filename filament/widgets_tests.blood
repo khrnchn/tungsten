@@ -1,0 +1,79 @@
+namespace filament
+
+priv fn widget_record(id: u64, status: str, amount: str) -> Record {
+    let values: Map<str, str> = Map.new()
+    values.insert("title", "Item <$id>")
+    values.insert("status", status.clone())
+    values.insert("amount", amount.clone())
+    Record { id, revision: 1, values }
+}
+
+test "widget decimal formatting keeps exact values" {
+    assert grouped_number("0") == "0"
+    assert grouped_number("-123") == "-123"
+    assert grouped_number("-1023456.50") == "-1,023,456.50"
+    assert grouped_number("1234") == "1,234"
+    assert grouped_number("123.123456") == "123.123456"
+    assert grouped_number("1e100") == "1e100"
+    assert grouped_number("未知") == "未知"
+}
+
+test "stats use authorized rows only and omit absent resources" {
+    let data: Map<str, Vec<Record>> = Map.new()
+    data.insert("projects", [
+        widget_record(1, "Open", "32100"),
+        widget_record(3, "Closed", "-300"),
+        widget_record(5, "Open", "250"),
+    ])
+    let items: Vec<Widget> = [
+        stat("projects", "Open projects").matching("status", "Open"),
+        stat("projects", "Open value").sum("amount", "RM ").matching("status", "Open"),
+        stat("projects", "Total").sum("amount", "RM "),
+        stat("clients", "Forbidden"),
+        chart("clients", "Also forbidden", "group"),
+    ]
+    let output = widgets(items, data)
+    assert output.contains("<dd>2</dd>")
+    assert output.contains("RM 32,350")
+    assert output.contains("RM 32,050")
+    assert !output.contains("Forbidden")
+    assert !output.contains("forbidden")
+    assert !output.contains("fw-panels")
+}
+
+test "widget charts and newest records retain meaningful escaped labels" {
+    let data: Map<str, Vec<Record>> = Map.new()
+    data.insert("tasks", [
+        widget_record(2, "<Open>", "5"),
+        widget_record(6, "Closed", "6"),
+        widget_record(4, "<Open>", "4"),
+        widget_record(1, "<Open>", "1"),
+        widget_record(8, "Closed", "8"),
+        widget_record(7, "<Open>", "7"),
+    ])
+    let output = widgets([chart("tasks", "By <state>", "status"), latest("tasks", "Latest", "title").subtitle("status")], data)
+    assert output.contains("By &lt;state&gt;")
+    assert output.contains("<dt>&lt;Open&gt;</dt><dd>4")
+    assert output.contains("<dt>Closed</dt><dd>2")
+    assert output.contains("width:50.0%")
+    assert !output.contains("<Open>")
+    assert output.contains("<small>&lt;Open&gt;</small>")
+    assert output.contains("Item &lt;8&gt;")
+    assert std.text.count(output, "href=\"/admin/tasks/") == 5
+    assert !output.contains("href=\"/admin/tasks/1\"")
+    assert (output.find("/admin/tasks/8") ?? 99999) < (output.find("/admin/tasks/7") ?? 0)
+}
+
+test "widget empty states and unrepresentable sums" {
+    let data: Map<str, Vec<Record>> = Map.new()
+    data.insert("tasks", [])
+    let no_rows = widgets([stat("tasks", "Total"), chart("tasks", "Groups", "status"), latest("tasks", "Latest", "title")], data)
+    assert no_rows.contains("<dd>0</dd>")
+    assert std.text.count(no_rows, "No records yet") == 2
+    assert widgets([stat("hidden", "Hidden")], data).is_empty()
+    let totals: Vec<Widget> = [stat("tasks", "Amount").sum("amount", "RM ")]
+    data.insert("tasks", [widget_record(1, "", "9223372036854775807"), widget_record(2, "", "1")])
+    assert widgets(totals, data).contains("Unavailable")
+    data.insert("tasks", [widget_record(1, "", "bad")])
+    assert widgets(totals, data).contains("Unavailable")
+}

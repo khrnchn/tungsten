@@ -1,0 +1,17 @@
+namespace filament
+
+@derive(std.Json)
+pub struct Record {
+    pub id: u64
+    pub revision: u64
+    pub values: Map<str, str>
+}
+
+// Encode data for both HTML text and quoted attribute contexts.
+pub fn esc(s: str) -> str {
+    html.escape_attr(s)
+}
+
+test "quoted attributes and text escape once" {
+    assert esc("a<&>\"'") == "a&lt;&amp;&gt;&quot;&#39;"
+}

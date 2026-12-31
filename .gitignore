@@ -1,12 +1,5 @@
-node_modules
-dist
-.env
-.output
-.nitro
-.tanstack
-
-# playground generated
-apps/playground/src/routeTree.gen.ts
-
-# uploaded files are runtime data, not source
-apps/playground/uploads
+.tools/
+.build/
+.blood/
+*.sqlite*
+.DS_Store

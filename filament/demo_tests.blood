@@ -1,0 +1,57 @@
+namespace filament
+
+test "demo seed reloads with valid relationships and actions" {
+    provide { std.sys.MemFs } {
+        let panel = demo_panel()
+        assert panel.valid()
+        let store = load_store("workspace.json")?
+        let saved = save_records(mut store, demo_data())?
+        assert saved.len() == 34
+        let app = Application { panel, store: load_store("workspace.json")? }
+        let session = Session { role: "Administrator", csrf: "fixture", expires: 100 }
+        let data: Map<str, Vec<Record>> = []
+        for r in app.panel.resources {
+            let fields = schema(app, r, session)
+            for row in rows(app.store, r.slug) {
+                assert validate(fields, row.values).is_empty()
+                assert row.revision == 1
+                for action in r.actions {
+                    let changed = row.values.clone()
+                    changed.insert(action.key.clone(), action.value.clone())
+                    assert validate(fields, changed).is_empty()
+                }
+            }
+            data.insert(r.slug.clone(), display_rows(app, r, session))
+        }
+        let dashboard = widgets(app.panel.widgets, data)
+        assert dashboard.contains("RM 212,000")
+        assert dashboard.contains("Expedition planner")
+        assert dashboard.contains("Kinabalu Trails")
+        let projects = data.get("projects")?
+        assert projects.len() == 15
+        let page = select_table(app.panel.resources[0].columns, projects, [])
+        assert page.pages == 2
+        assert page.last == 10
+    }
+}
+
+test "demo validates the current parent selection and conditional reason" {
+    provide { std.sys.MemFs } {
+        let store = load_store("workspace.json")?
+        let _ = save_records(mut store, demo_data())?
+        let app = Application { panel: demo_panel(), store }
+        let session = Session { role: "Editor", csrf: "fixture", expires: 100 }
+        let fields = schema(app, app.panel.resources[0], session)
+        let input = rows(app.store, "projects")[0].values.clone()
+        input.insert("client_id", "999")
+        input.insert("status", "On hold")
+        let errors = validate(fields, input)
+        assert errors.contains("client_id")
+        assert errors.contains("hold_reason")
+        input.insert("client_id", "1")
+        input.insert("status", "Active")
+        input.insert("hold_reason", "Forged reason")
+        assert validate(fields, input).is_empty()
+        assert !clean(fields, input).contains("hold_reason")
+    }
+}

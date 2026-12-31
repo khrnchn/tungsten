@@ -1,0 +1,156 @@
+namespace filament
+
+priv fn notice(params: Map<str,str>) -> str {
+    let msg = match params.get("done") ?? "" {
+        "created" => "Record created.",
+        "saved" => "Changes saved.",
+        "deleted" => "Selection deleted.",
+        "restored" => "Revision restored.",
+        "action" => "Action completed.",
+        _ => return "",
+    }
+    "<div class=\"notice\" role=\"status\">$msg</div>"
+}
+
+priv fn problem(panel: Panel, s: Session, status: u16, message: str) -> http.Response {
+    let title = match status {
+        403 => "Access denied",
+        404 => "Page not found",
+        409 => "Changes blocked",
+        _ => "Unable to complete request",
+    }
+    let content = "<div role=\"alert\" class=\"notice bad\">${esc(message)}</div><a class=\"btn\" href=\"/admin\">Back to dashboard</a>"
+    page(status, shell(panel, s, "-", title, "", content))
+}
+
+priv fn create_link(r: Resource, s: Session, query: str) -> str {
+    if !r.writable(s) { return "" }
+    "<a class=\"btn primary\" href=\"${r.base()}/create$query\">${icon("plus")} New ${esc(r.singular)}</a>"
+}
+
+priv fn dashboard(app: Application, s: Session) -> http.Response {
+    let data: Map<str,Vec<Record>> = []
+    let top = ""
+    for r in app.panel.resources {
+        if !r.allowed(s) { continue }
+        if top.is_empty() { top = create_link(r, s, "") }
+        data.insert(r.slug.clone(), display_rows(app, r, s))
+    }
+    let content = widgets(app.panel.widgets, data)
+    if content.is_empty() {
+        for r in app.panel.resources {
+            if data.get_view(r.slug) is .Some(list) {
+                content.push("<div class=\"card\"><a href=\"${r.base()}\">${esc(r.plural)} (${list.len()})</a></div>")
+            }
+        }
+    }
+    page(200, shell(app.panel, s, "", "Dashboard", top, content))
+}
+
+priv fn search_page(app: Application, s: Session, params: Map<str,str>) -> http.Response {
+    let q = (params.get("q") ?? "").trim()
+    let out = ""
+    if !q.is_empty() {
+        for r in app.panel.resources {
+            if !r.allowed(s) { continue }
+            let records = display_rows(app, r, s)
+            let input: Map<str,str> = []
+            input.insert("q", q.clone())
+            let matches = select_table(r.columns, records, input)
+            if matches.indices.is_empty() { continue }
+            out.push("<section class=\"card\"><h2>${esc(r.plural)} (${matches.indices.len()})</h2>")
+            for i in 0..matches.last {
+                let row = records[matches.indices[i]]
+                out.push("<a class=\"item\" href=\"${r.base()}/${row.id}\">${esc(record_title(r,row))}</a>")
+            }
+            let url = "${r.base()}?"
+            std.url.push_query(mut url, "q", q)
+            out.push("<div class=\"item\"><a href=\"${esc(url)}\">View all results</a></div></section>")
+        }
+    }
+    if out.is_empty() { out = "<p class=\"card\">No matches. Try a different term.</p>" }
+    page(200, shell(app.panel, s, "search", "Results for “$q”", "", out))
+}
+
+priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str>) -> http.Response {
+    let access = TableAccess { writable: r.writable(s), deletable: r.deletable(s), exportable: true }
+    let content = notice(params)
+    content.push(render_table(r.columns, display_rows(app, r, s), params, r.base(), s.csrf, access))
+    page(200, shell(app.panel, s, r.slug, r.plural, create_link(r, s, ""), content))
+}
+
+priv fn related(app: Application, r: Resource, s: Session, row: Record) -> str {
+    let out = ""
+    for child in app.panel.resources {
+        if !child.allowed(s) { continue }
+        for key in child.parents.keys_view() {
+            if (child.parents.get(key) ?? "") != r.slug { continue }
+            let items = ""
+            for item in visible_rows(app, child, s) {
+                if (item.values.get(key) ?? "") == "${row.id}" {
+                    items.push("<div class=\"item\"><a href=\"${child.base()}/${item.id}\">${esc(record_title(child,item))}</a>")
+                    if child.writable(s) { items.push("<a href=\"${child.base()}/${item.id}/edit\">Edit</a>") }
+                    items.push("</div>")
+                }
+            }
+            if items.is_empty() { items.push("<p class=\"muted\">No linked records yet.</p>") }
+            let create = create_link(child, s, "?$key=${row.id}")
+            out.push("<section class=\"card\"><h2>${esc(child.plural)}</h2>$items<div class=\"controls\">$create</div></section>")
+        }
+    }
+    out
+}
+
+priv fn detail(app: Application, r: Resource, s: Session, row: Record, params: Map<str,str>) -> http.Response {
+    let path = "${r.base()}/${row.id}"
+    let tools = ""
+    if r.writable(s) {
+        for action in r.actions {
+            if action.admins_only && s.role != "Administrator" { continue }
+            if row.values.lookup(action.key) == .Some(action.value.clone()) { continue }
+            tools.push("<a class=\"btn\" href=\"$path/action/${action.name}\">${esc(action.label)}</a>")
+        }
+        if r.deletable(s) { tools.push("<a class=\"btn red\" href=\"$path/delete\">Delete</a>") }
+        tools.push("<a class=\"btn primary\" href=\"$path/edit\">Edit</a>")
+    }
+    let body = notice(params)
+    body.push("<section class=\"card\">${infolist(schema(app,r,s),row.values)}</section>")
+    body.push(related(app, r, s, row))
+    if s.role == "Administrator" && row.revision > 1 {
+        body.push("<section class=\"card\"><h2>Revision history</h2>")
+        for i in 0..row.revision {
+            let v = row.revision - i
+            let label = if i == 0 { "Current" } else { "View" }
+            body.push("<div class=\"item\"><span>Revision $v</span><a href=\"$path/history/$v\">$label</a></div>")
+        }
+        body.push("</section>")
+    }
+    page(200, shell(app.panel, s, r.slug, record_title(r,row), tools, body))
+}
+
+priv fn edit_page(app: Application, r: Resource, s: Session, row: Record, input: Map<str,str>, errors: Map<str,str>) -> http.Response {
+    let creating = row.id == 0
+    let base = r.base()
+    let cancel = if creating { base.clone() } else { "$base/${row.id}" }
+    let target = if creating { "$base/create" } else { "$cancel/edit" }
+    let heading = if creating { "New ${r.singular}" } else { "Edit ${record_title(r,row)}" }
+    let submit = if creating { "Create" } else { "Save changes" }
+    let html = "<form class=\"card\" novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}"
+    if !errors.is_empty() { html.push("<p role=\"alert\" class=\"notice bad\">Check the highlighted fields.</p>") }
+    html.push(render_fields(schema(app, r, s), input, errors))
+    html.push("<div class=\"controls\"><button class=\"btn primary\">$submit</button><a class=\"btn\" href=\"$cancel\">Cancel</a></div></form>")
+    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, heading, "", html))
+}
+
+priv fn history_page(app: Application, r: Resource, s: Session, row: Record, version: u64) -> http.Response {
+    let versions = record_history(app.store, r.slug, row.id)
+    if version == 0 || version > versions.len() { return http.Response.status(404) }
+    let old = versions[version - 1]
+    let url = "${r.base()}/${row.id}"
+    let back = "<a class=\"btn\" href=\"$url\">Back to record</a>"
+    let body = "<section class=\"card\">${infolist(schema(app,r,s),old.values)}</section>"
+    if version < row.revision && r.writable(s) {
+        body.push("<form class=\"card\" method=\"post\" action=\"$url/history/$version\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}<p>Restore the editable fields from this revision? This will create a new revision.</p><div class=\"controls\"><button class=\"btn primary\">Restore revision</button></div></form>")
+    }
+    page(200, shell(app.panel, s, r.slug, "Revision $version", back, body))
+}

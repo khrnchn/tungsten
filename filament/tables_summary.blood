@@ -1,0 +1,78 @@
+namespace filament
+
+priv fn table_amount(c: Column, n: decimal.Decimal) -> str {
+    let dollars = n.rescale(2, .HalfEven) ?? { return "Unavailable" }
+    let text = grouped_number(dollars.to_str())
+    if c.currency.is_empty() { text } else { "${c.currency} $text" }
+}
+
+pub struct TableSummary {
+    pub count: u64 = 0
+    pub sum: str = ""
+    pub average: str = ""
+    pub minimum: str = ""
+    pub maximum: str = ""
+}
+
+/// Return the raw numeric values before adding currency and digit grouping.
+/// Invalid or overflowing values invalidate the total instead of producing a
+/// misleading partial figure. Empty values are excluded from the count.
+pub fn table_summary(c: Column, rows: Vec<Record>, indices: [u64]) -> Option<TableSummary> {
+    let total = decimal.Decimal.ZERO
+    let low = decimal.Decimal.MAX
+    let high = decimal.Decimal.MIN
+    let count: u64 = 0
+    for index in indices {
+        if index >= rows.len() { return .None }
+        let value = rows[index].values.get(c.name) ?? ""
+        if value.is_empty() { continue }
+        let amount = decimal.Decimal.parse_exact(value) ?? { return .None }
+        total = total.checked_add(amount) ?? { return .None }
+        low = low.min(amount)
+        high = high.max(amount)
+        count += 1
+    }
+    if count == 0 { return .Some(TableSummary { sum: "0" }) }
+    let avg = total.div_rounded(decimal.Decimal.from_u64(count), 2, .HalfEven) ?? { return .None }
+    .Some(TableSummary {
+        count, sum: total.normalize().to_str(), average: avg.normalize().to_str(),
+        minimum: low.normalize().to_str(), maximum: high.normalize().to_str(),
+    })
+}
+
+priv fn summary_amount(c: Column, amount: str) -> str {
+    if amount.is_empty() { return "—" }
+    let value = decimal.Decimal.parse_exact(amount) ?? { return "Unavailable" }
+    esc(table_amount(c, value))
+}
+
+priv fn table_summary_html(c: Column, rows: Vec<Record>, indices: [u64]) -> str {
+    let label = esc(c.label)
+    let .Some(totals) = table_summary(c, rows, indices) else {
+        return "<span>$label <b>Unavailable</b></span>"
+    }
+    let html = "<span>$label <b>${summary_amount(c, totals.sum)}</b></span>"
+    if c.show_summary && totals.count > 0 {
+        html.push("<span>Average <b>${summary_amount(c, totals.average)}</b></span>")
+        html.push("<span>Count <b>${totals.count}</b></span>")
+        html.push("<span>Range <b>${summary_amount(c, totals.minimum)} – ${summary_amount(c, totals.maximum)}</b></span>")
+    }
+    html
+}
+
+priv fn table_sums(cols: Vec<Column>, rows: Vec<Record>, page: TableSelection) -> str {
+    let all = ""
+    let current = ""
+    for c in cols {
+        if !c.has_sum { continue }
+        all.push(table_summary_html(c, rows, page.indices))
+        if c.show_summary && page.pages > 1 {
+            current.push(table_summary_html(c, rows, page.indices.view_of()[page.first..page.last]))
+        }
+    }
+    if all.is_empty() { return "" }
+    let html = ""
+    if !current.is_empty() { html.push("<div class=\"ft-sums\">This page $current</div>") }
+    html.push("<div class=\"ft-sums\">Totals for all matches $all</div>")
+    html
+}

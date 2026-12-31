@@ -1,0 +1,168 @@
+namespace filament
+
+// Exercise the same dispatch, schema, validation, persistence and views as
+// the web server. The HTTP layer authenticates users before this boundary.
+priv fn panel_actor(role: str) -> Session {
+    Session { role: role.clone(), csrf: "unit-session", expires: std.u64.MAX }
+}
+
+priv fn panel_values(data: str) -> Map<str,str> { params_of(data) ?? [] }
+
+priv fn panel_body(response: http.Response) -> str {
+    if response.body is .Text(value) { return value.clone() }
+    ""
+}
+
+priv fn action_fixture() -> Application needs { std.sys.Fs } fails { StoreError } {
+    let boards = Resource {
+        slug: "boards", title: "name", singular: "Board", plural: "Boards",
+        fields: [field("name", "Name", "text").required(), field("team", "Team", "text").required()],
+        columns: [column("name", "Name").searchable()],
+        scope_key: "team", scope_value: "Open",
+    }
+    let posts = Resource {
+        slug: "posts", title: "title", singular: "Post", plural: "Posts",
+        fields: [
+            field("title", "Title", "text").required().limit(40),
+            field("board", "Board", "select").required(),
+            field("team", "Team", "select").required().options(["Open", "Private"]),
+            field("state", "State", "select").required().options(["Draft", "Published"]),
+            field("note", "Notes", "textarea").visible_when("state", "Published"),
+            field("owner", "Owner", "text").readonly(),
+            field("transient", "Transient", "text").unsaved(),
+        ],
+        columns: [
+            column("title", "Title").searchable().sortable(),
+            column("board", "Board").searchable(),
+            column("state", "State").filterable(),
+        ],
+        actions: [
+            Action { name: "publish", label: "Publish now", key: "state", value: "Published" },
+            Action { name: "draft", label: "Withdraw", key: "state", value: "Draft", admins_only: true },
+            Action { name: "restrict", label: "Restrict", key: "team", value: "Private" },
+        ],
+        scope_key: "team", scope_value: "Open", parents: panel_values("board=boards"),
+    }
+    let log = Resource {
+        slug: "log", title: "name", singular: "Entry", plural: "Audit log",
+        fields: [field("name", "Name", "text")],
+        columns: [column("name", "Name").searchable()],
+        admins_only: true, read_only: true,
+    }
+    let panel = Panel { brand: "Journal", resources: [boards, posts, log] }
+    let store = load_store("actions.json")?
+    let _ = save_records(mut store, [
+        Write { slug: "boards", values: panel_values("name=Town+Hall&team=Open") },
+        Write { slug: "boards", values: panel_values("name=Secret+Board&team=Private") },
+        Write { slug: "posts", values: panel_values("title=Line+one&board=1&team=Open&state=Draft&note=Original&owner=Alex") },
+        Write { slug: "posts", values: panel_values("title=Secret+Post&board=1&team=Private&state=Draft") },
+        Write { slug: "posts", values: panel_values("title=%3DSUM%281%29&board=2&team=Open&state=Draft") },
+        Write { slug: "log", values: panel_values("name=Secret+Log") },
+    ])?
+    Application { panel, store }
+}
+
+test "panel scopes navigation, lists, search, details and relation choices" {
+    provide { std.sys.MemFs } {
+        let app = action_fixture()?
+        assert app.panel.valid()
+        let viewer = panel_actor("Viewer")
+        let editor = panel_actor("Editor")
+        let admin = panel_actor("Administrator")
+        let dashboard = panel_body(dispatch(mut app, viewer, "/admin", false, []))
+        assert dashboard.contains("Posts (2)") && !dashboard.contains("Audit log")
+        assert dispatch(mut app, viewer, "/admin/log", false, []).status == 403
+        assert dispatch(mut app, editor, "/admin/log/export", false, []).status == 403
+        assert dispatch(mut app, admin, "/admin/log", false, []).status == 200
+        assert dispatch(mut app, admin, "/admin/log/create", true, panel_values("name=Changed")).status == 403
+        let list = panel_body(dispatch(mut app, viewer, "/admin/posts", false, []))
+        assert list.contains("Line one") && list.contains("Town Hall")
+        assert !list.contains("Secret") && !list.contains("/admin/posts/create")
+        assert !list.contains("/admin/posts/1/edit")
+        let related = panel_body(dispatch(mut app, editor, "/admin/boards/1", false, []))
+        assert related.contains("Line one") && !related.contains("Secret Post")
+        assert related.contains("/admin/posts/create?board=1")
+        let blocked = dispatch(mut app, viewer, "/admin/posts/2", false, [])
+        assert blocked.status == 404 && !panel_body(blocked).contains("Secret Post")
+        assert dispatch(mut app, editor, "/admin/posts/2/edit", true, panel_values("revision=1")).status == 404
+        let search = panel_values("q=secret")
+        let shown = panel_body(dispatch(mut app, admin, "/admin/search", false, search))
+        let hidden = panel_body(dispatch(mut app, viewer, "/admin/search", false, search))
+        assert shown.contains("Secret Post") && shown.contains("Secret Log") && shown.contains("Secret Board")
+        assert hidden.contains("No matches") && !hidden.contains("Secret Post")
+        let form = panel_body(dispatch(mut app, editor, "/admin/posts/create", false, panel_values("board=1")))
+        assert form.contains("value=\"1\" selected>Town Hall") && !form.contains("Secret Board")
+    }
+}
+
+test "panel rejects inaccessible parents, forged scope and malformed form values" {
+    provide { std.sys.MemFs } {
+        let app = action_fixture()?
+        let editor = panel_actor("Editor")
+        let create = "/admin/posts/create"
+        let params = panel_values("title=Added&board=1&team=Open&state=Draft")
+        assert dispatch(mut app, panel_actor("Viewer"), create, true, params).status == 403
+        params.insert("board", "2")
+        assert dispatch(mut app, editor, create, true, params).status == 422
+        params.insert("board", "999")
+        assert dispatch(mut app, panel_actor("Administrator"), create, true, params).status == 422
+        params.insert("board", "1")
+        params.insert("team", "Private")
+        assert dispatch(mut app, editor, create, true, params).status == 403
+        params.insert("team", "Open")
+        params.insert("title", " ")
+        let invalid = dispatch(mut app, editor, create, true, params)
+        assert invalid.status == 422 && panel_body(invalid).contains("Title is required")
+        assert rows(app.store, "posts").len() == 3
+        params.insert("title", "<Added>")
+        let response = dispatch(mut app, editor, create, true, params)
+        assert response.status == 303 && response.header("Location") == .Some("/admin/posts/4?done=created")
+        let page = panel_body(dispatch(mut app, editor, "/admin/posts/4", false, []))
+        assert page.contains("&lt;Added&gt;") && !page.contains("<Added>")
+    }
+}
+
+test "panel updates only editable active fields and rejects stale edits" {
+    provide { std.sys.MemFs } {
+        let app = action_fixture()?
+        let editor = panel_actor("Editor")
+        let path = "/admin/posts/1/edit"
+        let params = panel_values("title=Updated&board=1&team=Open&state=Draft&note=Forged&owner=Eve&transient=x&extra=bad")
+        assert dispatch(mut app, editor, path, true, params).status == 409
+        params.insert("revision", "1")
+        assert dispatch(mut app, panel_actor("Viewer"), path, true, params).status == 403
+        let response = dispatch(mut app, editor, path, true, params)
+        assert response.status == 303 && response.header("Location") == .Some("/admin/posts/1?done=saved")
+        params.insert("title", "Stale")
+        assert dispatch(mut app, editor, path, true, params).status == 409
+        let row = rows(load_store("actions.json")?, "posts")[0]
+        assert row.revision == 2 && row.values.get("title")? == "Updated"
+        assert row.values.get("note")? == "Original" && row.values.get("owner")? == "Alex"
+        assert !row.values.contains("extra") && !row.values.contains("transient") && !row.values.contains("revision")
+    }
+}
+
+test "panel actions check access and revision again on submit" {
+    provide { std.sys.MemFs } {
+        let app = action_fixture()?
+        let editor = panel_actor("Editor")
+        let admin = panel_actor("Administrator")
+        let path = "/admin/posts/1/action/publish"
+        let params = panel_values("revision=1&team=Private&owner=Malicious")
+        assert dispatch(mut app, panel_actor("Viewer"), path, true, params).status == 403
+        let preview = dispatch(mut app, editor, path, false, [])
+        assert preview.status == 200 && panel_body(preview).contains("unit-session")
+        assert rows(app.store, "posts")[0].revision == 1
+        assert dispatch(mut app, editor, "/admin/posts/1/action/restrict", true, params).status == 403
+        assert dispatch(mut app, editor, path, true, params).status == 303
+        assert dispatch(mut app, editor, path, true, params).status == 409
+        let active = rows(app.store, "posts")[0]
+        assert active.values.get("state")? == "Published"
+        assert active.values.get("team")? == "Open" && active.values.get("owner")? == "Alex"
+        let revert = "/admin/posts/1/action/draft"
+        params.insert("revision", "2")
+        assert dispatch(mut app, editor, revert, true, params).status == 403
+        assert dispatch(mut app, admin, revert, true, params).status == 303
+        assert rows(app.store, "posts")[0].values.get("state")? == "Draft"
+    }
+}

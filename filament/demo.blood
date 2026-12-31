@@ -1,0 +1,168 @@
+namespace filament
+
+// The example is ordinary resource configuration. No routes, templates or
+// persistence code need to know these model names.
+priv fn project_resource() -> Resource {
+    let parents: Map<str, str> = []
+    parents.insert("client_id", "clients")
+    Resource {
+        slug: "projects", icon: "projects", singular: "project", plural: "Projects", title: "name",
+        parents,
+        fields: [
+            field("name", "Project name", "text").required().limit(120),
+            field("client_id", "Client", "select").required().placeholder("Select a client"),
+            field("status", "Status", "select").required()
+                .options(["Planning", "Active", "On hold", "Completed"]).default_value("Planning"),
+            field("budget", "Budget (RM)", "number").range(0, 999999999).required().hint("Use whole ringgit."),
+            field("due_date", "Due date", "date"),
+            field("featured", "Featured project", "toggle"),
+            field("hold_reason", "Reason for hold", "text").visible_when("status", "On hold").required().limit(200).full(),
+            field("notes", "Notes", "textarea").limit(3000),
+        ],
+        columns: [
+            column("name", "Project").searchable().sortable().limit(48),
+            column("client_id", "Client").searchable().sortable().filterable().groupable(),
+            column("status", "Status").badge().filterable().groupable(),
+            column("budget", "Budget").money("RM").sortable().summable(),
+            column("due_date", "Due date").sortable(),
+            column("featured", "Featured").boolean(),
+        ],
+        actions: [
+            Action { name: "activate", label: "Set active", key: "status", value: "Active" },
+            Action { name: "complete", label: "Mark complete", key: "status", value: "Completed" },
+        ],
+    }
+}
+
+priv fn client_resource() -> Resource {
+    Resource {
+        slug: "clients", icon: "clients", singular: "client", plural: "Clients", title: "name",
+        fields: [
+            field("name", "Client name", "text").required().limit(100),
+            field("email", "Email", "email").required().limit(254),
+            field("phone", "Phone", "tel").limit(32),
+            field("website", "Website", "url").placeholder("https://").limit(500),
+        ],
+        columns: [
+            column("name", "Client").searchable().sortable(),
+            column("email", "Email").searchable().sortable(),
+            column("phone", "Phone").searchable(),
+            column("website", "Website").limit(42),
+        ],
+    }
+}
+
+priv fn task_resource() -> Resource {
+    let parents: Map<str, str> = []
+    parents.insert("project_id", "projects")
+    Resource {
+        slug: "tasks", icon: "tasks", singular: "task", plural: "Tasks", title: "name",
+        parents,
+        fields: [
+            field("name", "Task name", "text").required().limit(160).full(),
+            field("project_id", "Project", "select").placeholder("Select a project").required(),
+            field("due_date", "Due date", "date"),
+            field("priority", "Priority", "radio").options(["Low", "Medium", "High"]).default_value("Medium").required(),
+            field("status", "Status", "select").options(["To do", "In progress", "Done"]).default_value("To do").required(),
+        ],
+        columns: [
+            column("name", "Task").searchable().sortable().limit(60),
+            column("project_id", "Project").searchable().filterable().groupable(),
+            column("priority", "Priority").badge().filterable().groupable(),
+            column("status", "Status").badge().filterable().groupable(),
+            column("due_date", "Due date").sortable(),
+        ],
+        actions: [
+            Action { name: "complete", label: "Mark done", key: "status", value: "Done" },
+        ],
+    }
+}
+
+pub fn demo_panel() -> Panel {
+    Panel {
+        brand: "Filament",
+        resources: [project_resource(), client_resource(), task_resource()],
+        widgets: [
+            stat("projects", "Active projects").matching("status", "Active"),
+            stat("clients", "Clients"),
+            stat("projects", "Active budget").matching("status", "Active").sum("budget", "RM "),
+            chart("projects", "Projects by status", "status"),
+            latest("projects", "Latest projects", "name").subtitle("client_id"),
+        ],
+    }
+}
+
+priv fn demo_client(name: str, domain: str, phone: str) -> Write {
+    let values: Map<str, str> = []
+    values.insert("name", name.clone())
+    values.insert("email", "hello@$domain.example")
+    values.insert("website", "https://$domain.example")
+    values.insert("phone", phone.clone())
+    Write { slug: "clients", values }
+}
+
+priv fn demo_project(name: str, client: u64, status: str, budget: u64, due: str, featured: bool, notes: str, reason: str = "") -> Write {
+    let values: Map<str, str> = []
+    values.insert("name", name.clone())
+    values.insert("client_id", "$client")
+    values.insert("status", status.clone())
+    values.insert("budget", "$budget")
+    values.insert("due_date", due.clone())
+    values.insert("featured", if featured { "1" } else { "0" })
+    values.insert("notes", notes.clone())
+    if !reason.is_empty() { values.insert("hold_reason", reason.clone()) }
+    Write { slug: "projects", values }
+}
+
+priv fn demo_task(name: str, project: u64, status: str, priority: str, due: str) -> Write {
+    let values: Map<str, str> = []
+    values.insert("name", name.clone())
+    values.insert("project_id", "$project")
+    values.insert("status", status.clone())
+    values.insert("priority", priority.clone())
+    values.insert("due_date", due.clone())
+    Write { slug: "tasks", values }
+}
+
+/// For an empty store only. The store assigns IDs in insertion order within
+/// each resource. All references below point to preceding writes.
+pub fn demo_data() -> Vec<Write> {
+    [
+        demo_client("Pandan Studio", "pandan", "+1 202 555 0101"),
+        demo_client("Teras Books", "teras", "+1 202 555 0102"),
+        demo_client("Kinabalu Trails", "kinabalu", "+1 202 555 0103"),
+        demo_client("Ruang Works", "ruang", "+1 202 555 0104"),
+        demo_client("Meranti Coffee", "meranti", "+1 202 555 0105"),
+        demo_client("Kelana Ceramics", "kelana", "+1 202 555 0106"),
+
+        demo_project("Studio portfolio", 1, "Completed", 14500, "2026-11-24", false, "Launched with six case studies and an enquiry form."),
+        demo_project("Book fair campaign", 2, "Completed", 8000, "2026-12-12", false, "Delivered print and digital artwork for the December fair."),
+        demo_project("Trail maps", 3, "Active", 18500, "2027-02-03", true, "Prepare offline maps for three guided walks."),
+        demo_project("Member directory", 4, "Active", 23000, "2027-01-28", false, "Let members opt into a public directory."),
+        demo_project("Gift subscriptions", 5, "On hold", 9200, "2027-03-15", false, "Add three and six month gifts to checkout.", "Waiting for shipping rates."),
+        demo_project("Glaze catalogue", 6, "Completed", 6800, "2026-12-18", false, "Photographed each glaze in natural light."),
+        demo_project("Spring reading list", 2, "Planning", 5200, "2027-02-27", false, "Curate staff picks for six age groups."),
+        demo_project("Workshop bookings", 6, "Active", 32600, "2027-02-24", true, "Take deposits and manage waiting lists."),
+        demo_project("Coffee tasting notes", 5, "Active", 7600, "2027-01-25", false, "Link bag labels to grower profiles."),
+        demo_project("Guide certification", 3, "Planning", 21500, "2027-04-10", false, "Plan a bilingual course for new guides."),
+        demo_project("Meeting room calendar", 4, "Active", 27500, "2027-03-02", true, "Show room availability across both locations."),
+        demo_project("Creative residency", 1, "On hold", 12000, "2027-05-03", false, "Prepare a call for applications.", "Awaiting venue approval."),
+        demo_project("Wholesale ordering", 5, "Active", 44800, "2027-03-20", true, "Give café partners a recurring order form."),
+        demo_project("Library membership", 2, "Planning", 38000, "2027-04-30", false, "Offer memberships for schools and families."),
+        demo_project("Expedition planner", 3, "Active", 58000, "2027-02-18", true, "Let guides share itineraries and equipment lists."),
+
+        demo_task("Check portfolio links", 1, "Done", "Low", "2026-11-21"),
+        demo_task("Verify elevation data", 3, "In progress", "High", "2027-01-16"),
+        demo_task("Approve privacy settings", 4, "To do", "High", "2027-01-19"),
+        demo_task("Request courier quotes", 5, "In progress", "Medium", "2027-01-25"),
+        demo_task("Collect staff picks", 7, "To do", "Low", "2027-02-08"),
+        demo_task("Set class capacity", 8, "Done", "Medium", "2026-12-27"),
+        demo_task("Test deposit refunds", 8, "In progress", "High", "2027-01-30"),
+        demo_task("Confirm tasting notes", 9, "To do", "Low", "2027-01-14"),
+        demo_task("Check overlapping bookings", 11, "To do", "High", "2027-02-15"),
+        demo_task("Agree on minimum quantities", 13, "In progress", "Medium", "2027-01-28"),
+        demo_task("Draft membership options", 14, "To do", "Low", "2027-02-07"),
+        demo_task("Verify departure times", 15, "Done", "High", "2026-12-29"),
+        demo_task("Publish packing checklist", 15, "In progress", "Medium", "2027-02-02"),
+    ]
+}

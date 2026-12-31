@@ -1,0 +1,174 @@
+namespace filament
+
+/// Local access keys are supplied by the host application and never sent to the browser.
+pub struct Keys {
+    pub admin: str
+    pub editor: str = ""
+    pub viewer: str = ""
+}
+
+pub fn access_keys() -> Keys needs { std.sys.Env, std.sys.Random, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    let admin = std.sys.Env.var("FILAMENT_ADMIN_KEY") ?? ""
+    if admin.is_empty() {
+        admin = std.enc.hex_str(std.sys.Random.bytes(24)?)
+        std.sys.Stdio.write_out("Local admin key for this run: $admin\n")?
+    }
+    Keys {
+        admin: move admin
+        editor: std.sys.Env.var("FILAMENT_EDITOR_KEY") ?? ""
+        viewer: std.sys.Env.var("FILAMENT_VIEWER_KEY") ?? ""
+    }
+}
+
+priv struct Session {
+    role: str
+    csrf: str
+    expires: u64
+}
+
+priv struct LoginState {
+    keys: Keys
+    port: u16
+    sessions: Map<str,Session> = []
+    attempts: u64 = 0
+    reset: u64 = 0
+}
+
+priv fn get_role(keys: Keys, key: str) -> str {
+    if key.is_empty() { return "" }
+    if std.crypto.ct_eq(keys.admin, key) { return "Administrator" }
+    if std.crypto.ct_eq(keys.editor, key) { return "Editor" }
+    if std.crypto.ct_eq(keys.viewer, key) { return "Viewer" }
+    ""
+}
+
+priv fn params_of(bytes: [u8]) -> Option<Map<str,str>> {
+    let s = std.text.from_utf8_slice(bytes) ?? { return .None }
+    let out: Map<str,str> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let p = std.url.next_param(s, mut at) catch {
+            NotFound {} => break,
+            std.Malformed { .. } => return .None,
+        }
+        if out.contains(p.key) || p.key.is_empty() || out.len() >= 256 { return .None }
+        out.insert(move p.key, move p.value)
+    }
+    .Some(move out)
+}
+
+priv fn redirect(path: str) -> http.Response {
+    http.Response.status(303).with_header("Location", path)
+}
+
+priv fn page(status: u16, content: str) -> http.Response {
+    http.Response.text(status, content.clone()).with_content_type("text/html; charset=utf-8")
+}
+
+priv fn secured(move response: http.Response) -> http.Response {
+    response.with_header("Cache-Control", "no-store")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "same-origin")
+        .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+}
+
+priv fn sign_in(mut state: LoginState, key: str, now: u64, old: str) -> http.Response needs { std.sys.Random } {
+    if now >= state.reset {
+        state.reset = now + 60000000000
+        state.attempts = 0
+    }
+    if state.attempts >= 12 { return page(429, login_screen("Too many attempts. Try again in a minute.")) }
+    let role = get_role(state.keys, key)
+    if role.is_empty() {
+        state.attempts += 1
+        return page(403, login_screen("That access key is invalid."))
+    }
+    let token = std.enc.hex_str(std.sys.Random.bytes(32) ?? { return http.Response.status(503) })
+    let csrf = std.enc.hex_str(std.sys.Random.bytes(32) ?? { return http.Response.status(503) })
+    let expired: Vec<str> = []
+    for k in state.sessions.keys_view() {
+        if state.sessions.get_view(k) is .Some(v) && v.expires <= now { expired.push(k.clone()) }
+    }
+    for k in expired { let _ = state.sessions.remove(k) }
+    let _ = state.sessions.remove(old)
+    if state.sessions.len() >= 128 { return http.Response.status(503) }
+    state.sessions.insert(token.clone(), Session { role: move role, csrf: move csrf, expires: now + 28800000000000 })
+    redirect("/admin").with_header("Set-Cookie", "filament_${state.port}=$token; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict")
+}
+
+priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Request) -> http.Response
+    needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
+    if http.unmatched_response(req) is .Some(res) { return res }
+    let host = req.header("Host") ?? ""
+    if host != "127.0.0.1:${state.port}" && host != "localhost:${state.port}" { return http.Response.status(400) }
+    let post = req.method() == .Post
+    if post {
+        let origin = req.header("Origin") ?? ""
+        if !origin.is_empty() && origin != "http://$host" { return http.Response.status(403) }
+        let content = req.header("Content-Type") ?? ""
+        if content.split(";")[0] != "application/x-www-form-urlencoded" { return http.Response.status(415) }
+    }
+    let path = std.text.from_utf8_slice(req.path()) ?? { return http.Response.status(400) }
+    let raw = if post { req.body_bytes() } else { req.query() }
+    let .Some(params) = params_of(raw) else { return http.Response.status(400) }
+    let now = std.sys.Clock.now()
+    let cookie = req.header("Cookie") ?? ""
+    let token = http.Cookie.get(cookie, "filament_${state.port}") ?? ""
+    if path == "/login" {
+        if post { return sign_in(mut state, params.get("key") ?? "", now, token) }
+        return page(200, login_screen(""))
+    }
+    let .Some(session) = state.sessions.lookup(token) else { return redirect("/login") }
+    if now >= session.expires { return redirect("/login") }
+    let submitted = params.get("csrf") ?? ""
+    if post && !std.crypto.ct_eq(session.csrf, submitted) { return http.Response.status(403) }
+    if post && path == "/logout" {
+        let _ = state.sessions.remove(token)
+        return redirect("/login").with_header("Set-Cookie", "filament_${state.port}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+    }
+    if path == "/" { return redirect("/admin") }
+    if !path.starts_with("/admin/") && path != "/admin" { return http.Response.status(404) }
+    dispatch(mut app, session, path, post, params)
+}
+
+priv struct Runtime {
+    login: LoginState
+    app: Application
+}
+
+priv layer PanelServer(state: std.sync.Mutex<Runtime>): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 1)?
+        b.add(.Get, "/login", 2)?
+        b.add(.Post, "/login", 3)?
+        b.add(.Post, "/logout", 4)?
+        b.add(.Get, "/admin", 5)?
+        let id: u32 = 6
+        for path in ["/admin/{slug}", "/admin/{slug}/{id}", "/admin/{slug}/{id}/{act}", "/admin/{slug}/{id}/{act}/{arg}"] {
+            b.add(.Get, path, id)?
+            b.add(.Post, path, id + 1)?
+            id += 2
+        }
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        state.with { mut ctx => secured(handle_request(mut ctx.login, mut ctx.app, req)) }
+    }
+}
+
+pub fn serve(move app: Application, move keys: Keys, port: u16)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let login = LoginState { keys: move keys, port }
+    let state = std.sync.Mutex.new(Runtime { login: move login, app: move app })
+    defer { let _ = state.into_inner() }
+    run_panel(state, port)?
+}
+
+priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError, http.RouteConflict } {
+    provide { PanelServer(state) } {
+        let options = http.ServeOptions { addr: http.LOOPBACK, max_conns: 64, config: http.Config { max_body: 131072 } }
+        http.serve_with(port, options, { _ => .Continue })?
+    }
+}

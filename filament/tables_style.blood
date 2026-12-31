@@ -1,0 +1,84 @@
+namespace filament
+
+pub fn table_css() -> str {
+    r#"
+.ft-table{border:1px solid var(--line);background:var(--card);border-radius:14px;min-width:0;max-width:100%;box-shadow:0 2px 4px rgb(0 0 0/.025);font-size:.875rem;color:var(--ink)}
+.ft-table :where(a,button,input,select):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ft-table a{color:var(--ink);text-decoration:none;font-weight:550}
+.ft-table a:hover{text-decoration:underline;text-underline-offset:3px}
+.ft-table form{margin:0}
+.ft-tools{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;padding:1rem}
+.ft-tools :is(input,select),.ft-table button,.ft-export{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.5rem .75rem;min-height:2.4rem;max-width:100%;min-width:0;box-shadow:0 1px 2px rgb(0 0 0/.04)}
+.ft-tools select{max-width:min(15rem,100%);text-overflow:ellipsis;cursor:pointer}
+.ft-search{position:relative;display:block;min-width:min(11rem,100%);max-width:24rem;flex:1;margin-right:auto}
+.ft-search svg{position:absolute;top:50%;left:.75rem;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.ft-search input{padding-left:2.35rem;width:100%}
+.ft-search input::placeholder{color:var(--muted);opacity:1}
+.ft-table button{cursor:pointer;font-weight:600}
+.ft-tools :is(select,button,.ft-export):hover{border-color:var(--muted);background:var(--bg);text-decoration:none}
+.ft-reset{padding:.5rem .2rem}
+.ft-export{display:inline-flex;align-items:center}
+.ft-options{flex:1 0 100%;grid-column:1/-1;color:var(--muted);font-size:.825rem}
+.ft-options summary{cursor:pointer;width:fit-content;padding:.25rem 0}
+.ft-options div,.ft-options label{display:flex;align-items:center;flex-wrap:wrap;gap:.55rem}
+.ft-options div{gap:.75rem 1.25rem;padding-top:.45rem}
+.ft-options input[type=checkbox]{min-height:0;box-shadow:none;width:1rem;height:1rem;accent-color:var(--accent);margin:0}
+.ft-options label{min-width:0;overflow-wrap:anywhere}
+.ft-scroll{overflow-x:auto;max-width:100%}
+.ft-table table{width:100%;border-collapse:collapse;text-align:left;font-size:inherit;line-height:1.5}
+.ft-table th,.ft-table td{border:0;border-top:1px solid var(--line);padding:.85rem 1rem;vertical-align:middle}
+.ft-table th{font-size:.8rem;font-weight:600;background:var(--bg);white-space:nowrap;color:var(--muted);padding-block:.65rem}
+.ft-table th a{color:inherit;font-weight:inherit}
+.ft-table th[aria-sort] a,.ft-table th a:hover{color:var(--ink)}
+.ft-table th a span{font-size:1rem;padding-left:.1rem}
+.ft-table th[aria-sort] span{color:var(--accent)}
+.ft-table tbody tr:hover,.ft-table tbody tr:has(:checked){background:color-mix(in srgb,var(--accent) 6%,var(--card))}
+.ft-table .ft-cell{max-width:28rem;overflow-wrap:anywhere}
+.ft-cell:first-child,.ft-select + .ft-cell{font-weight:550}
+.ft-number{text-align:right;font-variant-numeric:tabular-nums}
+.ft-table .ft-select{width:2.5rem;padding-right:.25rem}
+.ft-select input{display:block;accent-color:var(--accent);width:1rem;height:1rem;cursor:pointer;margin:0}
+.ft-table .ft-links{white-space:nowrap;text-align:right;width:1%}
+.ft-links a{display:inline-block;padding:.3rem 0}
+.ft-links a+a{margin-left:1rem}
+.ft-links a:last-child:not(:first-child){color:var(--accent)}
+.ft-table .ft-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ft-table .ft-group th{color:var(--ink);font-size:.9rem;white-space:normal;overflow-wrap:anywhere}
+.ft-pill{display:inline-block;font-weight:550;font-size:.77rem;border-radius:6px;line-height:1.55;padding:.125rem .55rem;background:color-mix(in srgb,currentColor 10%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 18%,transparent);max-width:100%}
+.ft-good{color:light-dark(#087452,#5ee4ae)}
+.ft-wait{color:light-dark(#925106,#f4bd63)}
+.ft-bad{color:var(--danger)}
+.ft-neutral,.ft-faint{color:var(--muted)}
+.ft-delete,.ft-page,.ft-sums{border-top:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;padding:1rem;color:var(--muted);font-size:.825rem}
+.ft-delete button{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 40%,var(--line))}
+.ft-delete button:hover{background:color-mix(in srgb,var(--danger) 8%,var(--card))}
+@supports selector(:has(input:checked)){.ft-bulk:not(:has(input:checked)) .ft-delete{display:none}}
+.ft-page b,.ft-sums b{font-weight:550;color:var(--ink);font-variant-numeric:tabular-nums}
+.ft-page nav{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}
+.ft-page nav a{padding:.45rem .75rem;border:1px solid var(--line);border-radius:7px}
+.ft-page nav a:hover{background:var(--bg);text-decoration:none}
+.ft-sums{justify-content:flex-end;gap:1rem}
+.ft-sums span{overflow-wrap:anywhere;max-width:100%}
+.ft-empty{padding:3.5rem 1rem;color:var(--muted);border-top:1px solid var(--line);text-align:center}
+@media(max-width:700px){
+ .ft-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem}
+ .ft-tools :is(.ft-search,select){max-width:100%;width:100%}
+ .ft-search{grid-column:1/-1}
+ .ft-tools .ft-export,.ft-tools .ft-reset{justify-content:center;text-align:center}
+ .ft-table :is(table,thead,tbody){display:block}
+ .ft-table tr{display:grid;padding:.65rem 1rem;border-top:1px solid var(--line);gap:.15rem}
+ .ft-table thead tr{display:flex;align-items:center;flex-wrap:wrap;gap:.25rem 1.2rem;background:var(--bg);padding:.25rem 1rem}
+ .ft-table :is(th,td){display:block;padding:.35rem 0;border:none}
+ .ft-table thead th:not(:has(a)){display:none}
+ .ft-table .ft-cell{display:grid;grid-template-columns:36% minmax(0,1fr);gap:1rem;max-width:none;text-align:right}
+ .ft-table .ft-cell:before{content:attr(data-label);text-align:left;color:var(--muted);font-weight:450}
+ .ft-table .ft-select{width:auto}
+ .ft-table .ft-links{display:flex;justify-content:flex-end;width:auto}
+ .ft-table .ft-group,.ft-table .ft-group th{background:var(--bg)}
+ .ft-table .ft-page,.ft-sums{justify-content:center}
+ .ft-tools :is(input,select),.ft-table button,.ft-export{font-size:1rem;min-height:2.75rem;padding-inline:.6rem}
+ .ft-tools .ft-search input{padding-left:2.35rem}
+ .ft-select input{width:1.25rem;height:1.25rem}
+}
+"#
+}

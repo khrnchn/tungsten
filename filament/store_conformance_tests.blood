@@ -1,0 +1,68 @@
+namespace filament
+
+// fixtures/recovery.json is copied unchanged from filamentphp/filament
+// at 717e83030b5de62bd5329d728227a1d62a224d4f (MIT, Copyright (c) Filament,
+// see LICENSE.md). This exercises the storage part of the recovery case.
+@derive(std.Json)
+priv struct RecoveryCase {
+    original: Map<str, str>
+    change: Map<str, str>
+    later: Map<str, str>
+    preview: Vec<RecoveryField>
+    duringReview: Map<str, str>
+    conflict: Vec<RecoveryField>
+    restore: Vec<str>
+    result: Map<str, str>
+    history: Vec<Map<str, str>>
+}
+
+priv fn apply_correction(mut store: Store, row: Record, patch: Map<str, str>) -> Record
+    needs { std.sys.Fs } fails { StoreError } {
+    let updated = row.values.clone()
+    for key in patch.keys_view() {
+        updated.insert(key.clone(), patch.get(key) ?? "")
+    }
+    save_record(mut store, "contacts", row.id, row.revision, updated)?
+}
+
+test "Filament recovery fixture preserves later edits, excludes private values and detects conflicts" {
+    let scenario: RecoveryCase = provide { std.sys.Host } {
+        std.json.decode(std.sys.Fs.read_text("../fixtures/recovery.json")?)?
+    }
+    provide { std.sys.MemFs } {
+        let store = load_store("panel.json")?
+        exclude_from_history(mut store, "contacts", ["code"])?
+        let created = save_record(mut store, "contacts", 0, 0, scenario.original)?
+        let changed = apply_correction(mut store, created, scenario.change)?
+        let later = apply_correction(mut store, changed, scenario.later)?
+        let id = created.id
+        let rev = changed.revision
+        let allowed: Vec<str> = ["address", "phone", "code"]
+        let preview = recovery_preview(store, "contacts", id, rev, allowed)?
+        assert preview == scenario.preview
+        assert withheld_changes(store, "contacts", id, rev) == ["code"]
+        assert !std.sys.Fs.read_text("panel.json")?.contains(scenario.original.get("code")?)
+        let proposed = recovery_values(store, "contacts", id, rev, scenario.restore)?
+        let current = apply_correction(mut store, later, scenario.duringReview)?
+        let stale = try save_record(mut store, "contacts", id, later.revision, proposed)
+        assert stale.err() == .Some(.Conflict)
+        assert recovery_preview(store, "contacts", id, rev, allowed)? == scenario.conflict
+        let refreshed = recovery_values(store, "contacts", id, rev, scenario.restore)?
+        let restored = save_record(mut store, "contacts", id, current.revision, refreshed)?
+        assert restored.revision == current.revision + 1
+        assert restored.values == scenario.result
+        let reopened = load_store("panel.json")?
+        let history = record_history(reopened, "contacts", id)
+        assert history.len() == restored.revision
+        for item in history { assert !item.values.contains("code") }
+        assert withheld_changes(reopened, "contacts", id, restored.revision).is_empty()
+        let changes = recovery_preview(reopened, "contacts", id, restored.revision, allowed)?
+        assert changes.len() == scenario.history.len()
+        for i in 0..changes.len() {
+            let expected = scenario.history[i]
+            assert changes[i].name == expected.get("name")?
+            assert changes[i].previous == expected.lookup("before")
+            assert changes[i].current == expected.lookup("after")
+        }
+    }
+}

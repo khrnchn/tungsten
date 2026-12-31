@@ -1,0 +1,466 @@
+namespace filament
+
+/// One editable attribute. The field name is also its storage key.
+pub struct Field {
+    pub name: str
+    pub label: str
+    pub kind: str
+    pub mandatory: bool = false
+    pub choices: Vec<str> = []
+    pub choice_labels: Vec<str> = []
+    pub max_length: u64 = 0
+    pub lower: Option<i64> = .None
+    pub upper: Option<i64> = .None
+    pub help: str = ""
+    pub prompt: str = ""
+    pub heading: str = ""
+    pub wide: bool = false
+    pub controller: str = ""
+    pub expected: str = ""
+    pub locked: bool = false
+    pub initial: str = ""
+    pub saved: bool = true
+}
+
+pub fn field(name: str, label: str, kind: str) -> Field {
+    Field { name: name.clone(), label: label.clone(), kind: kind.clone(), wide: kind == "textarea" }
+}
+
+pub fn Field.required(move f: Field) -> Field {
+    Field { mandatory: true, ..f }
+}
+
+pub fn Field.limit(move f: Field, n: u64) -> Field {
+    Field { max_length: n, ..f }
+}
+
+pub fn Field.options(move f: Field, values: Vec<str>) -> Field {
+    Field { choices: values.clone(), ..f }
+}
+
+pub fn Field.option_labels(move f: Field, labels: Vec<str>) -> Field {
+    Field { choice_labels: labels.clone(), ..f }
+}
+
+pub fn Field.range(move f: Field, min: i64, max: i64) -> Field {
+    f.lower = .Some(min)
+    Field { upper: .Some(max), ..f }
+}
+
+pub fn Field.hint(move f: Field, text: str) -> Field {
+    Field { help: text.clone(), ..f }
+}
+
+pub fn Field.placeholder(move f: Field, text: str) -> Field {
+    Field { prompt: text.clone(), ..f }
+}
+
+pub fn Field.section(move f: Field, title: str) -> Field {
+    Field { heading: title.clone(), ..f }
+}
+
+pub fn Field.full(move f: Field) -> Field {
+    Field { wide: true, ..f }
+}
+
+pub fn Field.visible_when(move f: Field, key: str, value: str) -> Field {
+    f.controller = key.clone()
+    Field { expected: value.clone(), ..f }
+}
+
+/// A disabled field. POST data for it is ignored.
+pub fn Field.readonly(move f: Field) -> Field {
+    Field { locked: true, ..f }
+}
+
+/// An initial display value. An explicit empty value always wins.
+pub fn Field.default_value(move f: Field, text: str) -> Field {
+    Field { initial: text.clone(), ..f }
+}
+
+/// A field which participates in validation but does not dehydrate.
+pub fn Field.unsaved(move f: Field) -> Field {
+    Field { saved: false, ..f }
+}
+
+priv fn Field.boolean(f: Field) -> bool {
+    f.kind == "toggle" || f.kind == "checkbox"
+}
+
+priv fn Field.option_label(f: Field, index: u64) -> str {
+    f.choice_labels.get_cloned(index) ?? f.choices[index].clone()
+}
+
+priv fn field_value(f: Field, input: Map<str, str>, initial: bool) -> str {
+    let raw = input.get(f.name) ?? (if initial { f.initial.clone() } else { "" })
+    if f.kind == "password" { return raw }
+    let value = raw.trim()
+    if f.boolean() {
+        if value == "on" || value == "true" { return "1" }
+        if value == "" || value == "false" { return "0" }
+    }
+    value
+}
+
+// Only earlier, editable and active fields can control later ones. This
+// prevents cycles and stops a forged hidden parent from enabling a child.
+priv fn form_state(fields: Vec<Field>, input: Map<str, str>, initial: bool) -> Map<str, str> {
+    let state: Map<str, str> = Map.new()
+    for f in fields {
+        if f.locked { continue }
+        if f.controller != "" {
+            let .Some(actual) = state.lookup(f.controller) else { continue }
+            if actual != f.expected { continue }
+        }
+        state.insert(f.name.clone(), field_value(f, input, initial))
+    }
+    state
+}
+
+/// Dehydrate editable fields only. Validate before saving, then merge the
+/// result over existing data to leave disabled and inactive values alone.
+pub fn clean(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
+    let state = form_state(fields, input, false)
+    for f in fields {
+        if !f.saved { let _ = state.remove(f.name) }
+    }
+    state
+}
+
+/// Return at most one error per active field, keyed by storage name.
+pub fn validate(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
+    let state = form_state(fields, input, false)
+    let errors: Map<str, str> = Map.new()
+    for f in fields {
+        let .Some(value) = state.lookup(f.name) else { continue }
+        let error = field_error(f, value)
+        if !error.is_empty() { errors.insert(f.name.clone(), move error) }
+    }
+    errors
+}
+
+priv fn valid_email_address(value: str) -> bool {
+    if value.len() > 254 { return false }
+    let parts = value.split("@")
+    if parts.len() != 2 || parts[0].is_empty() || parts[0].len() > 64 { return false }
+    if parts[0].starts_with(".") || parts[0].ends_with(".") || parts[0].contains("..") { return false }
+    for i in 0..parts[0].len() {
+        let c = parts[0].byte(i)
+        if !std.text.is_ascii_alnum(c) && !(c is '.' | '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '/' | '=' | '?' | '^' | '_' | '`' | '{' | '|' | '}' | '~') { return false }
+    }
+    let labels = parts[1].split(".")
+    if labels.len() < 2 { return false }
+    for label in labels {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            let c = label.byte(i)
+            if c != '-' && !std.text.is_ascii_alnum(c) { return false }
+        }
+    }
+    true
+}
+
+priv fn web_address(value: str) -> bool {
+    let .Ok(url) = (try std.url.parse(value)) else { return false }
+    (url.scheme == "http" || url.scheme == "https") && !url.host.is_empty() && value.contains("://")
+}
+
+priv fn field_error(f: Field, value: str) -> str {
+    if value.is_empty() || (f.boolean() && value == "0") {
+        return if f.mandatory { "${f.label} is required." } else { "" }
+    }
+    if f.max_length > 0 && std.text.char_count(value) > f.max_length {
+        return "Use at most ${f.max_length} characters."
+    }
+    if (f.kind == "select" || f.kind == "radio" || !f.choices.is_empty()) && !f.choices.contains(value) {
+        return "Choose one of the available options."
+    }
+    if f.boolean() && value != "1" { return "Choose yes or no." }
+    match f.kind {
+        "email" => if !valid_email_address(value) { return "Enter a valid email address." },
+        "url" => if !web_address(value) { return "Enter an HTTP or HTTPS address." },
+        "date" => {
+            if (try std.time.parse_date(value)).is_err() || value.starts_with("0000-") {
+                return "Enter a valid date."
+            }
+        },
+        "time" => {
+            if value.len() != 5 || (try std.time.parse_rfc3339("2000-01-01T${value}:00Z")).is_err() {
+                return "Enter a valid time in hours and minutes."
+            }
+        },
+        "datetime-local" => {
+            if value.len() != 16 || (try std.time.parse_rfc3339("${value}:00Z")).is_err() {
+                return "Enter a valid date and time."
+            }
+        },
+        "color" => {
+            if value.len() != 7 || !value.starts_with("#") { return "Choose a colour." }
+            for i in 1..7 {
+                if !std.text.is_ascii_hexdigit(value.byte(i)) { return "Choose a colour." }
+            }
+        },
+        "number" | "range" => {
+            let parsed: Option<i64> = try std.num.parse_i64(value)
+            let .Some(n) = parsed else { return "Enter a whole number." }
+            if f.lower is .Some(min) && n < min { return "Enter at least $min." }
+            if f.upper is .Some(max) && n > max { return "Enter at most $max." }
+        },
+        _ => (),
+    }
+    ""
+}
+
+priv fn field_attrs(f: Field, id: str, error: str) -> str {
+    let attrs = "name=\"${esc(f.name)}\""
+    if f.locked { attrs.push(" disabled") }
+    if f.mandatory && !f.locked {
+        attrs.push(" aria-required=\"true\"")
+        if f.controller.is_empty() { attrs.push(" required") }
+    }
+    let descriptions: Vec<str> = []
+    if !f.help.is_empty() { descriptions.push("$id-help") }
+    if !error.is_empty() {
+        attrs.push(" aria-invalid=\"true\"")
+        descriptions.push("$id-error")
+    }
+    if !descriptions.is_empty() {
+        let desc = std.text.join(descriptions, " ")
+        attrs.push(" aria-describedby=\"$desc\"")
+    }
+    attrs
+}
+
+priv fn render_choice(f: Field, id: str, attrs: str, value: str) -> str {
+    let radio = f.kind == "radio"
+    let result = ""
+    if radio {
+        result.push("<div class=\"fi-radios\">")
+    } else {
+        let prompt = if f.prompt.is_empty() { "Select an option" } else { esc(f.prompt) }
+        result.push("<select id=\"$id\" $attrs><option class=\"fi-empty\" value=\"\">$prompt</option>")
+    }
+    for i in 0..f.choices.len() {
+        let selected = value == f.choices[i]
+        let stored = esc(f.choices[i])
+        let label = esc(f.option_label(i))
+        if radio {
+            let checked = if selected { " checked" } else { "" }
+            result.push("<label><input class=\"fi-opt-$i\" type=\"radio\" $attrs value=\"$stored\"$checked>$label</label>")
+        } else {
+            let marked = if selected { " selected" } else { "" }
+            result.push("<option class=\"fi-opt-$i\" value=\"$stored\"$marked>$label</option>")
+        }
+    }
+    result.push(if radio { "</div>" } else { "</select>" })
+    result
+}
+
+priv fn render_control(f: Field, id: str, value: str, error: str) -> str {
+    let attrs = field_attrs(f, id, error)
+    if f.kind == "select" || f.kind == "radio" { return render_choice(f, id, attrs, value) }
+    if f.boolean() {
+        let checked = if value == "1" { " checked" } else { "" }
+        let role = if f.kind == "toggle" { " role=\"switch\"" } else { "" }
+        return "<input type=\"checkbox\" id=\"$id\" $attrs value=\"1\"$role$checked>"
+    }
+    if !f.prompt.is_empty() { attrs.push(" placeholder=\"${esc(f.prompt)}\"") }
+    if f.max_length > 0 { attrs.push(" maxlength=\"${f.max_length}\"") }
+    if f.lower is .Some(min) { attrs.push(" min=\"$min\"") }
+    if f.upper is .Some(max) { attrs.push(" max=\"$max\"") }
+    if f.kind == "textarea" {
+        return "<textarea id=\"$id\" $attrs rows=\"5\">${esc(value)}</textarea>"
+    }
+    let kind = match f.kind {
+        "date" | "time" | "datetime-local" | "tel" | "url" | "email" | "number" | "password" | "color" | "range" => f.kind.clone(),
+        _ => "text",
+    }
+    let content = if kind == "password" { "autocomplete=\"new-password\"" } else { "value=\"${esc(value)}\"" }
+    "<input type=\"$kind\" id=\"$id\" $attrs $content>"
+}
+
+// Derive selectors solely from field and option indices. Arbitrary schema
+// strings and submitted values must never enter an inline stylesheet.
+priv fn visibility_rule(fields: Vec<Field>, index: u64) -> str {
+    let rule = ""
+    let current = index
+    while !fields[current].controller.is_empty() {
+        let f = fields[current]
+        let parent = current
+        for j in 0..current {
+            if fields[j].name == f.controller { parent = j }
+        }
+        if parent == current || fields[parent].locked { return "" }
+        let controller = fields[parent]
+        let selector = ""
+        if controller.boolean() {
+            if f.expected != "1" && f.expected != "0" { return "" }
+            selector = if f.expected == "0" { "input:not(:checked)" } else { "input:checked" }
+        } else if controller.kind == "select" || controller.kind == "radio" {
+            if f.expected == "" && controller.kind == "select" { selector = ".fi-empty:checked" }
+            for k in 0..controller.choices.len() {
+                if controller.choices[k] == f.expected { selector = ".fi-opt-$k:checked" }
+            }
+            if selector.is_empty() { return "" }
+        } else { return "" }
+        rule.push(".fi-fields:not(:has(>.fi-c-$parent $selector))>.fi-c-$index{display:none}")
+        current = parent
+    }
+    rule
+}
+
+priv fn field_active(f: Field, state: Map<str, str>) -> bool {
+    if f.controller.is_empty() { return true }
+    let .Some(actual) = state.lookup(f.controller) else { return false }
+    actual == f.expected
+}
+
+/// Render one responsive form grid. The host owns the outer form,
+/// anti-forgery token and submit actions.
+pub fn render_fields(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, str>) -> str {
+    let initial = errors.len() == 0
+    let state = form_state(fields, input, initial)
+    let styles = ""
+    let result = "<div class=\"fi-fields\">"
+    let reported: Set<str> = Set.new()
+    for i in 0..fields.len() {
+        let f = fields[i]
+        let rule = visibility_rule(fields, i)
+        if rule.is_empty() && !field_active(f, state) { continue }
+        styles.push(rule)
+        let value = field_value(f, input, initial)
+        if f.kind == "hidden" {
+            if !f.locked { result.push("<input type=\"hidden\" name=\"${esc(f.name)}\" value=\"${esc(value)}\">") }
+            continue
+        }
+        let classes = "fi-field fi-c-$i"
+        if f.wide { classes.push(" fi-wide") }
+        if f.boolean() { classes.push(" fi-bool") }
+        if !f.heading.is_empty() {
+            result.push("<h3 class=\"fi-heading fi-c-$i\">${esc(f.heading)}</h3>")
+        }
+        let id = "fi-${esc(f.name)}"
+        let label = esc(f.label)
+        if f.mandatory && !f.locked { label.push("<span aria-hidden=\"true\"> *</span>") }
+        let error = errors.get(f.name) ?? ""
+        let radio = f.kind == "radio"
+        if radio {
+            result.push("<fieldset class=\"$classes\"><legend>$label</legend>")
+        } else {
+            result.push("<div class=\"$classes\"><label for=\"$id\">$label</label>")
+        }
+        result.push(render_control(f, id, value, error))
+        if !f.help.is_empty() { result.push("<small id=\"$id-help\">${esc(f.help)}</small>") }
+        if !error.is_empty() {
+            result.push("<small id=\"$id-error\" class=\"fi-error\" role=\"alert\">${esc(error)}</small>")
+            let _ = reported.insert(f.name.clone())
+        }
+        result.push(if radio { "</fieldset>" } else { "</div>" })
+    }
+    for key in errors.keys_view() {
+        if !reported.contains(key) {
+            let message = errors.get(key) ?? ""
+            result.push("<div class=\"fi-wide fi-error\" role=\"alert\">${esc(message)}</div>")
+        }
+    }
+    result.push("</div>")
+    if !styles.is_empty() { result.push("<style>$styles</style>") }
+    result
+}
+
+priv fn entry_text(f: Field, value: str) -> str {
+    if value.is_empty() { return "<span class=\"fi-empty\">—</span>" }
+    if f.boolean() { return if value == "1" { "Yes" } else { "No" } }
+    if f.kind == "url" && web_address(value) {
+        return "<a rel=\"noreferrer\" href=\"${esc(value)}\">${esc(value)}</a>"
+    }
+    for i in 0..f.choices.len() {
+        if value == f.choices[i] { return "<span class=\"fi-tag\">${esc(f.option_label(i))}</span>" }
+    }
+    // A previously selected relation may no longer be visible. Never fall
+    // back to presenting its stored identifier as an authorized choice.
+    if f.kind == "select" || f.kind == "radio" { return "<span class=\"fi-empty\">—</span>" }
+    esc(value)
+}
+
+/// Read-only details never show hidden inputs, passwords or defaults.
+pub fn infolist(fields: Vec<Field>, values: Map<str, str>) -> str {
+    let state = form_state(fields, values, false)
+    let result = "<div class=\"fi-info\">"
+    for f in fields {
+        if !field_active(f, state) || f.kind == "password" || f.kind == "hidden" || !f.saved { continue }
+        if !f.heading.is_empty() { result.push("<h3 class=\"fi-heading\">${esc(f.heading)}</h3>") }
+        let style = if f.wide { " class=\"fi-wide\"" } else { "" }
+        let value = if values.contains(f.name) { field_value(f, values, false) } else { "" }
+        result.push("<dl$style><dt>${esc(f.label)}</dt><dd>${entry_text(f, value)}</dd></dl>")
+    }
+    result.push("</div>")
+    result
+}
+
+pub fn form_css() -> str {
+    r#"
+.fi-fields,.fi-info {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.3rem 1.5rem;
+    color:var(--ink); overflow-wrap:anywhere;
+}
+.fi-field,.fi-info dl { min-width:0; margin:0; border:0; padding:0 }
+.fi-heading,.fi-wide { grid-column:1/-1 }
+.fi-heading { margin:0; font-size:1rem; font-weight:650; letter-spacing:-.015em }
+.fi-heading:not(:first-child) { padding-top:1.5rem; border-top:1px solid var(--line) }
+.fi-field>label,.fi-field>legend,.fi-info dt {
+    display:block; font-size:.875rem; font-weight:550; line-height:1.45; margin:0 0 .43rem; padding:0;
+}
+.fi-field>label>span,.fi-field>legend>span,.fi-fields .fi-error { color:var(--danger) }
+.fi-field :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea) {
+    display:block; width:100%; max-width:100%; min-width:0; box-sizing:border-box;
+    min-height:2.625rem; padding:.55rem .78rem; font:inherit; font-size:.93rem; line-height:1.5;
+    border-radius:.55rem; border:1px solid var(--line); color:var(--ink); background-color:var(--card);
+    box-shadow:0 1px 2px #00000008; transition:border-color .12s;
+}
+.fi-field input[type=color] { cursor:pointer }
+.fi-field input[type=range] { width:100%; margin:.5rem 0 }
+.fi-field textarea { resize:vertical }
+.fi-field :is(input,textarea)::placeholder { color:var(--muted); opacity:.8 }
+.fi-field :is(input,textarea,select):disabled { opacity:.65; cursor:not-allowed; background:var(--bg) }
+.fi-field :is(input,textarea,select)[aria-invalid=true] { border-color:var(--danger) }
+.fi-field :is(input,textarea,select):focus-visible,.fi-info a:focus-visible {
+    outline:2px solid var(--accent); outline-offset:2px;
+}
+.fi-field small,.fi-fields .fi-error,.fi-info dt { display:block; color:var(--muted); font-size:.8125rem; line-height:1.5 }
+.fi-field small { margin-top:.4rem }
+.fi-fields small.fi-error,.fi-fields div.fi-error { color:var(--danger) }
+.fi-radios { display:flex; gap:.8rem 1.25rem; flex-wrap:wrap }
+.fi-radios label { display:flex; align-items:center; gap:.5rem; cursor:pointer; font-size:.94rem }
+.fi-bool { display:grid; grid-template-columns:auto 1fr; align-items:center; gap:0 .65rem; align-self:center }
+.fi-bool>label { grid-column:2; margin:0; cursor:pointer }
+.fi-bool>input { grid-column:1; grid-row:1 }
+.fi-bool small { grid-column:1/-1 }
+.fi-field input { accent-color:var(--accent) }
+.fi-field input:is([type=checkbox],[type=radio]) { width:1.1rem; height:1.1rem; margin:0; cursor:pointer }
+.fi-field input[type=checkbox][role=switch] {
+    appearance:none; width:2.4rem; height:1.4rem; padding:3px; border:0; border-radius:2rem;
+    background:var(--muted); display:flex; align-items:center;
+}
+.fi-field input[type=checkbox][role=switch]::before {
+    content:""; height:100%; aspect-ratio:1; border-radius:100%; background:white;
+    box-shadow:0 1px 2px #0002; transition:transform .15s;
+}
+.fi-field input[role=switch]:checked { background:var(--accent) }
+.fi-field input[role=switch]:checked::before { transform:translateX(1rem) }
+.fi-info dd { margin:0; line-height:1.55; white-space:pre-wrap; font-size:.94rem }
+.fi-info a { color:var(--accent); text-decoration:underline; text-underline-offset:3px }
+.fi-info .fi-tag {
+    display:inline-block; padding:.1rem .55rem; border-radius:.45rem; font-size:.82rem; font-weight:550;
+    background:color-mix(in srgb,var(--accent) 11%,var(--card));
+    color:color-mix(in srgb,var(--accent) 56%,var(--ink));
+}
+.fi-info .fi-empty { color:var(--muted) }
+@media(max-width:650px){
+    .fi-fields,.fi-info { grid-template-columns:minmax(0,1fr); gap:1rem }
+    .fi-field :is(input:not([type=checkbox],[type=radio]),select,textarea) { font-size:1rem }
+}
+@media(prefers-reduced-motion:reduce){ .fi-field input[role=switch]::before { transition:none } }
+@media(forced-colors:active){ .fi-field input[type=checkbox][role=switch] { appearance:auto } }
+"#
+}

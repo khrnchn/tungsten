@@ -1,0 +1,258 @@
+namespace filament
+
+/// Widget definitions are evaluated against the same scoped records as
+/// resource pages. A resource missing from the supplied map stays hidden.
+@derive(Copy)
+pub enum WidgetKind {
+    Stat
+    Chart
+    Latest
+}
+
+pub struct Widget {
+    pub slug: str
+    pub label: str
+    pub kind: WidgetKind
+    pub key: str = ""
+    pub detail: str = ""
+    pub prefix: str = ""
+    pub filter_key: str = ""
+    pub filter_value: str = ""
+}
+
+pub fn stat(slug: str, label: str) -> Widget {
+    Widget { slug: slug.clone(), label: label.clone(), kind: .Stat }
+}
+
+pub fn chart(slug: str, label: str, key: str) -> Widget {
+    Widget { slug: slug.clone(), label: label.clone(), kind: .Chart, key: key.clone() }
+}
+
+pub fn latest(slug: str, label: str, key: str) -> Widget {
+    Widget { slug: slug.clone(), label: label.clone(), kind: .Latest, key: key.clone() }
+}
+
+pub fn Widget.matching(move w: Widget, key: str, value: str) -> Widget {
+    Widget { filter_key: key.clone(), filter_value: value.clone(), ..w }
+}
+
+pub fn Widget.sum(move w: Widget, key: str, prefix: str) -> Widget {
+    Widget { kind: .Stat, key: key.clone(), prefix: prefix.clone(), ..w }
+}
+
+pub fn Widget.subtitle(move w: Widget, key: str) -> Widget {
+    Widget { detail: key.clone(), ..w }
+}
+
+priv fn Widget.includes(w: Widget, row: Record) -> bool {
+    if w.filter_key.is_empty() { return true }
+    let .Some(value) = row.values.lookup(w.filter_key) else { return false }
+    value == w.filter_value
+}
+
+priv fn widget_icon(key: str) -> str {
+    let path = match key {
+        "clients" => "M16 20v-1a5 5 0 0 0-5-5H8a5 5 0 0 0-5 5v1M13 7.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM17 4.3a3.5 3.5 0 0 1 0 6.4M18 14a5 5 0 0 1 3 5v1",
+        "tasks" => "M9 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3M9 3h6v3H9zM8 13l3 3 5-6",
+        "total" => "M3 6h18v12H3zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM6 12h.1M18 12h.1",
+        "next" => "m9 6 6 6-6 6",
+        _ => "M3 7V6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18",
+    }
+    "<svg aria-hidden=\"true\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"$path\"/></svg>"
+}
+
+// Do not display a partial total if a stored number is malformed or overflows.
+priv fn widget_value(w: Widget, rows: Vec<Record>) -> str {
+    let total: i64 = 0
+    for row in rows {
+        if !w.includes(row) { continue }
+        if w.key.is_empty() {
+            total += 1
+            continue
+        }
+        let value = row.values.get(w.key) ?? ""
+        if value.is_empty() { continue }
+        let number: Option<i64> = try std.num.parse_i64(value)
+        let .Some(amount) = number else { return "Unavailable" }
+        let .Ok(next) = (try std.i64.checked_add(total, amount)) else { return "Unavailable" }
+        total = next
+    }
+    let formatted = grouped_number("$total")
+    "${esc(w.prefix)}$formatted"
+}
+
+priv fn widget_stat(w: Widget, rows: Vec<Record>) -> str {
+    let icon = if w.key.is_empty() { widget_icon(w.slug) } else { widget_icon("total") }
+    let value = widget_value(w, rows)
+    "<dl class=\"fw-stat\"><dt><span class=\"fw-icon\">$icon</span>${esc(w.label)}</dt><dd>$value</dd></dl>"
+}
+
+priv struct WidgetGroup {
+    label: str
+    count: u64
+}
+
+// Sort before grouping so category strings from records never act as hash
+// keys. Equal counts keep natural label order.
+priv fn widget_groups(w: Widget, rows: Vec<Record>) -> Vec<WidgetGroup> {
+    let labels: Vec<str> = []
+    for row in rows {
+        if w.includes(row) { labels.push(row.values.get(w.key) ?? "") }
+    }
+    labels.sort()
+    let groups: Vec<WidgetGroup> = []
+    let start: u64 = 0
+    while start < labels.len() {
+        let end = start + 1
+        while end < labels.len() && labels[start] == labels[end] { end += 1 }
+        groups.push(WidgetGroup { label: labels[start].clone(), count: end - start })
+        start = end
+    }
+    groups.sort_by_key { g => std.Reverse.new(g.count) }
+    groups
+}
+
+priv fn widget_chart(w: Widget, rows: Vec<Record>) -> str {
+    let groups = widget_groups(w, rows)
+    if groups.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
+    let largest = groups[0].count
+    let bars = "<dl class=\"fw-chart\">"
+    for group in groups {
+        let name = if group.label.is_empty() { "Unspecified" } else { esc(group.label) }
+        let tenths = group.count * 1000 / largest
+        let width = "${tenths / 10}.${tenths % 10}%"
+        bars.push("<div><dt>$name</dt><dd>${group.count}<span class=\"fw-track\" aria-hidden=\"true\"><span style=\"width:$width\"></span></span></dd></div>")
+    }
+    bars.push("</dl>")
+    bars
+}
+
+priv fn widget_latest(w: Widget, rows: Vec<Record>, path: str) -> str {
+    let indices: Vec<u64> = []
+    for i in 0..rows.len() {
+        if w.includes(rows[i]) { indices.push(i) }
+    }
+    if indices.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
+    indices.sort_by_key { i => std.Reverse.new(rows[i].id) }
+    let list = "<ol class=\"fw-latest\">"
+    for i in 0..std.num.min(indices.len(), 5) {
+        let row = rows[indices[i]]
+        let title = row.values.get(w.key) ?? ""
+        let name = if title.is_empty() { "#${row.id}" } else { esc(title) }
+        let detail = row.values.get(w.detail) ?? ""
+        list.push("<li><a href=\"$path/${row.id}\"><span>$name</span>")
+        if !w.detail.is_empty() && !detail.is_empty() { list.push("<small>${esc(detail)}</small>") }
+        list.push(widget_icon("next"))
+        list.push("</a></li>")
+    }
+    list.push("</ol>")
+    list
+}
+
+/// Render groups of consecutive small and large cards in declaration order.
+pub fn widgets(items: Vec<Widget>, data: Map<str, Vec<Record>>) -> str {
+    let html = ""
+    let current = ""
+    for w in items {
+        let .Some(rows) = data.get_view(w.slug) else { continue }
+        let layout = if w.kind is .Stat { "fw-stats" } else { "fw-panels" }
+        if layout != current {
+            if !current.is_empty() { html.push("</div>") }
+            html.push("<div class=\"fw-grid $layout\">")
+            current = layout
+        }
+        if w.kind is .Stat {
+            html.push(widget_stat(w, rows))
+            continue
+        }
+        let path = "/admin/"
+        std.url.encode_component(mut path, w.slug)
+        html.push("<section class=\"fw-panel\"><header><h2>${esc(w.label)}</h2>")
+        if w.kind is .Latest { html.push("<a class=\"fw-all\" href=\"$path\">View all</a>") }
+        html.push("</header>")
+        if w.kind is .Latest { html.push(widget_latest(w, rows, path)) }
+        else { html.push(widget_chart(w, rows)) }
+        html.push("</section>")
+    }
+    if !current.is_empty() { html.push("</div>") }
+    html
+}
+
+/// Group the integer part of a signed decimal without rounding or dropping
+/// fractional digits. Leave non-numeric values alone.
+pub fn grouped_number(decimal: str) -> str {
+    let start: u64 = if decimal.starts_with("-") || decimal.starts_with("+") { 1 } else { 0 }
+    let end = decimal.find(".") ?? decimal.len()
+    if end <= start + 3 { return decimal.clone() }
+    for i in start..decimal.len() {
+        if i != end && !std.text.is_ascii_digit(decimal.byte(i)) { return decimal.clone() }
+    }
+    let out = ""
+    let last: u64 = 0
+    for i in (start + 1)..end {
+        if (end - i) % 3 == 0 {
+            out.push(decimal[last..i])
+            out.push(",")
+            last = i
+        }
+    }
+    out.push(decimal[last..decimal.len()])
+    out
+}
+
+pub fn widget_css() -> str {
+    r#"
+.fw-grid {
+    display:grid; gap:1.25rem; color:var(--ink); overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
+}
+.fw-grid+.fw-grid { margin-top:1.25rem }
+.fw-stats { grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)) }
+.fw-panels { grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr)) }
+.fw-stat,.fw-panel {
+    min-width:0; border-radius:.95rem; margin:0; background:var(--card);
+    border:1px solid var(--line); box-shadow:0 1px 3px #00000008;
+}
+.fw-stat { padding:1.2rem 1.4rem }
+.fw-stat dt { display:flex; align-items:center; gap:.55rem; font-size:.89rem; color:var(--muted); font-weight:550 }
+.fw-icon { display:inline-flex; color:var(--accent) }
+.fw-stat dd { margin:.55rem 0 0; font-size:clamp(1.65rem,2.5vw,2rem); font-weight:640; letter-spacing:-.04em; line-height:1.15 }
+.fw-panel { display:flex; flex-direction:column }
+.fw-panel>header {
+    padding:1.15rem 1.4rem; display:flex; align-items:center; justify-content:space-between;
+    gap:.75rem; border-bottom:1px solid var(--line);
+}
+.fw-panel>header h2 { font-size:1rem; line-height:1.5; font-weight:620; letter-spacing:-.018em; margin:0 }
+.fw-panel a:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
+.fw-panel .fw-all { font-size:.84rem; font-weight:600; color:color-mix(in srgb,var(--accent) 74%,var(--ink)); white-space:nowrap }
+.fw-all:hover { text-decoration:underline; text-underline-offset:3px }
+.fw-none { color:var(--muted); text-align:center; font-size:.94rem; padding:2rem; margin:auto }
+.fw-chart {
+    display:grid; gap:1.1rem; margin:0; max-height:24rem; overflow:auto;
+    flex:1; padding:1.5rem 1.4rem; align-content:space-evenly;
+}
+.fw-chart>div { position:relative; display:flex; justify-content:space-between; padding-bottom:1rem; gap:1rem; font-size:.9rem }
+.fw-chart dd { margin:0; font-weight:600 }
+.fw-track,.fw-track>span { position:absolute; border-radius:1rem; inset:0; display:block }
+.fw-track { top:auto; background:var(--bg); height:.55rem }
+.fw-track>span { background:var(--accent); min-width:2px }
+.fw-chart>div:nth-child(4n+2) .fw-track>span { background:#14b8a6 }
+.fw-chart>div:nth-child(4n+3) .fw-track>span { background:#818cf8 }
+.fw-chart>div:nth-child(4n+4) .fw-track>span { background:#94a3b8 }
+.fw-latest { margin:0; padding:0; list-style:none }
+.fw-latest li+li { border-top:1px solid var(--line) }
+.fw-latest li:last-child a { border-radius:0 0 .95rem .95rem }
+.fw-latest a {
+    display:flex; align-items:center; gap:.6rem; padding:1rem 1.4rem; color:inherit;
+    font-size:.89rem; font-weight:520; text-decoration:none;
+}
+.fw-latest a:hover { background:var(--bg) }
+.fw-latest a>span { flex:1; min-width:0 }
+.fw-latest small { color:var(--muted); max-width:40%; text-align:end; font-size:.8rem; font-weight:400 }
+.fw-latest svg { flex-shrink:0; color:var(--muted); width:1rem; height:1rem }
+@media(max-width:640px) {
+    .fw-grid { gap:.8rem }
+    .fw-grid+.fw-grid { margin-top:.8rem }
+    .fw-stat,.fw-panel>header,.fw-latest a { padding:1rem 1.1rem }
+}
+"#
+}

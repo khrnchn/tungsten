@@ -1,7 +1,7 @@
 namespace filament
 
-// Passwords, hidden inputs and unsaved fields never reach these pages, not even by name.
-priv fn in_history(f: Field) -> bool {
+// Passwords, hidden inputs and unsaved fields never reach the history or the assistant, not even by name.
+priv fn disclosed(f: Field) -> bool {
     f.saved && f.kind != "password" && f.kind != "hidden"
 }
 
@@ -83,7 +83,7 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Reco
         let changes = ""
         let undoable = false
         for f in fields {
-            if !in_history(f) { continue }
+            if !disclosed(f) { continue }
             if withheld.contains(f.name) {
                 changes.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</div>")}</td><td colspan=\"2\"><p class=\"fi-sc-text\">Changed. The values were not kept.</p></td></tr>")
                 continue
@@ -118,7 +118,7 @@ priv fn undo_fields(fields: Vec<Field>, row: marrow.Record, versions: Vec<marrow
     fails { marrow.Error } {
     let keys: Vec<str> = []
     for f in fields {
-        if in_history(f) && !f.locked { keys.push(f.name.clone()) }
+        if disclosed(f) && !f.locked { keys.push(f.name.clone()) }
     }
     if keys.is_empty() { return [] }
     let result = marrow.recovery_preview(versions,change,keys)?
@@ -150,7 +150,7 @@ priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record,
     let lost: Vec<str> = []
     let skipped: Vec<str> = []
     for f in fields {
-        if !in_history(f) { continue }
+        if !disclosed(f) { continue }
         if withheld.contains(f.name) {
             lost.push(f.label.clone())
             continue

@@ -9,7 +9,6 @@ const ANSWER_LENGTH: u64 = 8000
 // In seconds.
 const ANSWER_TIME: i64 = 150
 const PROPOSAL_TIME: i64 = 600
-const SESSION_TIME: i64 = 28800
 const CONVERSATIONS: u64 = 128
 
 @derive(Copy, std.Eq)
@@ -22,20 +21,22 @@ priv struct AssistantTurn {
     results: Vec<ToolResult> = []
 }
 
-// The conversation of one session. `run` numbers the question being answered and is 0 between questions.
+// The conversation of one session, for as long as its account keeps its role.
+// `run` numbers the question being answered and is 0 between questions.
 priv struct Conversation {
+    account: u64
+    role: str
     turns: Vec<AssistantTurn> = []
     questions: u64 = 0
     run: u64 = 0
     steps: u64 = 0
     deadline: i64 = 0
-    used: i64 = 0
     reply: Option<ModelReply> = .None
 }
 
 /// One request for the provider. It carries no key.
 pub struct AssistantJob {
-    priv session: str
+    priv session: u64
     priv run: u64
     priv step: u64
     priv body: str
@@ -45,8 +46,8 @@ pub struct AssistantJob {
 @derive(std.Default)
 pub struct Assistant {
     pub config: AssistantConfig = AssistantConfig {}
-    // By the CSRF token, which every session has its own of.
-    priv conversations: Map<str, Conversation> = []
+    // By the ID of the session, which is never given to another one.
+    priv conversations: Map<u64, Conversation> = []
     priv jobs: Vec<AssistantJob> = []
     priv last_id: u64 = 0
 }
@@ -54,17 +55,25 @@ pub struct Assistant {
 /// The next request to send. Give its answer to deliver.
 pub fn Assistant.next_job(mut a: Assistant) -> Option<AssistantJob> { a.jobs.try_remove(0) }
 
-/// Keep an answer until the page of its session asks for it. An answer to a stopped question is dropped.
+/// Keep an answer until the page of its session asks for it. An answer that nobody waits for is dropped.
 pub fn Assistant.deliver(mut a: Assistant, job: AssistantJob, move reply: ModelReply) {
-    let talk = a.conversations.remove(job.session) ?? { return }
-    if talk.run == job.run && talk.steps == job.step { talk.reply = .Some(move reply) }
-    a.conversations.insert(job.session.clone(), talk)
+    if a.conversations.remove(job.session) is .Some(talk) {
+        if talk.run == job.run && talk.steps == job.step { talk.reply = .Some(move reply) }
+        a.conversations.insert(job.session, talk)
+    }
 }
 
-/// Forget the conversation of a session that ends.
-pub fn Assistant.forget(mut a: Assistant, s: Session) {
-    let _ = a.conversations.remove(s.csrf)
-    a.jobs.retain { job => job.session != s.csrf }
+/// Drop what belongs to sessions that are over. Signing out, a new password,
+/// another role and disabling an account all delete the session itself.
+priv fn forget_ended(mut app: Application) needs { sql.Db } fails { marrow.Error } {
+    let known = app.assistant.conversations.keys()
+    if known.is_empty() { return }
+    let live = app.accounts.live_sessions()?
+    for id in known {
+        if live.contains(id) { continue }
+        let _ = app.assistant.conversations.remove(id)
+        app.assistant.jobs.retain { job => job.session != id }
+    }
 }
 
 /// GET shows the conversation and moves a running answer one step ahead. POST
@@ -73,8 +82,9 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
     -> http.Response needs { sql.Db } {
     if !a.config.ready() { return problem(app.panel, s, 404, "The assistant is not set up.") }
     let now: i64 = if (try std.time.parse_rfc3339(s.now)).ok() is .Some(at) { at.ns / 1000000000 } else { 0 }
-    let talk = a.conversations.remove(s.csrf) ?? Conversation {}
-    talk.used = now
+    let fresh = Conversation { account: s.account.id, role: s.account.role.clone() }
+    let talk = a.conversations.remove(s.id) ?? fresh.clone()
+    if talk.account != fresh.account || talk.role != fresh.role { talk = fresh.clone() }
     let status: u16 = 200
     let error = ""
     let draft = ""
@@ -118,12 +128,12 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
             "discard" => settle(mut talk, id, .Dropped, "Discarded"),
             "stop" => {
                 if talk.run > 0 { talk.turns.push(AssistantTurn { kind: .Problem, text: "Stopped." }) }
+                a.jobs.retain { job => job.session != s.id || job.run != talk.run }
                 talk.run = 0
-                a.jobs.retain { job => job.session != s.csrf }
             },
             "clear" => {
-                talk = Conversation { used: now }
-                a.jobs.retain { job => job.session != s.csrf }
+                a.jobs.retain { job => job.session != s.id || job.run != talk.run }
+                talk = fresh.clone()
             },
             _ => status = 400,
         }
@@ -133,23 +143,21 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
     }
     let html = conversation_html(talk, s, now, error, draft)
     let busy = talk.run > 0
-    for key in a.conversations.keys() {
-        if a.conversations.get_view(key) is .Some(old) && old.used + SESSION_TIME < now { let _ = a.conversations.remove(key) }
-    }
-    if a.conversations.len() >= CONVERSATIONS { let _ = a.conversations.shift_remove(a.conversations.keys_view()[0].clone()) }
-    a.conversations.insert(s.csrf.clone(), talk)
-    if post && status == 200 { return redirect("/admin/assistant") }
+    if a.conversations.len() >= CONVERSATIONS { let _ = a.conversations.shift_remove(a.conversations.keys_view()[0]) }
+    a.conversations.insert(s.id, talk)
+    if post && status == 200 { return redirect("/admin/assistant#latest") }
     if status == 400 { return http.Response.status(400) }
     let response = page(status, shell(app.panel, s, "assistant", "Assistant", "", html))
-    // The browser asks again by itself, with or without scripts.
-    if busy { response.with_header("Refresh", "1; url=/admin/assistant") } else { response }
+    // The browser asks again by itself, with or without scripts. The time in the
+    // address makes that a new page, since only the part after # would not.
+    if busy { response.with_header("Refresh", "1; url=/admin/assistant?at=$now#latest") } else { response }
 }
 
 // Hand the conversation so far to the provider.
 priv fn request(mut a: Assistant, mut talk: Conversation, panel: Panel, s: Session) {
     talk.steps += 1
     let body = assistant_body(a.config, assistant_instructions(panel, s), assistant_tools(panel, s), talk.turns)
-    a.jobs.push(AssistantJob { session: s.csrf.clone(), run: talk.run, step: talk.steps, body })
+    a.jobs.push(AssistantJob { session: s.id, run: talk.run, step: talk.steps, body })
 }
 
 // Take in the provider's answer, if it is there. Tools run here, with the
@@ -211,82 +219,80 @@ priv fn settle(mut talk: Conversation, id: u64, state: ProposalState, outcome: s
     }
 }
 
-priv fn assistant_form(s: Session, action: str, content: str) -> str {
-    "<form method=\"post\" action=\"/admin/assistant\">${hidden("csrf", s.csrf)}${hidden("do", action)}$content</form>"
+// Only what is typed here is trusted. An answer may repeat text of a hostile
+// record, so its links stay text that shows where they lead.
+priv fn answer_html(text: str) -> str { "<div class=\"fi-prose\">${markdown(text.replace("](", "]\\("))}</div>" }
+
+priv fn assistant_button(s: Session, act: str, id: u64, color: str, label: str, about: str = "") -> str {
+    let more = if about.is_empty() { "" } else { "<span class=\"fi-sr-only\">: ${esc(about)}</span>" }
+    let which = if id == 0 { "" } else { hidden("id", "$id") }
+    "<form method=\"post\" action=\"/admin/assistant\">${hidden("csrf", s.csrf)}${hidden("do", act)}$which<button class=\"${btn(color)}\">$label$more</button></form>"
 }
 
 priv fn conversation_html(talk: Conversation, s: Session, now: i64, error: str, draft: str) -> str {
-    let main = "fi-btn fi-size-md fi-color fi-color-primary fi-bg-color-600 hover:fi-bg-color-500 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-0 hover:fi-text-color-0 dark:fi-text-color-0 dark:hover:fi-text-color-0"
-    let out = "${assistant_css()}<div class=\"fa-chat\">"
+    let out = "<div $STACK>"
     if talk.turns.is_empty() {
-        out.push("<div class=\"fi-empty-state\"><div class=\"fi-empty-state-content\"><h2 class=\"fi-empty-state-heading\">Ask about your records</h2><p class=\"fi-empty-state-description\">Find, count and compare records, or describe a change. Nothing changes until you confirm it. Your questions and the records they need go to the AI provider set up for this panel.</p></div></div>")
+        out.push("<section class=\"fi-section\"><div class=\"fi-empty-state\"><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-sparkles", "lg")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">Ask about your records</h2><p class=\"fi-empty-state-description\">Find, count and compare records, or describe a change. Nothing changes until you confirm it. Your questions and the records they need go to the AI provider of this panel.</p></div></div></div></section>")
     }
-    for turn in talk.turns {
+    let last = talk.turns.len()
+    for i in 0..talk.turns.len() { if talk.turns[i].kind == .Person { last = i } }
+    for i in 0..talk.turns.len() {
+        let turn = talk.turns[i]
         match turn.kind {
-            .Person => out.push("<div class=\"fa-person\"><span class=\"fn-sr\">You: </span>${esc(turn.text)}</div>"),
-            .Model => if !turn.text.is_empty() {
-                out.push("<section class=\"fi-section\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content fa-text\"><span class=\"fn-sr\">Assistant: </span>${esc(turn.text)}</div></div></section>")
+            .Person => {
+                let mark = if i == last { " id=\"latest\"" } else { "" }
+                out.push("<section$mark class=\"fi-section fi-section-has-header fi-compact fi-secondary\" style=\"scroll-margin-top: 5rem\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 class=\"fi-section-header-heading\" style=\"white-space: pre-line; overflow-wrap: anywhere\"><span class=\"fi-sr-only\">You: </span>${esc(turn.text)}</h2></div></div></header></section>")
             },
-            .Problem => out.push("<div class=\"fi-callout fi-color fi-color-warning\"><div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">${esc(turn.text)}</p></div></div></div>"),
+            .Model => if !turn.text.is_empty() {
+                out.push("<section class=\"fi-section\" aria-label=\"Answer\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\" style=\"overflow-wrap: anywhere\">${answer_html(turn.text)}</div></div></section>")
+            },
+            .Problem => out.push("<div class=\"fi-callout fi-color fi-color-warning\">${icon("o-exclamation-circle", "lg", "fi-color fi-color-warning fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">${esc(turn.text)}</p></div></div></div>"),
             .Tools => {
                 let steps = ""
                 for r in turn.results {
-                    if !r.shown.is_empty() {
-                        steps.push(if r.url.is_empty() { "<li>${esc(r.shown)}</li>" } else { "<li><a class=\"fi-link fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400\" href=\"${esc(r.url)}\">${esc(r.shown)}</a></li>" })
-                    }
+                    if r.shown.is_empty() { continue }
+                    let shown = if r.url.is_empty() { esc(r.shown) } else { "<a href=\"${esc(r.url)}\">${esc(r.shown)}</a>" }
+                    steps.push("<li class=\"fi-in-text-item fi-size-sm fi-color-gray\">$shown</li>")
                 }
-                if !steps.is_empty() { out.push("<ul class=\"fa-steps\">$steps</ul>") }
-                for r in turn.results { if r.proposal is .Some(p) { out.push(proposal_html(p, r.url, s, now, main)) } }
+                if !steps.is_empty() { out.push("<ul class=\"fi-in-text\" aria-label=\"What was looked up\">$steps</ul>") }
+                for r in turn.results { if r.proposal is .Some(p) { out.push(proposal_html(p, r.url, s, now)) } }
             },
         }
     }
-    if !error.is_empty() { out.push("<div id=\"fa-error\" role=\"alert\" class=\"fi-callout fi-color fi-color-danger\"><div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">${esc(error)}</p></div></div></div>") }
     if talk.run > 0 {
-        out.push("<div class=\"fa-row\"><p role=\"status\">Working on it…</p>${assistant_form(s, "stop", "<button class=\"fi-btn fi-size-md\">Stop</button>")}<a class=\"fi-link fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400\" href=\"/admin/assistant\">Check again</a></div></div>")
+        out.push("<section class=\"fi-section\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><p role=\"status\" class=\"fi-sc-text\">Working on it...</p></div><footer class=\"fi-section-footer\"><div class=\"fi-ac fi-align-start\">${assistant_button(s, "stop", 0, "gray", "Stop")}<a class=\"${btn("gray")}\" href=\"/admin/assistant\">Check again</a></div></footer></div></section></div>")
         return out
     }
-    let described = if error.is_empty() { "" } else { " aria-describedby=\"fa-error\"" }
-    let ask = "<label class=\"fi-fo-field-label-content\" for=\"fa-text\">Your question</label><div class=\"fi-input-wrp fi-fo-textarea\"><div class=\"fi-input-wrp-content-ctn\"><textarea id=\"fa-text\" name=\"text\" rows=\"3\" maxlength=\"$QUESTION_LENGTH\" required$described>${esc(draft)}</textarea></div></div>"
-    ask.push("<button class=\"$main\">Ask</button>")
-    out.push(assistant_form(s, "ask", ask))
-    if !talk.turns.is_empty() { out.push(assistant_form(s, "clear", "<button class=\"fi-btn fi-size-md\">New conversation</button>")) }
+    if !error.is_empty() && draft.is_empty() { out.push(alert(error)) }
+    let input: Map<str, str> = []
+    let errors: Map<str, str> = []
+    input.insert("text", draft.clone())
+    if !error.is_empty() { errors.insert("text", error.clone()) }
+    out.push("<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"/admin/assistant\">${hidden("csrf", s.csrf)}${hidden("do", "ask")}")
+    out.push(render_fields([field("text", "Your question", "textarea").required().limit(QUESTION_LENGTH).full()], input, errors))
+    out.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Ask</button></div></div></form>")
+    if !talk.turns.is_empty() { out.push("<div class=\"fi-ac fi-align-start\">${assistant_button(s, "clear", 0, "gray", "New conversation")}</div>") }
     out.push("</div>")
     out
 }
 
-priv fn proposal_html(p: Proposal, url: str, s: Session, now: i64, main: str) -> str {
+priv fn proposal_html(p: Proposal, url: str, s: Session, now: i64) -> str {
     let open = p.state == .Open && now < p.expires
     let note = if open { "Nothing is saved until you confirm." } else if p.state == .Open { "Expired" } else { esc(p.outcome) }
-    let out = "<section class=\"fi-section fi-section-has-header\" aria-labelledby=\"fa-p${p.id}\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content\"><div class=\"fi-section-header-text-ctn\"><h2 id=\"fa-p${p.id}\" class=\"fi-section-header-heading\">${esc(p.title)}</h2><p class=\"fi-section-header-description\">$note</p></div></div></header><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\">"
+    let content = ""
     if !p.changes.is_empty() {
-        out.push("<dl class=\"fa-changes\">")
+        content.push("<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Field</th>${if p.record > 0 { "<th scope=\"col\">Before</th>" } else { "" }}<th scope=\"col\">After</th></tr></thead><tbody>")
         for c in p.changes {
-            out.push("<div><dt>${esc(c.label)}</dt>")
-            if p.record > 0 { out.push("<dd class=\"fa-before\"><span class=\"fn-sr\">Before: </span>${c.before}</dd>") }
-            out.push("<dd><span class=\"fn-sr\">After: </span>${c.after}</dd></div>")
+            content.push("<tr><td>${entry("Field", "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-font-medium\">${esc(c.label)}</div>")}</td>")
+            if p.record > 0 { content.push("<td>${entry("Before", c.before)}</td>") }
+            content.push("<td>${entry("After", c.after)}</td></tr>")
         }
-        out.push("</dl>")
+        content.push("</tbody></table></div>")
     }
-    if !url.is_empty() { out.push("<a class=\"fi-link fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400\" href=\"${esc(url)}\">Open the record as it is now</a>") }
-    out.push("</div>")
     if open {
-        let yes = if p.deletes { main.replace("fi-color-primary", "fi-color-danger") } else { main.clone() }
         let label = if p.deletes { "Delete" } else if p.record > 0 { "Save changes" } else { "Create" }
-        let id = hidden("id", "${p.id}")
-        out.push("<footer class=\"fi-section-footer fa-row\">${assistant_form(s, "confirm", "$id<button class=\"$yes\" aria-describedby=\"fa-p${p.id}\">$label</button>")}${assistant_form(s, "discard", "$id<button class=\"fi-btn fi-size-md\" aria-describedby=\"fa-p${p.id}\">Discard</button>")}</footer>")
+        content.push("<div class=\"fi-ac fi-align-start\">${assistant_button(s, "confirm", p.id, if p.deletes { "danger" } else { "primary" }, label, p.title)}${assistant_button(s, "discard", p.id, "gray", "Discard", p.title)}</div>")
     }
-    out.push("</div></section>")
-    out
-}
-
-priv fn assistant_css() -> str {
-    r#"<style>
-.fa-chat{display:grid;gap:1.25rem;max-width:52rem}.fa-chat>*{min-width:0;overflow-wrap:anywhere}
-.fa-person{justify-self:end;max-width:85%;padding:.75rem 1rem;border-radius:.75rem;background:color-mix(in oklab,currentColor 7%,transparent);white-space:pre-wrap}
-.fa-text,.fa-changes dd{white-space:pre-wrap}.fa-steps{margin:0;padding:0;list-style:none;font-size:.875rem;opacity:.8}
-.fa-row{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem}.fa-chat form{display:grid;gap:.75rem;justify-items:start}.fa-chat .fi-input-wrp{width:100%}
-.fa-changes{display:grid;gap:.75rem;margin:0 0 1rem}.fa-changes>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3fr);gap:.25rem 1rem}
-.fa-changes dt{font-weight:600;grid-row:span 2}.fa-changes dd{margin:0;grid-column:2}.fa-before{text-decoration:line-through;opacity:.7}
-@media(max-width:590px){.fa-changes>div{grid-template-columns:minmax(0,1fr)}.fa-changes dt,.fa-changes dd{grid-column:1;grid-row:auto}}
-</style>"#
+    let link = if url.is_empty() { "" } else { "<a class=\"${btn("gray")}\" href=\"${esc(url)}\">Open record</a>" }
+    page_section(p.title, note, link, content)
 }

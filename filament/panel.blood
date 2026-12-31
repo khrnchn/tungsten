@@ -52,6 +52,8 @@ pub struct Application {
     pub panel: Panel
     pub schema: marrow.Schema
     pub accounts: Accounts
+    /// Off unless its config holds a key.
+    pub assistant: Assistant = Assistant {}
     // Messages from the current request. The server empties this after every request.
     priv outbox: Vec<Notification> = []
 }

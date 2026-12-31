@@ -59,6 +59,21 @@ priv fn sample_pages() -> Vec<str> needs { sql.Db } fails { marrow.Error, std.sy
     for path in ["/admin/tasks/12/history", "/admin/tasks/12/history/2", "/admin/tasks/trash", "/admin/notifications"] {
         out.push(panel_body(served(mut app, admin, path, false, [])))
     }
+    // The assistant while it waits, and with an answer, a proposal and a problem.
+    app.assistant.config = provider_config("gemini")
+    let s = asker("Administrator")
+    out.push(panel_body(served(mut app, s, "/admin/assistant", false, [])))
+    for body in [
+        says("**Two** tasks:\n- One"), calls("read_record", "{\"resource\":\"tasks\",\"id\":1}"), calls("delete_record", "{\"resource\":\"tasks\",\"id\":2}"),
+        calls("update_record", "{\"resource\":\"tasks\",\"id\":1,\"values\":[{\"field\":\"name\",\"value\":\"New\"}]}"), "oops",
+    ] {
+        for form in ["do=stop", "do=ask&text=Go"] { let _ = served(mut app, s, "/admin/assistant", true, panel_values(form)) }
+        out.push(panel_body(served(mut app, s, "/admin/assistant", false, [])))
+        let .Some(job) = app.assistant.next_job() else { fail .Invalid }
+        app.assistant.deliver(job, assistant_reply("gemini", body))
+        out.push(panel_body(served(mut app, s, "/admin/assistant", false, [])))
+    }
+    out.push(panel_body(served(mut app, s, "/admin/assistant", true, panel_values("do=ask&text="))))
     let fields: Vec<Field> = []
     let errors: Map<str,str> = []
     for kind in ["text", "email", "url", "tel", "password", "number", "range", "date", "time", "datetime-local", "color", "toggle", "checkbox", "textarea", "markdown", "tags"] {

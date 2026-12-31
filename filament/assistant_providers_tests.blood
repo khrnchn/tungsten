@@ -58,7 +58,7 @@ test "answers that are broken, empty or cut off become a plain problem" {
 }
 
 test "the key travels in a header only and no error repeats it" {
-    let job = AssistantJob { session: "s", run: 1, step: 1, body: "{}" }
+    let job = AssistantJob { session: 1, run: 1, step: 1, body: "{}" }
     for provider in ["gemini", "openai", "anthropic"] {
         let config = provider_config(provider)
         assert !"${config.key}".contains("secret-key")

@@ -475,6 +475,12 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
         if parts.len() == 4 && post { return inbox_change(app,s,parts[3],params)? }
         return http.Response.status(404)
     }
+    if parts[2] == "assistant" && parts.len() == 3 {
+        let assistant = std.mem.take(mut app.assistant)
+        let response = assistant_page(mut assistant, mut app, s, post, params)
+        app.assistant = move assistant
+        return response
+    }
     for p in app.panel.pages {
         if p.slug != parts[2] { continue }
         if parts.len() != 3 { return http.Response.status(404) }

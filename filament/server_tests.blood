@@ -9,7 +9,9 @@ priv fn exchange(state: std.sync.Mutex<Runtime>, method: str, target: str, cooki
     }
     req = req.host("127.0.0.1:9000").header("Cookie", cookie)
     if !referer.is_empty() { req = req.header("Referer", referer) }
-    let res = provide { PanelServer(state) } { http.call_exchange(req) }
+    let questions = std.sync.Channel.new<AssistantJob>(0)
+    defer questions.release()
+    let res = provide { PanelServer(state, questions) } { http.call_exchange(req) }
     let location = if res.header("Location") is .Some(v) { v.to_owned() } else { "" }
     Reply { status: res.status, body: res.body_text() ?? "", location, cookies: res.headers_all("Set-Cookie") }
 }

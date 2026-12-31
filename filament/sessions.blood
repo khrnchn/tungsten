@@ -75,6 +75,13 @@ pub fn Accounts.open_sessions(a: Accounts, account: u64, now: i64) -> Vec<OpenSe
     out
 }
 
+/// The IDs of all sessions that nobody has ended. Some may have run out.
+pub fn Accounts.live_sessions(a: Accounts) -> Set<u64> needs { sql.Db } fails { marrow.Error } {
+    let out: Set<u64> = Set.new()
+    for row in a.schema.query("panel_sessions").pick(["account"]).get()? { let _ = out.insert(row.id) }
+    out
+}
+
 /// End one session of this account. The ID of someone else's session does nothing.
 pub fn Accounts.end_session(a: Accounts, account: u64, id: u64) needs { sql.Db } fails { marrow.Error } {
     let rows = a.schema.query("panel_sessions").filter("account", "$account").filter("id", "$id").get()?

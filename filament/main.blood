@@ -2,7 +2,7 @@ namespace filament
 
 /// Bind to loopback and serve the example. Embedders may instead pass their own panel to serve().
 pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, marrow.Error, sql.Error, http.RouteConflict, http.WorkerLimitExceeded } {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { http.Client.Host, tls.awslc.Sys, tls.awslc.Live } {
         let path = std.sys.Env.var("FILAMENT_DATA") ?? "panel.db"
         let number = std.num.parse_u64(std.sys.Env.var("FILAMENT_PORT") ?? "8789") ?? 0
         if number == 0 || number > 65535 {
@@ -18,6 +18,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, marrow.Error, sql.Err
             // Wait for the disk on every commit, so a power cut loses nothing.
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
             let app = demo_panel().start()?
+            app.assistant.config = assistant_config()?
             if !exists && (std.sys.Env.var("FILAMENT_SEED") ?? "1") == "1" {
                 let _ = app.schema.save_all(demo_data())?
                 std.sys.Stdio.write_out("Demo accounts. Their passwords are shown only now.\n${demo_accounts(app.accounts)?}")?

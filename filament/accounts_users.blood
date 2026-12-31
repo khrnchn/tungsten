@@ -14,10 +14,11 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
         if post { return http.Response.status(405) }
         let columns: Vec<Column> = [
             column("name", "Name").searchable().sortable(), column("email", "Email address").searchable().sortable(),
-            column("role", "Role").badge().filterable().sortable(), column("disabled", "Disabled").boolean().ternary_filter(),
+            column("role", "Role").badge().filterable().sortable(), column("disabled", "Status").badge().tone("0", "success").tone("1", "danger").filterable(),
         ]
+        let status = field("disabled", "Status", "select").options(["0", "1"]).option_labels(["Active", "Disabled"])
         let access = TableAccess { singular: "user", plural: "users" }
-        let list = render_table(app.accounts.schema.query("panel_accounts"), columns, params, "/admin/users", s.csrf, access, [role])?
+        let list = render_table(app.accounts.schema.query("panel_accounts"), columns, params, "/admin/users", s.csrf, access, [role, status])?
         return page(200, shell(app.panel, s, "users", "Users", "<a class=\"${btn("primary")}\" href=\"/admin/users/create\">New user</a>", list))
     }
     if parts[3] == "create" && parts.len() == 4 {

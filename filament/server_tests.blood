@@ -267,6 +267,8 @@ test "an administrator creates, disables and changes users, and nobody else can"
         assert exchange(state, "GET", "/admin/users/4/disable", admin, "").body.contains("Disable Dana &lt;b&gt;?")
         assert exchange(state, "POST", "/admin/users/4/disable", admin, "csrf=$csrf").status == 303
         assert exchange(state, "POST", "/login", "", "email=dana%40example.com&password=my+own+new+words").status == 403
+        let off = exchange(state, "GET", "/admin/users?filter_disabled=1", admin, "").body
+        assert off.contains("dana@example.com") && !off.contains("viewer@example.com") && off.contains(">Disabled<")
         assert exchange(state, "GET", "/admin/users/4", admin, "").body.contains("action=\"/admin/users/4/enable\"")
         assert exchange(state, "POST", "/admin/users/4/enable", admin, "csrf=$csrf").status == 303
         assert exchange(state, "POST", "/login", "", "email=dana%40example.com&password=my+own+new+words").status == 303

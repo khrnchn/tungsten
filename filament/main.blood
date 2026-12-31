@@ -22,7 +22,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, StoreError, http.Rout
             let _ = save_records(mut store, demo_data())?
         }
         let keys = access_keys()?
-        std.sys.Stdio.write_out("Filament for Blood · http://127.0.0.1:$number/admin\n")?
+        std.sys.Stdio.write_out("Tungsten · http://127.0.0.1:$number/admin\n")?
         let app = Application { panel: move panel, store: move store }
         serve(move app, move keys, number.to_u16())?
         0

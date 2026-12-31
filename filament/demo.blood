@@ -54,13 +54,14 @@ priv fn project_resource() -> Resource {
             action("hold", "Put on hold").set("status", "On hold").only_when("status", "Active").bulk().destructive()
                 .confirm("Work stops until someone sets the project active again.")
                 .ask(field("hold_reason", "Reason for hold", "text").required().limit(200)),
+            action("reopen", "Reopen").set("status", "Active").only_when("status", "Completed").admin_only(),
         ],
     }
 }
 
 priv fn client_resource() -> Resource {
     Resource {
-        slug: "clients", icon: "clients", singular: "client", plural: "Clients", title: "name",
+        slug: "clients", icon: "clients", singular: "client", plural: "Clients", title: "name", nav_badge: true,
         soft_delete: true, importable: true,
         fields: [
             field("name", "Client name", "text").required().limit(100),
@@ -71,7 +72,7 @@ priv fn client_resource() -> Resource {
             field("phone", "Phone", "tel").limit(32),
             field("website", "Website", "url").placeholder("https://").limit(500),
             field("color", "Brand color", "color"),
-            field("import_id", "Import ID", "text").readonly().section("Internal").description("Set when a client comes from another system.").collapsed(),
+            field("import_id", "CRM number", "text").readonly().prefix("#").section("Internal").description("Set when a client comes from another system.").collapsed(),
         ],
         columns: [
             column("name", "Client").searchable().sortable(),
@@ -80,6 +81,7 @@ priv fn client_resource() -> Resource {
             column("phone", "Phone").searchable().placeholder("No phone"),
             column("website", "Website").limit(42).toggleable(),
             column("color", "Brand").swatch(),
+            column("import_id", "CRM number").prefix("#").toggleable(),
         ],
     }
 }
@@ -89,11 +91,13 @@ priv fn task_resource() -> Resource {
     parents.insert("project_id", "projects")
     Resource {
         slug: "tasks", icon: "tasks", singular: "task", plural: "Tasks", title: "name",
+        badge_key: "status", badge_value: "To do",
         parents, soft_delete: true, importable: true, replicable: true,
         fields: [
             field("name", "Task name", "text").required().limit(160).full(),
             field("project_id", "Project", "select").placeholder("No project"),
-            field("due_date", "Due date", "date"),
+            field("start_date", "Start date", "date"),
+            field("due_date", "Due date", "date").after("start_date"),
             field("priority", "Priority", "radio").options(["Low", "Medium", "High"]).default_value("Medium").required(),
             field("status", "Status", "select").options(["To do", "In progress", "Done"]).default_value("To do").required(),
             field("hours", "Estimate", "number").range(0, 999).suffix("hours"),
@@ -115,15 +119,36 @@ priv fn task_resource() -> Resource {
 
 pub fn demo_panel() -> Panel {
     Panel {
-        brand: "Filament",
+        brand: "Tungsten",
+        accent: "#c2410c",
         resources: [project_resource(), client_resource(), task_resource()],
+        groups: [NavGroup { label: "Workspace" }, NavGroup { label: "Help", collapsed: true }],
+        links: [NavLink { label: "Filament docs", url: "https://filamentphp.com/docs", group: "Help" }],
+        user_links: [NavLink { label: "Tasks", url: "/admin/tasks", icon: "tasks" }],
+        filter: .Some(DashboardFilter {
+            label: "Status", options: ["Planning", "Active", "On hold", "Completed"], date_label: "Due",
+        }),
         widgets: [
-            stat("projects", "Active projects").matching("status", "Active"),
-            stat("clients", "Clients"),
-            stat("projects", "Active budget").matching("status", "Active").sum("budget", "RM "),
-            chart("projects", "Projects by status", "status"),
-            latest("projects", "Latest projects", "name").subtitle("client_id"),
+            stat("projects", "Active projects").matching("status", "Active").trend("due_date").filtered_by("due_date", ""),
+            stat("clients", "Clients").describe("Everyone with a project"),
+            stat("projects", "Active budget").matching("status", "Active").sum("budget", "RM ").trend("due_date").filtered_by("due_date", ""),
+            line_chart("projects", "Projects due by month", "due_date").filtered_by("due_date", "status").spanning(8),
+            doughnut_chart("projects", "Projects by status", "status").filtered_by("due_date", "status").spanning(4),
+            table_widget("tasks", "Newest tasks", [
+                column("name", "Task"), column("project_id", "Project"), column("priority", "Priority").badge(),
+            ]).rows(6).spanning(8),
+            latest("projects", "Latest projects", "name").subtitle("client_id").spanning(4),
         ],
+        pages: [Page {
+            slug: "reports", title: "Reports", icon: "page", sort: 10, group: "Workspace", roles: ["Administrator", "Editor"],
+            content: "<p class=\"card\">Budgets by due month and client.</p>",
+            filter: .Some(DashboardFilter { date_label: "Due" }),
+            widgets: [
+                bar_chart("projects", "Budget due by month", "due_date").over(.Month).measure("budget", "RM ").filtered_by("due_date", ""),
+                doughnut_chart("projects", "Budget by client", "client_id").measure("budget", "RM ").filtered_by("due_date", ""),
+                chart("tasks", "Tasks by priority", "priority").spanning(12),
+            ],
+        }],
     }
 }
 
@@ -204,11 +229,12 @@ pub fn demo_data() -> Vec<Write> {
     let projects: u64 = 0
     let tasks: u64 = 0
     for item in mut writes {
+        item.actor = "Demo data"
         if item.slug == "clients" {
             clients += 1
             item.values.insert("country", ["MY", "SG", "MY", "SG", "ID", "MY"][clients - 1].clone())
             item.values.insert("color", ["#0f766e", "#b45309", "#15803d", "#4338ca", "#7c2d12", "#be185d"][clients - 1].clone())
-            item.values.insert("import_id", "CRM-${1000 + clients}")
+            item.values.insert("import_id", "${1000 + clients}")
         } else if item.slug == "projects" {
             projects += 1
             item.values.insert("code", if projects < 10 { "PRJ-00$projects" } else { "PRJ-0$projects" })

@@ -546,7 +546,7 @@ priv fn render_choice(f: Field, id: str, name: str, attrs: str, value: str) -> s
         }
         // The server refuses repeated names, so every checkbox has its own.
         let kind = if multi { "checkbox" } else { "radio" }
-        let key = if multi { "${name}.$i" } else { name.clone() }
+        let key = if multi { "${name}.$i" } else { "$name" }
         let checked = if selected { " checked" } else { "" }
         options.push("<label><input class=\"fi-opt-$i\" type=\"$kind\" name=\"$key\"$attrs value=\"$stored\"$checked><span>$label</span></label>")
         picked.push("<span class=\"fi-tag fi-pick-$i\">$label</span>")

@@ -24,7 +24,7 @@ pub fn table_css() -> str {
 .ft-options div{gap:.75rem 1.25rem;padding-top:.45rem}
 .ft-options input[type=checkbox]{min-height:0;box-shadow:none;width:1rem;height:1rem;accent-color:var(--accent);margin:0}
 .ft-options label{min-width:0;overflow-wrap:anywhere}
-.ft-scroll{overflow-x:auto;max-width:100%}
+.ft-scroll{position:relative;overflow-x:auto;max-width:100%}
 .ft-table table{width:100%;border-collapse:collapse;text-align:left;font-size:inherit;line-height:1.5}
 .ft-table th,.ft-table td{border:0;border-top:1px solid var(--line);padding:.85rem 1rem;vertical-align:middle}
 .ft-table th{font-size:.8rem;font-weight:600;background:var(--bg);white-space:nowrap;color:var(--muted);padding-block:.65rem}

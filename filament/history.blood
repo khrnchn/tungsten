@@ -239,14 +239,14 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
             }
         }
         restore_records(mut app.store,r.slug,selected,s.role,s.now) catch { e => return failed_write(app.panel,s,e) }
-        return redirect("${r.base()}?done=restored")
+        return finish(mut app, "restored", "${selected.len()} from ${r.plural}", r.base())
     }
     if referenced(app,r,selected,true) {
         return problem(app.panel,s,409,"This selection has linked records. Reassign or remove them first, including any in the trash.")
     }
     if step == "purge" {
         delete_records(mut app.store,r.slug,selected) catch { e => return failed_write(app.panel,s,e) }
-        return redirect("${r.base()}/trash?done=purged")
+        return finish(mut app, "purged", "${selected.len()} from ${r.plural}", "${r.base()}/trash")
     }
     let out = "<form class=\"card\" method=\"post\" action=\"${r.base()}/trash/purge\">${hidden("csrf",s.csrf)}<h2>Delete these records permanently?</h2><p>This also erases their history and cannot be undone.</p>"
     for row in selected {
@@ -258,7 +258,7 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
 }
 
 priv fn trash_page(app: Application, r: Resource, s: Session, items: Vec<Record>, params: Map<str,str>) -> http.Response {
-    let body = notice(params)
+    let body = ""
     let back = "<a class=\"btn\" href=\"${r.base()}\">Back to ${esc(r.plural)}</a>"
     if items.is_empty() {
         body.push("<p class=\"card\">The trash is empty.</p>")

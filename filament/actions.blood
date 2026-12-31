@@ -122,7 +122,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: Record,
     let saved = save_record(mut app.store, r.slug, row.id, row.revision, updated.values, s.role, s.now) catch {
         e => return failed_write(app.panel, s, e),
     }
-    redirect("${r.base()}/${saved.id}?done=$event")
+    finish(mut app, event, "${r.singular} #${saved.id}", "${r.base()}/${saved.id}")
 }
 
 priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<Record>) -> http.Response {
@@ -160,10 +160,10 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str,str>
     if step != "delete" { return confirm_delete(app.panel,r,s,selected) }
     if r.soft_delete {
         trash_records(mut app.store, r.slug, selected, s.role, s.now) catch { e => return failed_write(app.panel,s,e) }
-        return redirect("${r.base()}?done=trashed")
+        return finish(mut app, "trashed", "${selected.len()} from ${r.plural}", r.base())
     }
     delete_records(mut app.store, r.slug, selected) catch { e => return failed_write(app.panel,s,e) }
-    redirect("${r.base()}?done=deleted")
+    finish(mut app, "deleted", "${selected.len()} from ${r.plural}", r.base())
 }
 
 priv fn permitted(a: Action, s: Session) -> bool { !a.admins_only || s.role == "Administrator" }
@@ -378,7 +378,7 @@ priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, pa
     if batch.records.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
     if !ready { return confirm_action(app,r,s,a,batch.records,true,input,errors) }
     let _ = save_records(mut app.store,batch.writes) catch { e => return failed_write(app.panel,s,e) }
-    redirect("${r.base()}?done=action")
+    finish(mut app,"action","${a.label}: ${batch.records.len()} from ${r.plural}",r.base())
 }
 
 /// Values for a create form that starts as a copy. Only fields this user could
@@ -405,12 +405,24 @@ priv fn action_css() -> str {
 "#
 }
 
-priv fn dispatch(mut app: Application, s: Session, path: str, post: bool, params: Map<str,str>)
+priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>)
     -> http.Response needs { std.sys.Fs } {
-    if path == "/admin" && !post { return dashboard(app,s) }
+    let s = Session { badges: nav_badges(app, session), unread: unread_count(app.inbox, session.role), ..session.clone() }
+    if path == "/admin" && !post { return dashboard(app,s,params) }
     if path == "/admin/search" && !post { return search_page(app,s,params) }
     let parts = path.split("/")
     if !path.starts_with("/admin/") || parts.len() < 3 || parts.len() > 6 { return http.Response.status(404) }
+    if parts[2] == "notifications" {
+        if parts.len() == 3 && !post { return inbox_page(app,s) }
+        if parts.len() == 4 && post { return inbox_change(mut app,s,parts[3],params) }
+        return http.Response.status(404)
+    }
+    for p in app.panel.pages {
+        if p.slug != parts[2] { continue }
+        if parts.len() != 3 { return http.Response.status(404) }
+        if post { return http.Response.status(405) }
+        return custom_page(app,s,p,params)
+    }
     let .Some(r) = app.panel.resource(parts[2]) else { return problem(app.panel,s,404,"Unknown resource.") }
     if !r.allowed(s) { return denied(app.panel,s) }
     if parts.len() == 3 {

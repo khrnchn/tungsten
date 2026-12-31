@@ -72,7 +72,7 @@ test "widget empty states and unrepresentable sums" {
     assert std.text.count(no_rows, "No records yet") == 2
     assert widgets([stat("hidden", "Hidden")], data).is_empty()
     let totals: Vec<Widget> = [stat("tasks", "Amount").sum("amount", "RM ")]
-    data.insert("tasks", [widget_record(1, "", "9223372036854775807"), widget_record(2, "", "1")])
+    data.insert("tasks", [widget_record(1, "", "79228162514264337593543950335"), widget_record(2, "", "1")])
     assert widgets(totals, data).contains("Unavailable")
     data.insert("tasks", [widget_record(1, "", "bad")])
     assert widgets(totals, data).contains("Unavailable")

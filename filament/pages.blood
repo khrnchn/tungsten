@@ -1,23 +1,5 @@
 namespace filament
 
-priv fn notice(params: Map<str,str>) -> str {
-    let msg = match params.get("done") ?? "" {
-        "created" => "Record created.",
-        "saved" => "Changes saved.",
-        "deleted" => "Selection deleted.",
-        "undone" => "Change undone.",
-        "trashed" => "Selection moved to the trash.",
-        "restored" => "Selection restored from the trash.",
-        "purged" => "Selection permanently deleted.",
-        "action" => "Action completed.",
-        "imported" => "Records imported.",
-        "attached" => "Selection attached.",
-        "detached" => "Selection detached.",
-        _ => return "",
-    }
-    "<div class=\"notice\" role=\"status\">$msg</div>"
-}
-
 priv fn problem(panel: Panel, s: Session, status: u16, message: str) -> http.Response {
     let title = match status {
         403 => "Access denied",
@@ -34,20 +16,15 @@ priv fn create_link(r: Resource, s: Session, query: str) -> str {
     "<a class=\"btn primary\" href=\"${r.base()}/create$query\">${icon("plus")} New ${esc(r.singular)}</a>"
 }
 
-priv fn dashboard(app: Application, s: Session) -> http.Response {
-    let data: Map<str,Vec<Record>> = []
+priv fn dashboard(app: Application, s: Session, params: Map<str,str>) -> http.Response {
     let top = ""
+    let content = widget_area(app, s, app.panel.widgets, app.panel.filter, "/admin", params)
+    let empty = content.is_empty()
     for r in app.panel.resources {
         if !r.allowed(s) { continue }
         if top.is_empty() { top = create_link(r, s, "") }
-        data.insert(r.slug.clone(), display_rows(app, r, s))
-    }
-    let content = widgets(app.panel.widgets, data)
-    if content.is_empty() {
-        for r in app.panel.resources {
-            if data.get_view(r.slug) is .Some(list) {
-                content.push("<div class=\"card\"><a href=\"${r.base()}\">${esc(r.plural)} (${list.len()})</a></div>")
-            }
+        if empty {
+            content.push("<div class=\"card\"><a href=\"${r.base()}\">${esc(r.plural)} (${visible_rows(app, r, s).len()})</a></div>")
         }
     }
     page(200, shell(app.panel, s, "", "Dashboard", top, content))
@@ -82,8 +59,7 @@ priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str
     let access = TableAccess {
         writable: r.writable(s), deletable: r.deletable(s), exportable: true, bulk: bulk_buttons(r, s),
     }
-    let content = notice(params)
-    content.push(render_table(r.columns, display_rows(app, r, s), params, r.base(), s.csrf, access, schema(app, r, s)))
+    let content = render_table(r.columns, display_rows(app, r, s), params, r.base(), s.csrf, access, schema(app, r, s))
     let tools = trash_link(app, r, s)
     if r.importable && r.writable(s) { tools.push("<a class=\"btn\" href=\"${r.base()}/import\">Import</a>") }
     tools.push(create_link(r, s, ""))
@@ -104,8 +80,7 @@ priv fn detail(app: Application, r: Resource, s: Session, row: Record, params: M
         if r.deletable(s) { tools.push("<a class=\"btn red\" href=\"$path/delete\">Delete</a>") }
         tools.push("<a class=\"btn primary\" href=\"$path/edit\">Edit</a>")
     }
-    let body = notice(params)
-    body.push("<section class=\"card\">${infolist(schema(app,r,s),row.values)}</section>")
+    let body = "<section class=\"card\">${infolist(schema(app,r,s),row.values)}</section>"
     body.push(related(app, r, s, row, params))
     page(200, shell(app.panel, s, r.slug, record_title(r,row), tools, body))
 }

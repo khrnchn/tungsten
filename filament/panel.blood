@@ -25,17 +25,32 @@ pub struct Resource {
     pub replicable: bool = false
     // Fields a copy starts without. Locked fields and passwords are never copied.
     pub replicate_except: Vec<str> = []
+    pub nav_sort: i64 = 0
+    /// Count the visible records beside the link, or only those where badge_key equals badge_value.
+    pub nav_badge: bool = false
+    pub badge_key: str = ""
+    pub badge_value: str = ""
 }
 
 pub struct Panel {
     pub brand: str
     pub resources: Vec<Resource>
     pub widgets: Vec<Widget> = []
+    pub filter: Option<DashboardFilter> = .None
+    pub pages: Vec<Page> = []
+    pub links: Vec<NavLink> = []
+    pub user_links: Vec<NavLink> = []
+    pub groups: Vec<NavGroup> = []
+    /// A color such as "#7c3aed". Empty keeps the default amber.
+    pub accent: str = ""
 }
 
 pub struct Application {
     pub panel: Panel
     pub store: Store
+    pub inbox: Inbox = Inbox {}
+    // Messages from the current request. The server empties this after every request.
+    priv outbox: Vec<Notification> = []
 }
 
 pub fn Resource.base(r: Resource) -> str { "/admin/${r.slug}" }
@@ -59,7 +74,7 @@ priv fn identifier(s: str) -> bool {
 pub fn Panel.valid(panel: Panel) -> bool {
     let seen: Set<str> = Set.new()
     for r in panel.resources {
-        if !identifier(r.slug) || !seen.insert(r.slug.clone()) || r.slug == "search" { return false }
+        if !identifier(r.slug) || !seen.insert(r.slug.clone()) || reserved_slug(r.slug) { return false }
         let names: Set<str> = Set.new()
         for f in r.fields {
             if !identifier(f.name) || !names.insert(f.name.clone()) || f.name == "csrf" || f.name == "revision" { return false }
@@ -78,7 +93,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
             if !identifier(a.name) || !actions.insert(a.name.clone()) || !valid_action(a, names) { return false }
         }
     }
-    !panel.resources.is_empty()
+    !panel.resources.is_empty() && extras_valid(panel)
 }
 
 pub fn Resource.allowed(r: Resource, session: Session) -> bool {

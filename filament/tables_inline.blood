@@ -60,5 +60,5 @@ priv fn save_cell(mut app: Application, r: Resource, s: Session, row: Record, na
     if response.status != 303 { return response }
     // Rebuild the list address from accepted options. The submitted text is never used as a URL.
     let page = select_table(r.columns, display_rows(app, r, s), params_of(std.bytes.of_str(params.get("view") ?? "")) ?? [])
-    redirect("${table_url(r.base(), page, page.page, page.sort, page.descending)}&done=saved#row-${row.id}")
+    redirect("${table_url(r.base(), page, page.page, page.sort, page.descending)}#row-${row.id}")
 }

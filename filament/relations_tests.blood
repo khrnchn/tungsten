@@ -75,7 +75,7 @@ test "attach and detach only move optional links the user may change" {
         assert taken.status == 409 && panel_body(taken).contains("already attached") && !panel_body(taken).contains("Private card")
         assert rows(app.store, "cards")[12].revision == 1
         let done = dispatch(mut app, editor, attach, true, panel_values("row_13=1"))
-        assert done.status == 303 && done.header("Location") == .Some("/admin/people/2?done=attached")
+        assert done.status == 303 && done.header("Location") == .Some("/admin/people/2")
         assert rows(app.store, "cards")[12].values.get("owner")? == "2"
         assert dispatch(mut app, editor, detach, true, panel_values("row_13=2")).status == 409
         assert dispatch(mut app, editor, detach, true, panel_values("row_1=9&row_2=1")).status == 409

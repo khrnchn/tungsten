@@ -1,0 +1,158 @@
+namespace filament
+
+@derive(Copy, std.Eq)
+pub enum Tone { Success, Warning, Danger }
+
+/// `url` is optional and must point inside the panel. Following it rechecks access.
+pub struct Notification {
+    pub title: str
+    pub tone: Tone = .Success
+    pub body: str = ""
+    pub url: str = ""
+}
+
+priv struct Delivery {
+    id: u64
+    role: str
+    at: i64
+    read: bool
+    note: Notification
+}
+
+/// Stored messages, oldest first. Each belongs to one role, the only account
+/// identity a panel has. They live as long as the server process.
+pub struct Inbox {
+    priv items: Vec<Delivery> = []
+    priv last_id: u64 = 0
+}
+
+const INBOX_LIMIT: u64 = 100
+
+/// `at` is wall time in nanoseconds since 1970.
+pub fn Inbox.deliver(mut inbox: Inbox, role: str, note: Notification, at: i64) {
+    inbox.last_id += 1
+    inbox.items.push(Delivery { id: inbox.last_id, role: role.clone(), at, read: false, note: note.clone() })
+    let count: u64 = 0
+    let oldest: u64 = 0
+    for item in inbox.items {
+        if item.role != role { continue }
+        if count == 0 { oldest = item.id }
+        count += 1
+    }
+    if count > INBOX_LIMIT { inbox.items.retain { item => item.id != oldest } }
+}
+
+priv fn unread_count(inbox: Inbox, role: str) -> u64 {
+    let count: u64 = 0
+    for item in inbox.items {
+        if item.role == role && !item.read { count += 1 }
+    }
+    count
+}
+
+// Finish a successful write. The server moves the outbox into the session, where
+// the next page shows it once, and into the inbox of the acting role.
+priv fn finish(mut app: Application, event: str, subject: str, path: str) -> http.Response {
+    let title = match event {
+        "created" => "Record created.",
+        "saved" => "Changes saved.",
+        "deleted" => "Selection deleted.",
+        "cell" => "Changes saved.",
+        "undone" => "Change undone.",
+        "trashed" => "Selection moved to the trash.",
+        "restored" => "Selection restored from the trash.",
+        "purged" => "Selection permanently deleted.",
+        "imported" => "Records imported.",
+        "attached" => "Selection attached.",
+        "detached" => "Selection detached.",
+        _ => "Action completed.",
+    }
+    app.outbox.push(Notification { title: title.clone(), body: subject.clone(), url: path.clone() })
+    if app.store.sync_pending {
+        app.outbox.push(Notification {
+            title: "The disk has not confirmed the last write.", tone: .Warning,
+            body: "The change is visible now but could be lost if the computer loses power.",
+        })
+    }
+    redirect(path)
+}
+
+priv fn note_link(note: Notification) -> str {
+    if !note.url.starts_with("/admin/") { return "" }
+    "<a href=\"${esc(note.url)}\">Open<span class=\"fn-sr\">: ${esc(note.title)}</span></a>"
+}
+
+priv fn tone_name(tone: Tone) -> str {
+    match tone { .Success => "Success", .Warning => "Warning", .Danger => "Error" }
+}
+
+priv fn flash_html(notes: Vec<Notification>) -> str {
+    let out = ""
+    for note in notes {
+        let role = if note.tone == .Danger { "alert" } else { "status" }
+        let name = tone_name(note.tone)
+        out.push("<div class=\"notice fn-$name\" role=\"$role\"><span class=\"fn-sr\">$name: </span><strong>${esc(note.title)}</strong>")
+        if !note.body.is_empty() { out.push(" <span class=\"muted\">${esc(note.body)}</span>") }
+        out.push("</div>")
+    }
+    out
+}
+
+priv fn inbox_button(s: Session, act: str, id: u64, last: u64, label: str) -> str {
+    let target = if id == 0 { hidden("through", "$last") } else { hidden("id", "$id") }
+    "<form method=\"post\" action=\"/admin/notifications/$act\">${hidden("csrf", s.csrf)}$target<button class=\"btn\">$label</button></form>"
+}
+
+priv fn inbox_page(app: Application, s: Session) -> http.Response {
+    let list = ""
+    let last: u64 = 0
+    for item in app.inbox.items {
+        if item.role != s.role { continue }
+        last = item.id
+        let name = tone_name(item.note.tone)
+        let at = std.time.utc(std.time.Timestamp { ns: item.at })
+        let time = std.time.format_civil(at, "%Y-%m-%d %H:%M")
+        let state = if item.read { "" } else { "<span class=\"navbadge\">Unread</span>" }
+        let entry = "<li class=\"item fn-item fn-$name\"><div><div class=\"horizontal\"><strong>${esc(item.note.title)}</strong>$state</div>"
+        if !item.note.body.is_empty() { entry.push("<p>${esc(item.note.body)}</p>") }
+        entry.push("<p class=\"muted\"><span class=\"fn-sr\">$name, </span>$time UTC</p></div><div class=\"controls\">${note_link(item.note)}")
+        entry.push(if item.read { inbox_button(s, "unread", item.id, 0, "Mark unread") } else { inbox_button(s, "read", item.id, 0, "Mark read") })
+        entry.push(inbox_button(s, "clear", item.id, 0, "Remove"))
+        entry.push("</div></li>")
+        list = "$entry$list"
+    }
+    if last == 0 {
+        return page(200, shell(app.panel, s, "notifications", "Notifications", "", "<p class=\"card\">No notifications.</p>"))
+    }
+    let tools = if s.unread > 0 { inbox_button(s, "read", 0, last, "Mark all read") } else { "" }
+    tools.push(inbox_button(s, "clear", 0, last, "Clear all"))
+    let body = "<p class=\"muted fn-count\">${s.unread} unread. Everyone signed in as ${esc(s.role)} shares this list.</p><ul class=\"card fn-list\">$list</ul>"
+    page(200, shell(app.panel, s, "notifications", "Notifications", tools, body))
+}
+
+// "through" limits a bulk change to what the page showed, so a message that
+// arrived later stays unread.
+priv fn inbox_change(mut app: Application, s: Session, act: str, params: Map<str,str>) -> http.Response {
+    if act != "read" && act != "unread" && act != "clear" { return http.Response.status(404) }
+    let id = std.num.parse_u64(params.get("id") ?? "") ?? 0
+    let through = std.num.parse_u64(params.get("through") ?? "") ?? 0
+    if (id == 0) == (through == 0) { return http.Response.status(400) }
+    if act == "clear" {
+        app.inbox.items.retain { item => item.role != s.role || (item.id != id && item.id > through) }
+    } else {
+        for item in mut app.inbox.items {
+            if item.role == s.role && (item.id == id || item.id <= through) { item.read = act == "read" }
+        }
+    }
+    redirect("/admin/notifications")
+}
+
+priv fn notification_css() -> str {
+    r#"
+.fn-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.fn-Success{--tone:light-dark(#087452,#5ee4ae)}.fn-Warning{--tone:light-dark(#925106,#f4bd63)}.fn-Danger,.fn-Error{--tone:var(--danger)}
+.notice[class*=fn-]{border-left-color:var(--tone)}
+.fn-count{margin-bottom:12px}.fn-list{list-style:none;padding-top:6px;padding-bottom:16px}.fn-item:first-child{border-top:0}
+.fn-item>div:first-child{border-left:3px solid var(--tone);padding-left:12px;flex:1 1 240px}
+"#
+}

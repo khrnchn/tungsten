@@ -20,12 +20,25 @@ pub fn access_keys() -> Keys needs { std.sys.Env, std.sys.Random, std.sys.Stdio 
     }
 }
 
+// Only flash outlives a request. The server and dispatch refill the rest each time.
 priv struct Session {
     role: str
     csrf: str
     expires: u64
     // When this request arrived, in whole UTC seconds. Empty if unknown.
     now: str = ""
+    flash: Vec<Notification> = []
+    theme: str = "system"
+    badges: Map<str,u64> = []
+    unread: u64 = 0
+}
+
+// A browser that signed in before. It may keep trying a key for that same role
+// while failed attempts from elsewhere have closed sign-in for unknown browsers.
+priv struct Device {
+    role: str
+    attempts: u64 = 0
+    reset: u64 = 0
 }
 
 priv struct LoginState {
@@ -34,6 +47,7 @@ priv struct LoginState {
     sessions: Map<str,Session> = []
     attempts: u64 = 0
     reset: u64 = 0
+    devices: Map<str,Device> = []
 }
 
 priv fn get_role(keys: Keys, key: str) -> str {
@@ -74,19 +88,39 @@ priv fn secured(move response: http.Response) -> http.Response {
         .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 }
 
-priv fn sign_in(mut state: LoginState, key: str, now: u64, old: str) -> http.Response needs { std.sys.Random } {
+const SIGN_IN_WINDOW: u64 = 60000000000
+const SIGN_IN_ATTEMPTS: u64 = 12
+
+priv fn sign_in(mut state: LoginState, panel: Panel, theme_name: str, key: str, now: u64, old: str, device: str)
+    -> http.Response needs { std.sys.Random } {
     if now >= state.reset {
-        state.reset = now + 60000000000
+        state.reset = now + SIGN_IN_WINDOW
         state.attempts = 0
     }
-    if state.attempts >= 12 { return page(429, login_screen("Too many attempts. Try again in a minute.")) }
     let role = get_role(state.keys, key)
-    if role.is_empty() {
+    let known = state.devices.lookup(device)
+    if state.attempts >= SIGN_IN_ATTEMPTS {
+        // Every rejection here looks the same, so a device cookie for one role
+        // cannot be used to test keys for another.
+        let closed = page(429, login_screen(panel, theme_name, "Too many attempts. Try again in a minute."))
+        let .Some(own) = known else { return closed }
+        if now >= own.reset {
+            own.reset = now + SIGN_IN_WINDOW
+            own.attempts = 0
+        }
+        if own.attempts >= SIGN_IN_ATTEMPTS { return closed }
+        if role != own.role {
+            own.attempts += 1
+            state.devices.insert(device.clone(), own)
+            return closed
+        }
+    } else if role.is_empty() {
         state.attempts += 1
-        return page(403, login_screen("That access key is invalid."))
+        return page(403, login_screen(panel, theme_name, "That access key is invalid."))
     }
     let token = std.enc.hex_str(std.sys.Random.bytes(32) ?? { return http.Response.status(503) })
     let csrf = std.enc.hex_str(std.sys.Random.bytes(32) ?? { return http.Response.status(503) })
+    let trusted = std.enc.hex_str(std.sys.Random.bytes(32) ?? { return http.Response.status(503) })
     let expired: Vec<str> = []
     for k in state.sessions.keys_view() {
         if state.sessions.get_view(k) is .Some(v) && v.expires <= now { expired.push(k.clone()) }
@@ -94,8 +128,16 @@ priv fn sign_in(mut state: LoginState, key: str, now: u64, old: str) -> http.Res
     for k in expired { let _ = state.sessions.remove(k) }
     let _ = state.sessions.remove(old)
     if state.sessions.len() >= 128 { return http.Response.status(503) }
+    let _ = state.devices.shift_remove(device)
+    if state.devices.len() >= 128 {
+        let oldest = state.devices.keys_view()[0].clone()
+        let _ = state.devices.shift_remove(oldest)
+    }
+    state.devices.insert(trusted.clone(), Device { role: role.clone() })
     state.sessions.insert(token.clone(), Session { role: move role, csrf: move csrf, expires: now + 28800000000000 })
-    redirect("/admin").with_header("Set-Cookie", "filament_${state.port}=$token; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict")
+    redirect("/admin")
+        .with_header("Set-Cookie", "filament_${state.port}=$token; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict")
+        .with_added_header("Set-Cookie", "filament_device_${state.port}=$trusted; Path=/login; Max-Age=2592000; HttpOnly; SameSite=Strict")
 }
 
 priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Request) -> http.Response
@@ -116,9 +158,15 @@ priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Re
     let now = std.sys.Clock.now()
     let cookie = req.header("Cookie") ?? ""
     let token = http.Cookie.get(cookie, "filament_${state.port}") ?? ""
+    let theme_name = match http.Cookie.get(cookie, "filament_theme_${state.port}") ?? "" {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "system",
+    }
     if path == "/login" {
-        if post { return sign_in(mut state, params.get("key") ?? "", now, token) }
-        return page(200, login_screen(""))
+        let device = http.Cookie.get(cookie, "filament_device_${state.port}") ?? ""
+        if post { return sign_in(mut state, app.panel, theme_name, params.get("key") ?? "", now, token, device) }
+        return page(200, login_screen(app.panel, theme_name, ""))
     }
     let .Some(session) = state.sessions.lookup(token) else { return redirect("/login") }
     if now >= session.expires { return redirect("/login") }
@@ -131,8 +179,35 @@ priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Re
     if path == "/" { return redirect("/admin") }
     if !path.starts_with("/admin/") && path != "/admin" { return http.Response.status(404) }
     let clock = std.time.Timestamp { ns: std.time.wall_ns() / 1000000000 * 1000000000 }
-    let current = Session { now: std.time.format_rfc3339(clock), ..session }
-    dispatch(mut app, current, path, post, params)
+    session.now = std.time.format_rfc3339(clock)
+    session.theme = theme_name.clone()
+    if post && path == "/admin/theme" {
+        let choice = params.get("theme") ?? ""
+        if choice != "light" && choice != "dark" && choice != "system" { return http.Response.status(400) }
+        // Return to the page the form was on, unless it only exists as a POST.
+        let back = "/admin"
+        let origin = "http://$host"
+        let from = req.header("Referer") ?? ""
+        if from.starts_with("$origin/admin") {
+            let target = from[origin.len()..].clone()
+            let split = target.find("?") ?? target.len()
+            let query = params_of(target[std.num.min(split + 1, target.len())..]) ?? []
+            if dispatch(mut app, session, target[0..split].clone(), false, query).status == 200 { back = target }
+        }
+        return redirect(back).with_header("Set-Cookie", "filament_theme_${state.port}=$choice; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+    }
+    let response = dispatch(mut app, session, path, post, params)
+    // Every HTML answer from dispatch renders the shell, which shows the flash.
+    let html = (response.header("Content-Type") ?? "").starts_with("text/html")
+    if html && (post || req.method() == .Get) { session.flash.clear() }
+    let sent = std.mem.take(mut app.outbox)
+    for note in sent {
+        app.inbox.deliver(session.role, note, clock.ns)
+        session.flash.push(note.clone())
+    }
+    while session.flash.len() > 5 { let _ = session.flash.try_remove(0) }
+    state.sessions.insert(token, session)
+    response
 }
 
 priv struct Runtime {

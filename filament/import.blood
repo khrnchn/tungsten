@@ -184,7 +184,7 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
         let batch: Vec<Write> = []
         for row in plan.records { batch.push(Write { slug: r.slug.clone(), values: row.values.clone(), actor: s.role.clone(), at: s.now.clone() }) }
         let _ = save_records(mut app.store, batch) catch { e => return failed_write(app.panel, s, e) }
-        return redirect("${r.base()}?done=imported")
+        return finish(mut app, "imported", "${plan.records.len()} added to ${r.plural}", r.base())
     }
     let out = "<form class=\"import\" novalidate method=\"post\" action=\"$base\">${hidden("csrf",s.csrf)}"
     if !plan.problem.is_empty() { out.push("<p class=\"notice bad\" role=\"alert\">${esc(plan.problem)}</p>") }

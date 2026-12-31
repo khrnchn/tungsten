@@ -116,7 +116,7 @@ test "panel rejects inaccessible parents, forged scope and malformed form values
         assert rows(app.store, "posts").len() == 3
         params.insert("title", "<Added>")
         let response = dispatch(mut app, editor, create, true, params)
-        assert response.status == 303 && response.header("Location") == .Some("/admin/posts/4?done=created")
+        assert response.status == 303 && response.header("Location") == .Some("/admin/posts/4")
         let page = panel_body(dispatch(mut app, editor, "/admin/posts/4", false, []))
         assert page.contains("&lt;Added&gt;") && !page.contains("<Added>")
     }
@@ -132,7 +132,7 @@ test "panel updates only editable active fields and rejects stale edits" {
         params.insert("revision", "1")
         assert dispatch(mut app, panel_actor("Viewer"), path, true, params).status == 403
         let response = dispatch(mut app, editor, path, true, params)
-        assert response.status == 303 && response.header("Location") == .Some("/admin/posts/1?done=saved")
+        assert response.status == 303 && response.header("Location") == .Some("/admin/posts/1")
         params.insert("title", "Stale")
         assert dispatch(mut app, editor, path, true, params).status == 409
         let row = rows(load_store("actions.json")?, "posts")[0]

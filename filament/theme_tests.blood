@@ -1,0 +1,34 @@
+namespace filament
+
+test "accent colors accept only six digit hex" {
+    assert parse_hex("#7C3aed").is_some()
+    for bad in ["", "#fff", "7c3aed0", "#7c3aeg", "#7c3aed;", "red", "#é3aed"] {
+        assert parse_hex(bad).is_none()
+        assert accent_css(bad).is_empty()
+    }
+    let black = parse_hex("#000000") ?? Rgb { r: 9.0, g: 9.0, b: 9.0 }
+    let white = parse_hex("#ffffff") ?? Rgb { r: 9.0, g: 9.0, b: 9.0 }
+    assert css_hex(white) == "#ffffff" && css_hex(black) == "#000000"
+    assert contrast(black, white) > 20.99 && contrast(black, white) < 21.01
+}
+
+test "every accent keeps readable text in both themes" {
+    for accent in ["#000000", "#ffffff", "#ffff00", "#0000ff", "#7f7f7f", "#7c3aed", "#0f766e", "#ff0055"] {
+        let css = accent_css(accent)
+        let pairs: Vec<str> = []
+        for name in ["--accent:light-dark(", "--soft:light-dark(", "--brand:", "--on-brand:", "--brand-hover:"] {
+            let at = (css.find(name) ?? 0) + name.len()
+            pairs.push(css[at..at + 7].clone())
+            if name.ends_with("(") { pairs.push(css[at + 8..at + 15].clone()) }
+        }
+        let colors: Vec<Rgb> = []
+        for hex in pairs {
+            let .Some(c) = parse_hex(hex) else { assert false; return }
+            colors.push(move c)
+        }
+        assert contrast(colors[0], colors[2]) >= 4.5
+        assert contrast(colors[1], colors[3]) >= 4.5
+        assert contrast(colors[4], colors[5]) >= 4.5
+        assert contrast(colors[6], colors[5]) >= 4.5
+    }
+}

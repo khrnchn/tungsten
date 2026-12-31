@@ -7,6 +7,10 @@ pub enum WidgetKind {
     Stat
     Chart
     Latest
+    Line
+    Bar
+    Doughnut
+    Table
 }
 
 pub struct Widget {
@@ -18,6 +22,16 @@ pub struct Widget {
     pub prefix: str = ""
     pub filter_key: str = ""
     pub filter_value: str = ""
+    /// The number to add up. Empty counts records.
+    pub amount: str = ""
+    pub interval: Option<Interval> = .None
+    pub trend_key: str = ""
+    pub about: str = ""
+    pub filter_date: str = ""
+    pub filter_select: str = ""
+    pub columns: Vec<Column> = []
+    pub limit: u64 = 5
+    pub span: u64 = 0
 }
 
 pub fn stat(slug: str, label: str) -> Widget {
@@ -32,12 +46,64 @@ pub fn latest(slug: str, label: str, key: str) -> Widget {
     Widget { slug: slug.clone(), label: label.clone(), kind: .Latest, key: key.clone() }
 }
 
+/// Records over time. `key` holds a date, or a date and time.
+pub fn line_chart(slug: str, label: str, key: str, interval: Interval = .Month) -> Widget {
+    Widget { slug: slug.clone(), label: label.clone(), kind: .Line, key: key.clone(), interval: .Some(interval) }
+}
+
+/// One bar per distinct value of `key`, or per period after `over`.
+pub fn bar_chart(slug: str, label: str, key: str) -> Widget {
+    Widget { slug: slug.clone(), label: label.clone(), kind: .Bar, key: key.clone() }
+}
+
+pub fn doughnut_chart(slug: str, label: str, key: str) -> Widget {
+    Widget { slug: slug.clone(), label: label.clone(), kind: .Doughnut, key: key.clone() }
+}
+
+/// The newest records in the given columns, without the list page controls.
+pub fn table_widget(slug: str, label: str, columns: Vec<Column>) -> Widget {
+    Widget { slug: slug.clone(), label: label.clone(), kind: .Table, columns: columns.clone() }
+}
+
+/// Group a bar chart by period instead of by value.
+pub fn Widget.over(move w: Widget, interval: Interval) -> Widget {
+    Widget { interval: .Some(interval), ..w }
+}
+
+/// Add up a number in a chart instead of counting records.
+pub fn Widget.measure(move w: Widget, key: str, prefix: str) -> Widget {
+    Widget { amount: key.clone(), prefix: prefix.clone(), ..w }
+}
+
+/// Compare the latest two months of a stat and draw up to a year of them.
+pub fn Widget.trend(move w: Widget, date_key: str) -> Widget {
+    Widget { trend_key: date_key.clone(), ..w }
+}
+
+pub fn Widget.describe(move w: Widget, text: str) -> Widget {
+    Widget { about: text.clone(), ..w }
+}
+
+/// React to the dashboard filter. Pass "" for a part this widget ignores.
+pub fn Widget.filtered_by(move w: Widget, date_key: str, select_key: str) -> Widget {
+    Widget { filter_date: date_key.clone(), filter_select: select_key.clone(), ..w }
+}
+
+pub fn Widget.rows(move w: Widget, limit: u64) -> Widget {
+    Widget { limit, ..w }
+}
+
+/// Take 1 to 12 columns on a wide screen. Narrow screens use half or full width.
+pub fn Widget.spanning(move w: Widget, span: u64) -> Widget {
+    Widget { span, ..w }
+}
+
 pub fn Widget.matching(move w: Widget, key: str, value: str) -> Widget {
     Widget { filter_key: key.clone(), filter_value: value.clone(), ..w }
 }
 
 pub fn Widget.sum(move w: Widget, key: str, prefix: str) -> Widget {
-    Widget { kind: .Stat, key: key.clone(), prefix: prefix.clone(), ..w }
+    Widget { kind: .Stat, amount: key.clone(), prefix: prefix.clone(), ..w }
 }
 
 pub fn Widget.subtitle(move w: Widget, key: str) -> Widget {
@@ -61,30 +127,42 @@ priv fn widget_icon(key: str) -> str {
     "<svg aria-hidden=\"true\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"$path\"/></svg>"
 }
 
+priv fn widgets_valid(panel: Panel, items: Vec<Widget>) -> bool {
+    for w in items {
+        let .Some(r) = panel.resource(w.slug) else { return false }
+        if !widget_valid(w, r) { return false }
+    }
+    true
+}
+
+priv fn widget_valid(w: Widget, r: Resource) -> bool {
+    for key in [w.key.clone(), w.amount.clone(), w.trend_key.clone(), w.filter_key.clone(), w.filter_date.clone(), w.filter_select.clone(), w.detail.clone()] {
+        if !key.is_empty() && !r.fields.any({ f => f.name == key }) { return false }
+    }
+    if w.span > 12 || w.limit == 0 || w.limit > 100 { return false }
+    match w.kind {
+        .Stat => true,
+        .Table => !w.columns.is_empty(),
+        _ => !w.key.is_empty(),
+    }
+}
+
 // Do not display a partial total if a stored number is malformed or overflows.
 priv fn widget_value(w: Widget, rows: Vec<Record>) -> str {
-    let total: i64 = 0
+    let total = decimal.Decimal.ZERO
     for row in rows {
-        if !w.includes(row) { continue }
-        if w.key.is_empty() {
-            total += 1
-            continue
-        }
-        let value = row.values.get(w.key) ?? ""
-        if value.is_empty() { continue }
-        let number: Option<i64> = try std.num.parse_i64(value)
-        let .Some(amount) = number else { return "Unavailable" }
-        let .Ok(next) = (try std.i64.checked_add(total, amount)) else { return "Unavailable" }
-        total = next
+        let .Some(amount) = widget_amount(w, row) else { return "Unavailable" }
+        total = total.checked_add(amount) ?? { return "Unavailable" }
     }
-    let formatted = grouped_number("$total")
-    "${esc(w.prefix)}$formatted"
+    esc(widget_number(w, total))
 }
 
 priv fn widget_stat(w: Widget, rows: Vec<Record>) -> str {
-    let icon = if w.key.is_empty() { widget_icon(w.slug) } else { widget_icon("total") }
-    let value = widget_value(w, rows)
-    "<dl class=\"fw-stat\"><dt><span class=\"fw-icon\">$icon</span>${esc(w.label)}</dt><dd>$value</dd></dl>"
+    let icon = if w.amount.is_empty() { widget_icon(w.slug) } else { widget_icon("total") }
+    let html = "<dt><span class=\"fw-icon\">$icon</span>${esc(w.label)}</dt><dd>${widget_value(w, rows)}</dd>"
+    if !w.about.is_empty() { html.push("<dd class=\"fw-about\">${esc(w.about)}</dd>") }
+    if !w.trend_key.is_empty() { html.push(trend_html(w, rows)) }
+    html
 }
 
 priv struct WidgetGroup {
@@ -97,7 +175,7 @@ priv struct WidgetGroup {
 priv fn widget_groups(w: Widget, rows: Vec<Record>) -> Vec<WidgetGroup> {
     let labels: Vec<str> = []
     for row in rows {
-        if w.includes(row) { labels.push(row.values.get(w.key) ?? "") }
+        labels.push(shown_value(row, w.key))
     }
     labels.sort()
     let groups: Vec<WidgetGroup> = []
@@ -129,17 +207,15 @@ priv fn widget_chart(w: Widget, rows: Vec<Record>) -> str {
 
 priv fn widget_latest(w: Widget, rows: Vec<Record>, path: str) -> str {
     let indices: Vec<u64> = []
-    for i in 0..rows.len() {
-        if w.includes(rows[i]) { indices.push(i) }
-    }
+    for i in 0..rows.len() { indices.push(i) }
     if indices.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
     indices.sort_by_key { i => std.Reverse.new(rows[i].id) }
     let list = "<ol class=\"fw-latest\">"
-    for i in 0..std.num.min(indices.len(), 5) {
+    for i in 0..std.num.min(indices.len(), w.limit) {
         let row = rows[indices[i]]
         let title = row.values.get(w.key) ?? ""
         let name = if title.is_empty() { "#${row.id}" } else { esc(title) }
-        let detail = row.values.get(w.detail) ?? ""
+        let detail = shown_value(row, w.detail)
         list.push("<li><a href=\"$path/${row.id}\"><span>$name</span>")
         if !w.detail.is_empty() && !detail.is_empty() { list.push("<small>${esc(detail)}</small>") }
         list.push(widget_icon("next"))
@@ -149,29 +225,82 @@ priv fn widget_latest(w: Widget, rows: Vec<Record>, path: str) -> str {
     list
 }
 
-/// Render groups of consecutive small and large cards in declaration order.
-pub fn widgets(items: Vec<Widget>, data: Map<str, Vec<Record>>) -> str {
+priv fn widget_table(w: Widget, rows: Vec<Record>, path: str) -> str {
+    if rows.is_empty() { return "<p class=\"fw-none\">No records yet</p>" }
+    let order: Vec<u64> = []
+    for i in 0..rows.len() { order.push(i) }
+    order.sort_by_key { i => std.Reverse.new(rows[i].id) }
+    let out = "<div class=\"fw-rows\" tabindex=\"0\" role=\"region\" aria-label=\"${esc(w.label)}\"><table><thead><tr>"
+    for c in w.columns {
+        let align = if c.is_numeric { " class=\"ft-number\"" } else { "" }
+        out.push("<th scope=\"col\"$align>${esc(c.label)}</th>")
+    }
+    out.push("</tr></thead><tbody>")
+    let shown = std.num.min(order.len(), w.limit)
+    for at in 0..shown {
+        let row = rows[order[at]]
+        out.push("<tr>")
+        for i in 0..w.columns.len() {
+            let c = w.columns[i]
+            let align = if c.is_numeric { " class=\"ft-number\"" } else { "" }
+            let cell = table_cell(c, row.values.get(c.name) ?? "", table_stored(row, c.name))
+            if i == 0 { cell = "<a href=\"$path/${row.id}\">$cell</a>" }
+            out.push("<td$align>$cell</td>")
+        }
+        out.push("</tr>")
+    }
+    out.push("</tbody></table></div><p class=\"fw-note\">Newest $shown of ${rows.len()}</p>")
+    out
+}
+
+/// Render the widgets whose resource is in `data`. Without spans, consecutive small
+/// and large cards form rows. One explicit span puts every card on a 12 column grid.
+pub fn widgets(items: Vec<Widget>, data: Map<str, Vec<Record>>, filter: FilterValues = FilterValues {}) -> str {
     let html = ""
     let current = ""
+    let spans = items.any({ w => w.span > 0 })
     for w in items {
-        let .Some(rows) = data.get_view(w.slug) else { continue }
-        let layout = if w.kind is .Stat { "fw-stats" } else { "fw-panels" }
+        let .Some(source) = data.get_view(w.slug) else { continue }
+        let all: Vec<Record> = []
+        let rows: Vec<Record> = []
+        for row in source {
+            if !w.includes(row) { continue }
+            if w.kind is .Doughnut { all.push(row.clone()) }
+            if filter_includes(filter, w, row) { rows.push(row.clone()) }
+        }
+        let small = w.kind is .Stat
+        let layout = if spans { "fw-cols" } else if small { "fw-stats" } else { "fw-panels" }
         if layout != current {
             if !current.is_empty() { html.push("</div>") }
             html.push("<div class=\"fw-grid $layout\">")
-            current = layout
+            current = layout.clone()
         }
-        if w.kind is .Stat {
-            html.push(widget_stat(w, rows))
+        let place = ""
+        let class = ""
+        if spans {
+            let span = if w.span > 0 { w.span } else if small { 4 } else { 6 }
+            place = " style=\"--span:$span\""
+            if span <= 6 { class = " fw-half" }
+        }
+        let tag = if filter_applies(filter, w) { "<span class=\"fw-tag\">Filtered</span>" } else { "" }
+        if small {
+            html.push("<dl class=\"fw-stat$class\"$place>${widget_stat(w, rows)}")
+            if !tag.is_empty() { html.push("<dd class=\"fw-about\">$tag</dd>") }
+            html.push("</dl>")
             continue
         }
         let path = "/admin/"
         std.url.encode_component(mut path, w.slug)
-        html.push("<section class=\"fw-panel\"><header><h2>${esc(w.label)}</h2>")
-        if w.kind is .Latest { html.push("<a class=\"fw-all\" href=\"$path\">View all</a>") }
+        html.push("<section class=\"fw-panel$class\"$place><header><h2>${esc(w.label)}</h2>$tag")
+        if w.kind is .Latest | .Table { html.push("<a class=\"fw-all\" href=\"$path\">View all</a>") }
         html.push("</header>")
-        if w.kind is .Latest { html.push(widget_latest(w, rows, path)) }
-        else { html.push(widget_chart(w, rows)) }
+        if !w.about.is_empty() { html.push("<p class=\"fw-note fw-intro\">${esc(w.about)}</p>") }
+        html.push(match w.kind {
+            .Latest => widget_latest(w, rows, path),
+            .Table => widget_table(w, rows, path),
+            .Chart => widget_chart(w, rows),
+            _ => chart_html(w, rows, all),
+        })
         html.push("</section>")
     }
     if !current.is_empty() { html.push("</div>") }

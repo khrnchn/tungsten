@@ -96,13 +96,13 @@ test "an inline save changes one column and returns to the same list" {
         let params = panel_values("revision=1&value=New&team=Private&state=live&view=page%3D1%26sort%3Dname%26filter_state%3Ddraft%26evil%3Dx")
         let response = dispatch(mut app, editor, "/admin/items/1/cell/name", true, params)
         assert response.status == 303
-        assert response.header("Location") == .Some("/admin/items?page=1&sort=name&filter_state=draft&done=saved#row-1")
+        assert response.header("Location") == .Some("/admin/items?page=1&sort=name&filter_state=draft#row-1")
         let row = rows(load_store("items.json")?, "items")[0]
         assert row.revision == 2 && row.values.get("name")? == "New"
         assert row.values.get("state")? == "draft" && row.values.get("team")? == "Open"
         // The edit page would add these keys. A cell must not.
         assert !row.values.contains("secret") && !row.values.contains("reason") && row.values.get("extra")? == "kept"
-        assert dispatch(mut app, editor, "/admin/items/1/cell/hot", true, panel_values("revision=2&value=1&view=%2F%2Fevil.example")).header("Location") == .Some("/admin/items?page=1&done=saved#row-1")
+        assert dispatch(mut app, editor, "/admin/items/1/cell/hot", true, panel_values("revision=2&value=1&view=%2F%2Fevil.example")).header("Location") == .Some("/admin/items?page=1#row-1")
         assert rows(app.store, "items")[0].values.get("hot")? == "1"
     }
 }

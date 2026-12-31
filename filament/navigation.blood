@@ -1,0 +1,176 @@
+namespace filament
+
+/// A link in the sidebar or the user menu. An empty `roles` admits every role.
+pub struct NavLink {
+    pub label: str
+    pub url: str
+    pub icon: str = "external"
+    pub group: str = ""
+    pub sort: i64 = 0
+    pub roles: Vec<str> = []
+}
+
+/// Groups listed on the panel come first, in this order. Other groups follow in
+/// the order they are first used. The group of the current page is always open.
+pub struct NavGroup {
+    pub label: str
+    pub collapsed: bool = false
+    pub collapsible: bool = true
+}
+
+/// Served at /admin/{slug}. `content` is HTML written by the application and is not
+/// escaped. Widgets follow it and see only the records this role can see.
+pub struct Page {
+    pub slug: str
+    pub title: str
+    pub icon: str = "list"
+    pub group: str = ""
+    pub sort: i64 = 0
+    pub roles: Vec<str> = []
+    pub content: str = ""
+    pub widgets: Vec<Widget> = []
+    pub filter: Option<DashboardFilter> = .None
+}
+
+priv fn role_allowed(roles: Vec<str>, s: Session) -> bool {
+    roles.is_empty() || roles.contains(s.role)
+}
+
+priv fn reserved_slug(slug: str) -> bool {
+    slug == "search" || slug == "notifications" || slug == "theme"
+}
+
+priv fn known_roles(roles: Vec<str>) -> bool {
+    for role in roles {
+        if role != "Administrator" && role != "Editor" && role != "Viewer" { return false }
+    }
+    true
+}
+
+// Everything around the resources: pages, links, groups, widgets and the accent.
+priv fn extras_valid(panel: Panel) -> bool {
+    let slugs: Set<str> = Set.new()
+    for r in panel.resources {
+        let _ = slugs.insert(r.slug.clone())
+        if !r.badge_key.is_empty() && !r.fields.any({ f => f.name == r.badge_key }) { return false }
+    }
+    for p in panel.pages {
+        if !identifier(p.slug) || reserved_slug(p.slug) || !slugs.insert(p.slug.clone()) { return false }
+        if p.title.trim().is_empty() || !known_roles(p.roles) { return false }
+        if p.content.is_empty() && p.widgets.is_empty() { return false }
+    }
+    for list in [panel.links.clone(), panel.user_links.clone()] {
+        for l in list {
+            if l.label.trim().is_empty() || !known_roles(l.roles) { return false }
+            if !web_address(l.url) && !(l.url.starts_with("/admin/") && !l.url.contains("\\")) { return false }
+        }
+    }
+    let groups: Set<str> = Set.new()
+    for g in panel.groups {
+        if g.label.is_empty() || !groups.insert(g.label.clone()) { return false }
+    }
+    if !panel.accent.is_empty() && parse_hex(panel.accent).is_none() { return false }
+    if !widgets_valid(panel, panel.widgets) { return false }
+    for p in panel.pages {
+        if !widgets_valid(panel, p.widgets) { return false }
+    }
+    true
+}
+
+priv fn nav_badges(app: Application, s: Session) -> Map<str,u64> {
+    let badges: Map<str,u64> = []
+    for r in app.panel.resources {
+        if (!r.nav_badge && r.badge_key.is_empty()) || !r.allowed(s) { continue }
+        let count: u64 = 0
+        for row in visible_rows(app, r, s) {
+            if r.badge_key.is_empty() || row.values.lookup(r.badge_key) == .Some(r.badge_value.clone()) { count += 1 }
+        }
+        badges.insert(r.slug.clone(), count)
+    }
+    badges
+}
+
+priv struct NavEntry {
+    slug: str
+    html: str
+    group: str
+    sort: i64
+}
+
+priv fn nav_link(slug: str, label: str, symbol: str, active: str, count: Option<u64> = .None) -> str {
+    let current = if active == slug { " aria-current=\"page\"" } else { "" }
+    let path = if slug == "" { "/admin" } else { "/admin/$slug" }
+    let badge = if count is .Some(n) { "<span class=\"navbadge\">$n</span>" } else { "" }
+    "<a href=\"$path\" class=\"navlink\"$current>${icon(symbol)}<span>${esc(label)}</span>$badge</a>"
+}
+
+priv fn outside_link(l: NavLink) -> str {
+    let away = if l.url.starts_with("/admin/") { "" } else { " target=\"_blank\" rel=\"noopener noreferrer\"" }
+    let hint = if away.is_empty() { "" } else { "<span class=\"fn-sr\"> (opens in a new tab)</span>" }
+    "<a href=\"${esc(l.url)}\" class=\"navlink\"$away>${icon(l.icon)}<span>${esc(l.label)}$hint</span></a>"
+}
+
+priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
+    let entries: Vec<NavEntry> = []
+    for r in panel.resources {
+        if !r.allowed(s) { continue }
+        let html = nav_link(r.slug, r.plural, r.icon, active, s.badges.lookup(r.slug))
+        entries.push(NavEntry { slug: r.slug.clone(), html, group: r.group.clone(), sort: r.nav_sort })
+    }
+    for p in panel.pages {
+        if !role_allowed(p.roles, s) { continue }
+        let html = nav_link(p.slug, p.title, p.icon, active)
+        entries.push(NavEntry { slug: p.slug.clone(), html, group: p.group.clone(), sort: p.sort })
+    }
+    for l in panel.links {
+        if !role_allowed(l.roles, s) { continue }
+        entries.push(NavEntry { slug: "", html: outside_link(l), group: l.group.clone(), sort: l.sort })
+    }
+    let groups = panel.groups.clone()
+    for e in entries {
+        if !e.group.is_empty() && !groups.any({ g => g.label == e.group }) { groups.push(NavGroup { label: e.group.clone() }) }
+    }
+    entries.sort_by_key { e => e.sort }
+    let nav = nav_link("", "Dashboard", "home", active)
+    for e in entries {
+        if e.group.is_empty() { nav.push(e.html) }
+    }
+    for g in groups {
+        let links = ""
+        let here = false
+        for e in entries {
+            if e.group != g.label { continue }
+            links.push(e.html)
+            if !e.slug.is_empty() && e.slug == active { here = true }
+        }
+        if links.is_empty() { continue }
+        if !g.collapsible {
+            nav.push("<div class=\"group\">${esc(g.label)}</div>$links")
+            continue
+        }
+        let open = if here || !g.collapsed { " open" } else { "" }
+        nav.push("<details class=\"navgroup\"$open><summary class=\"group\">${esc(g.label)}${icon("down")}</summary>$links</details>")
+    }
+    nav
+}
+
+priv fn user_menu(panel: Panel, s: Session) -> str {
+    let out = "<details class=\"user\"><summary class=\"account\"><span class=\"avatar\" aria-hidden=\"true\">${s.role[0..1]}</span><span class=\"fn-sr\">Account menu, signed in as </span><span>${esc(s.role)}</span></summary><div class=\"usermenu\"><p class=\"muted\">Signed in as <strong>${esc(s.role)}</strong></p>"
+    for l in panel.user_links {
+        if role_allowed(l.roles, s) { out.push(outside_link(l)) }
+    }
+    out.push("<form method=\"post\" action=\"/admin/theme\" class=\"themes\" aria-label=\"Theme\">${hidden("csrf", s.csrf)}")
+    for choice in ["light", "dark", "system"] {
+        let label = match choice { "light" => "Light", "dark" => "Dark", _ => "System" }
+        out.push("<button name=\"theme\" value=\"$choice\" aria-pressed=\"${if s.theme == choice { "true" } else { "false" }}\">$label</button>")
+    }
+    out.push("</form><form method=\"post\" action=\"/logout\">${hidden("csrf", s.csrf)}<button class=\"navlink exit\">${icon("logout")}<span>Sign out</span></button></form></div></details>")
+    out
+}
+
+priv fn custom_page(app: Application, s: Session, p: Page, params: Map<str,str>) -> http.Response {
+    if !role_allowed(p.roles, s) { return denied(app.panel, s) }
+    let body = p.content.clone()
+    body.push(widget_area(app, s, p.widgets, p.filter, "/admin/${p.slug}", params))
+    page(200, shell(app.panel, s, p.slug, p.title, "", body))
+}

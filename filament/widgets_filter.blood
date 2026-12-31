@@ -1,0 +1,94 @@
+namespace filament
+
+/// A date range and one select above the widgets of a page. Only widgets that name their
+/// keys with `filtered_by` react to it. An empty `options` hides the select. Options
+/// are stored values, such as a record ID, and `option_labels` names them in order.
+pub struct DashboardFilter {
+    pub label: str = "Status"
+    pub options: Vec<str> = []
+    pub option_labels: Vec<str> = []
+    pub date_label: str = "Date"
+}
+
+pub struct FilterValues {
+    pub from: str = ""
+    pub until: str = ""
+    pub pick: str = ""
+    pub error: str = ""
+}
+
+/// The calendar day of a stored date, or of a date and time.
+priv fn record_day(value: str) -> Option<std.time.Date> {
+    if value.len() < 10 || !value.is_char_boundary(10) { return .None }
+    if value.len() > 10 && value.byte(10) != 'T' && value.byte(10) != ' ' { return .None }
+    try std.time.parse_date(value[0..10])
+}
+
+// An invalid filter is reported and nothing is filtered, never half applied.
+priv fn filter_values(form: DashboardFilter, params: Map<str,str>) -> FilterValues {
+    let from = params.get("from") ?? ""
+    let until = params.get("until") ?? ""
+    let pick = params.get("pick") ?? ""
+    for day in [from.clone(), until.clone()] {
+        if !day.is_empty() && (day.len() != 10 || record_day(day).is_none()) {
+            return FilterValues { error: "Enter valid dates." }
+        }
+    }
+    if !from.is_empty() && !until.is_empty() && std.text.cmp(from, until) is .Greater {
+        return FilterValues { error: "The start date must not be after the end date." }
+    }
+    if !pick.is_empty() && !form.options.contains(pick) {
+        return FilterValues { error: "Choose one of the available options." }
+    }
+    FilterValues { from, until, pick }
+}
+
+priv fn filter_applies(f: FilterValues, w: Widget) -> bool {
+    (!w.filter_date.is_empty() && !(f.from.is_empty() && f.until.is_empty())) || (!w.filter_select.is_empty() && !f.pick.is_empty())
+}
+
+priv fn filter_includes(f: FilterValues, w: Widget, row: Record) -> bool {
+    if !w.filter_select.is_empty() && !f.pick.is_empty() {
+        let stored = table_stored(row, w.filter_select)
+        if stored != f.pick && !list_of(stored).contains(f.pick) { return false }
+    }
+    if w.filter_date.is_empty() || (f.from.is_empty() && f.until.is_empty()) { return true }
+    let .Some(day) = record_day(row.values.get(w.filter_date) ?? "") else { return false }
+    if record_day(f.from) is .Some(first) && day < first { return false }
+    if record_day(f.until) is .Some(last) && day > last { return false }
+    true
+}
+
+priv fn filter_html(form: DashboardFilter, f: FilterValues, path: str) -> str {
+    let out = ""
+    if !f.error.is_empty() { out.push("<div class=\"notice bad\" role=\"alert\">Filter not applied. ${esc(f.error)}</div>") }
+    out.push("<form class=\"card fw-filter\" method=\"get\" action=\"$path\" aria-label=\"Filters\">")
+    out.push("<label>${esc(form.date_label)} from<input type=\"date\" name=\"from\" value=\"${esc(f.from)}\"></label>")
+    out.push("<label>${esc(form.date_label)} until<input type=\"date\" name=\"until\" value=\"${esc(f.until)}\"></label>")
+    if !form.options.is_empty() {
+        out.push("<label>${esc(form.label)}<select name=\"pick\"><option value=\"\">All</option>")
+        for i in 0..form.options.len() {
+            let option = form.options[i]
+            let selected = if option == f.pick { " selected" } else { "" }
+            out.push("<option value=\"${esc(option)}\"$selected>${esc(form.option_labels.get_cloned(i) ?? option.clone())}</option>")
+        }
+        out.push("</select></label>")
+    }
+    out.push("<div class=\"horizontal\"><button class=\"btn primary\">Apply</button>")
+    if !(f.from.is_empty() && f.until.is_empty() && f.pick.is_empty()) { out.push("<a class=\"btn\" href=\"$path\">Reset</a>") }
+    out.push("</div></form>")
+    out
+}
+
+// The filter form and widgets of one page, over the records this user may see.
+priv fn widget_area(app: Application, s: Session, items: Vec<Widget>, form: Option<DashboardFilter>, path: str, params: Map<str,str>) -> str {
+    let data: Map<str,Vec<Record>> = []
+    for r in app.panel.resources {
+        if r.allowed(s) && items.any({ w => w.slug == r.slug }) { data.insert(r.slug.clone(), display_rows(app, r, s)) }
+    }
+    let .Some(f) = form else { return widgets(items, data) }
+    let applied = filter_values(f, params)
+    let content = widgets(items, data, applied)
+    if content.is_empty() { return content }
+    "${filter_html(f, applied, path)}$content"
+}

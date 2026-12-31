@@ -48,7 +48,7 @@ test "undoing one change keeps later edits and values that history never stored"
         let admin = panel_actor("Administrator")
         let input = panel_values("revision=3&field_name=1")
         let response = dispatch(mut app, admin, "/admin/members/1/history/2", true, input)
-        assert response.status == 303 && response.header("Location") == .Some("/admin/members/1?done=undone")
+        assert response.status == 303 && response.header("Location") == .Some("/admin/members/1")
         let row = rows(load_store("members.json")?, "members")[0]
         assert row.revision == 4 && row.values.get("name")? == "Aina"
         assert row.values.get("code")? == "4821" && row.values.get("phone")? == "222"
@@ -185,7 +185,7 @@ test "trashed records leave every ordinary page and choice" {
         let ask = panel_body(dispatch(mut app, admin, "/admin/members/1/delete", false, []))
         assert ask.contains("Move these records to the trash?") && !ask.contains("permanently")
         let response = dispatch(mut app, admin, "/admin/members/bulk/delete", true, panel_values("row_1=1"))
-        assert response.header("Location") == .Some("/admin/members?done=trashed")
+        assert response.header("Location") == .Some("/admin/members")
         for path in ["/admin", "/admin/members", "/admin/members/export", "/admin/clubs/1"] {
             let res = dispatch(mut app, admin, path, false, [])
             assert res.status == 200 && !panel_body(res).contains("Aina")

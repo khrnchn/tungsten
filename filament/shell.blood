@@ -9,6 +9,10 @@ priv fn icon(name: str) -> str {
         "search" => "M10 3a7 7 0 1 0 .01 0 M15 15l6 6",
         "logout" => "M10 4H4v16h6 M9 12h12 M16 7l5 5-5 5",
         "plus" => "M12 5v14 M5 12h14",
+        "bell" => "M6 17V10a6 6 0 0 1 12 0v7l2 2H4z M10 22h4",
+        "down" => "M6 9l6 6 6-6",
+        "external" => "M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6",
+        "page" => "M6 3h8l5 5v13H6z M14 3v5h5 M9 13h7 M9 17h7",
         "menu" => "M3 6h18 M3 12h18 M3 18h18",
         _ => "M4 5h16 M4 12h16 M4 19h16",
     }
@@ -17,8 +21,8 @@ priv fn icon(name: str) -> str {
 
 priv fn theme() -> str {
     r#"
-:root{color-scheme:light dark;--ink:#18181b;--muted:#64646e;--line:#e4e4e7;--card:#fff;--bg:#fafafa;--accent:#b45309;--danger:#be123c;--soft:#fff4db;--brand:#fbbf24;--hover:#f4f4f5;--shadow:0 1px 2px #18181b09}
-@media(prefers-color-scheme:dark){:root{--ink:#f4f4f5;--muted:#acacb6;--line:#37373e;--card:#1d1d22;--bg:#141417;--accent:#fbbf24;--danger:#fda4af;--soft:#382c17;--hover:#29292e;--shadow:none}}
+:root{color-scheme:light dark;--ink:light-dark(#18181b,#f4f4f5);--muted:light-dark(#64646e,#acacb6);--line:light-dark(#e4e4e7,#37373e);--card:light-dark(#fff,#1d1d22);--bg:light-dark(#fafafa,#141417);--accent:light-dark(#b45309,#fbbf24);--danger:light-dark(#be123c,#fda4af);--soft:light-dark(#fff4db,#382c17);--hover:light-dark(#f4f4f5,#29292e);--brand:#fbbf24;--on-brand:#321d04;--brand-hover:#f5b512;--brand-line:#eaae23;--shadow:0 1px 2px light-dark(#18181b09,transparent)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 h1,h2,h3,p{margin:0}h1{font-size:28px;line-height:1.25;letter-spacing:-.035em;overflow-wrap:anywhere}h2{font-size:17px;letter-spacing:-.02em}h3{font-size:14px}
@@ -28,21 +32,28 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}a,
 .skip{position:fixed;top:-99px;left:12px;background:var(--card);padding:10px;z-index:5}.skip:focus{top:3px}
 .top{background:var(--card);height:65px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:18px;padding:0 30px;position:sticky;top:0;z-index:3}
 .brand{display:flex;align-items:center;gap:10px;font-weight:750;letter-spacing:-.035em;font-size:19px;color:var(--ink);text-decoration:none!important}
-.mark{display:inline-grid;place-items:center;width:30px;height:32px;background:var(--brand);color:#382101;border-radius:9px}
+.mark{display:inline-grid;place-items:center;width:30px;height:32px;background:var(--brand);color:var(--on-brand);border-radius:9px}
 .search{display:flex;gap:8px;align-items:center;border:1px solid var(--line);background:var(--bg);padding:7px 11px;border-radius:9px;width:min(32vw,330px);color:var(--muted);margin-left:auto}
 .search input{outline:none;border:0;background:none;width:100%;min-width:0;color:var(--ink);padding:0}.search:focus-within{border-color:var(--accent)}
 .account{display:flex;gap:9px;align-items:center;font-size:13px;font-weight:550}
 .avatar{display:grid;place-items:center;border-radius:50%;width:32px;height:32px;background:var(--soft);color:var(--accent);font-weight:700}
-.exit{border:0;color:var(--muted);background:transparent;border-radius:7px;padding:7px}.exit:hover{background:var(--hover);color:var(--ink)}
+.bell{position:relative;color:var(--muted);border-radius:7px;padding:7px}.bell:hover{background:var(--hover);color:var(--ink)}.bell .navbadge{position:absolute;top:-3px;left:20px}
+.navbadge{margin-left:auto;min-width:20px;text-align:center;border-radius:99px;padding:0 7px;font-size:11.5px;line-height:19px;font-weight:650;background:var(--soft);color:var(--accent)}
+.user{position:relative}.user summary{cursor:pointer;list-style:none;border-radius:9px;padding:3px}.user summary::-webkit-details-marker{display:none}.user summary:hover{background:var(--hover)}
+.usermenu{position:absolute;right:0;top:calc(100% + 9px);width:240px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 40px #0002;padding:10px}.usermenu>p{padding:4px 14px 8px}
+.exit{border:0;background:none;width:100%;text-align:left;margin:0}
+.themes{display:flex;gap:3px;border:1px solid var(--line);border-radius:9px;padding:3px;margin:8px 4px}.themes button{flex:1;border:0;border-radius:6px;background:none;padding:6px 4px;font-size:13px;color:var(--muted)}.themes button:hover{background:var(--hover)}.themes [aria-pressed=true]{background:var(--soft);color:var(--accent);font-weight:650}
 .layout{display:grid;grid-template-columns:225px minmax(0,1fr);max-width:1640px;margin:0 auto;gap:32px;padding:32px 36px 68px 20px}
 .side{position:sticky;top:90px;align-self:start;max-height:calc(100vh - 110px);overflow:auto}
 .navlink{display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:9px;color:var(--ink);font-weight:530;margin-bottom:3px}
 .navlink:hover{background:var(--hover);text-decoration:none}.navlink[aria-current]{background:var(--soft);color:var(--accent);font-weight:650}
+.navlink>span:not(.navbadge){min-width:0;overflow-wrap:anywhere}
 .group{font-size:12px;color:var(--muted);font-weight:600;padding:23px 14px 7px}
+summary.group{cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;border-radius:9px}summary.group::-webkit-details-marker{display:none}summary.group svg{width:14px;height:14px}.navgroup:not([open]) summary svg{transform:rotate(-90deg)}
 .mobile{display:none}main{min-width:0}.head,.controls,.horizontal{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .head{justify-content:space-between;margin:0 0 22px;gap:16px}.head>div{min-width:0}.crumbs{margin-bottom:10px;color:var(--muted);font-size:13px}.crumbs a{color:inherit}
 .btn{border:1px solid var(--line);border-radius:9px;box-shadow:var(--shadow);font-size:14px;line-height:20px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 14px;background:var(--card);color:var(--ink)}
-.btn:hover{background:var(--hover);text-decoration:none}.btn.primary{background:var(--brand);border-color:#eaae23;color:#321d04}.btn.primary:hover{background:#f5b512}.btn.red{color:var(--danger)}.btn.red:hover{border-color:var(--danger)}
+.btn:hover{background:var(--hover);text-decoration:none}.btn.primary{background:var(--brand);border-color:var(--brand-line);color:var(--on-brand)}.btn.primary:hover{background:var(--brand-hover)}.btn.red{color:var(--danger)}.btn.red:hover{border-color:var(--danger)}
 .card,.notice{border-radius:13px;border:1px solid var(--line);background:var(--card);box-shadow:var(--shadow);padding:22px;margin-bottom:20px;overflow-wrap:anywhere}
 .card h2{margin-bottom:14px}.card .controls{margin-top:20px}.notice{padding:13px 17px;border-left:4px solid var(--accent)}.notice.bad{color:var(--danger);border-color:var(--danger)}.muted{color:var(--muted)}
 .item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 0;border-top:1px solid var(--line);flex-wrap:wrap}
@@ -50,17 +61,20 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}a,
 .auth{display:grid;min-height:95vh;place-items:center;padding:20px}.auth .card{width:min(100%,400px);padding:32px}.auth .brand{margin-bottom:32px}.auth h1{font-size:24px;margin-bottom:10px}
 .auth label{display:block;font-weight:600;margin:20px 0 6px}.auth input{display:block;width:100%;border-radius:8px;background:var(--bg);border:1px solid var(--line);padding:10px 12px}.auth button{margin-top:20px;width:100%}.auth [role=alert]{color:var(--danger);margin-top:10px}
 @media(max-width:940px){.layout{display:block;padding:24px 18px}.side{display:none}.mobile{display:block}.mobile summary{cursor:pointer;list-style:none;padding:7px}.mobile summary::-webkit-details-marker{display:none}.mobile nav{position:absolute;left:10px;top:58px;width:min(280px,90vw);max-height:78vh;background:var(--card);border:1px solid var(--line);box-shadow:0 10px 40px #0002;padding:14px;border-radius:12px;overflow:auto}.top{padding:0 16px;gap:10px}.account span:last-child{display:none}.search{width:min(38vw,300px)}}
-@media(max-width:590px){.layout{padding:21px 12px}.top{padding:0 8px;gap:6px}.search{flex:1;min-width:0;padding:7px}.search input{font-size:16px}.top .brand span:last-child,.account{display:none}.card{padding:15px}.head{gap:12px}h1{font-size:24px}.btn{min-height:40px}.controls{gap:7px}.crumbs{margin-bottom:6px}}
+@media(max-width:590px){.layout{padding:21px 12px}.top{padding:0 8px;gap:6px}.search{flex:1;min-width:0;padding:7px}.search input{font-size:16px}.top .brand span:last-child{display:none}.card{padding:15px}.head{gap:12px}h1{font-size:24px}.btn{min-height:40px}.controls{gap:7px}.crumbs{margin-bottom:6px}}
 "#
 }
 
-priv fn document(title: str, body: str) -> str {
-    let page = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><title>${esc(title)}</title><style>"
+priv fn document(title: str, body: str, theme_name: str, accent: str) -> str {
+    let page = "<!doctype html><html lang=\"en\" data-theme=\"${esc(theme_name)}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><title>${esc(title)}</title><style>"
     page.push(theme())
+    page.push(accent_css(accent))
+    page.push(notification_css())
     page.push(form_css())
     page.push(table_css())
     page.push(widget_css())
     page.push(action_css())
+    page.push(chart_css())
     page.push("</style></head><body>$body</body></html>")
     page
 }
@@ -69,39 +83,25 @@ priv fn brand(name: str) -> str {
     "<a class=\"brand\" href=\"/admin\" aria-label=\"${esc(name)}\"><span class=\"mark\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M7 4h14l-3 4H6zm-1 6h11l-3 4H5zm-1 6h6l-6 5H4z\"/></svg></span><span>${esc(name)}</span></a>"
 }
 
-priv fn login_screen(error: str) -> str {
+priv fn login_screen(panel: Panel, theme_name: str, error: str) -> str {
     let warning = if error.is_empty() { "" } else { "<p role=\"alert\">${esc(error)}</p>" }
-    document("Sign in · Filament", "<main class=\"auth\"><section class=\"card\">${brand("Filament")}<h1>Sign in to your panel</h1><p class=\"muted\">Use the local access key from your server terminal.</p>$warning<form method=\"post\" action=\"/login\"><input type=\"hidden\" autocomplete=\"username\" value=\"Panel\"><label for=\"key\">Access key</label><input id=\"key\" type=\"password\" name=\"key\" autofocus required autocomplete=\"current-password\"><button class=\"btn primary\">Sign in</button></form></section></main>")
+    document("Sign in · ${panel.brand}", "<main class=\"auth\"><section class=\"card\">${brand(panel.brand)}<h1>Sign in to your panel</h1><p class=\"muted\">Use the local access key from your server terminal.</p>$warning<form method=\"post\" action=\"/login\"><input type=\"hidden\" autocomplete=\"username\" value=\"Panel\"><label for=\"key\">Access key</label><input id=\"key\" type=\"password\" name=\"key\" autofocus required autocomplete=\"current-password\"><button class=\"btn primary\">Sign in</button></form></section></main>", theme_name, panel.accent)
 }
 
 priv fn hidden(name: str, value: str) -> str {
     "<input type=\"hidden\" name=\"${esc(name)}\" value=\"${esc(value)}\">"
 }
 
-priv fn nav_link(slug: str, label: str, symbol: str, active: str) -> str {
-    let current = if active == slug { " aria-current=\"page\"" } else { "" }
-    let path = if slug == "" { "/admin" } else { "/admin/$slug" }
-    "<a href=\"$path\" class=\"navlink\"$current>${icon(symbol)}${esc(label)}</a>"
-}
-
 priv fn shell(panel: Panel, s: Session, active: str, title: str, controls: str, content: str) -> str {
-    let nav = nav_link("", "Dashboard", "home", active)
-    let group = ""
-    for r in panel.resources {
-        if !r.allowed(s) { continue }
-        if group != r.group {
-            nav.push("<div class=\"group\">${esc(r.group)}</div>")
-            group = r.group.clone()
-        }
-        nav.push(nav_link(r.slug, r.plural, r.icon, active))
-    }
+    let nav = nav_menu(panel, s, active)
     let out = "<a class=\"skip\" href=\"#main\">Skip to content</a><header class=\"top\"><details class=\"mobile\"><summary aria-label=\"Navigation\">${icon("menu")}</summary><nav>$nav</nav></details>${brand(panel.brand)}"
     out.push("<form class=\"search\" action=\"/admin/search\" role=\"search\">${icon("search")}<input type=\"search\" aria-label=\"Search all resources\" name=\"q\" placeholder=\"Search\" required></form>")
-    out.push("<div class=\"account\"><span class=\"avatar\">${s.role[0..1]}</span><span>${esc(s.role)}</span></div><form method=\"post\" action=\"/logout\">${hidden("csrf",s.csrf)}<button class=\"exit\" title=\"Sign out\" aria-label=\"Sign out\">${icon("logout")}</button></form></header>")
+    let unread = if s.unread > 0 { "<span class=\"navbadge\">${s.unread}<span class=\"fn-sr\"> unread</span></span>" } else { "" }
+    out.push("<a class=\"bell\" href=\"/admin/notifications\"><span class=\"fn-sr\">Notifications</span>${icon("bell")}$unread</a>${user_menu(panel, s)}</header>")
     out.push("<div class=\"layout\"><nav aria-label=\"Main\" class=\"side\">$nav</nav><main id=\"main\"><div class=\"head\"><div>")
     if panel.resource(active) is .Some(r) && title != r.plural {
         out.push("<div class=\"crumbs\"><a href=\"${r.base()}\">${esc(r.plural)}</a> /</div>")
     }
-    out.push("<h1>${esc(title)}</h1></div><div class=\"controls\">$controls</div></div>$content</main></div>")
-    document("$title · ${panel.brand}", out)
+    out.push("<h1>${esc(title)}</h1></div><div class=\"controls\">$controls</div></div>${flash_html(s.flash)}$content</main></div>")
+    document("$title · ${panel.brand}", out, s.theme, panel.accent)
 }

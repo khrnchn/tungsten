@@ -123,6 +123,48 @@ priv fn task_resource() -> Resource {
     }
 }
 
+priv fn invoice_resource() -> Resource {
+    let parents: Map<str, str> = []
+    parents.insert("client_id", "clients")
+    parents.insert("project_id", "projects")
+    Resource {
+        slug: "invoices", icon: "o-banknotes", singular: "invoice", plural: "Invoices", title: "number", parents, soft_delete: true,
+        fields: [
+            field("number", "Number", "text").step("Details", "Who and when").required().unique().copyable()
+                .matching("INV-[0-9]{4}").message("Use INV- and four digits, such as INV-0042."),
+            field("client_id", "Client", "select").required().placeholder("Select a client").create_option(),
+            field("project_id", "Project", "select").options_by("client_id", []).placeholder("No project").create_option(),
+            field("issued_on", "Issued on", "date").required().date_range("2020-01-01", "2099-12-31"),
+            field("due_on", "Due on", "date").required().after("issued_on", true),
+
+            field("lines", "Lines", "repeater").step("Lines", "What to charge for").required().items(1, 20).placeholder("Add line")
+                .titled_by("description").cloneable().schema([
+                    field("description", "Description", "text").required().limit(120).full(),
+                    field("quantity", "Quantity", "number").decimal(2).range(0, 9999).default_value("1").required(),
+                    field("price", "Price", "number").decimal(2).range(0, 999999).prefix("RM").required(),
+                ]),
+
+            field("total", "Total", "number").step("Payment", "Amounts and reminders").columns(3).decimal(2).range(0, 99999999).prefix("RM").required()
+                .callout("Nothing is sent from here", "Send the invoice yourself, then record its payment.").entry_format(column("total", "Total").money("RM")),
+            field("deposit", "Deposit", "number").decimal(2).range(0, 99999999).prefix("RM").less_than("total", true),
+            field("status", "Status", "select").options(["Draft", "Sent", "Paid"]).default_value("Draft").required()
+                .entry_format(column("status", "Status").badge().tone("Paid", "success").tone("Draft", "gray")),
+            field("paid_on", "Paid on", "date").required_if("status", "Paid"),
+            field("reference", "Bank reference", "text").column_span(2).limit(60).required_with("paid_on"),
+            field("remind_after", "First reminder", "number").fieldset("Reminders").range(1, 90).suffix("days late"),
+            field("warn_after", "Final notice", "number").range(1, 180).suffix("days late").greater_than("remind_after"),
+            field("notes", "Notes", "textarea").section("Internal").description("Not shown to the client.").aside().limit(1000),
+        ],
+        columns: [
+            column("number", "Number").searchable().sortable(),
+            column("client_id", "Client").searchable().sortable().filterable(),
+            column("status", "Status").badge().tone("Paid", "success").tone("Draft", "gray").filterable(),
+            column("total", "Total").money("RM").sortable().summable(),
+            column("due_on", "Due on").sortable().date("%d %b %Y"),
+        ],
+    }
+}
+
 /// One account for each role, with a password made for this database. Returns a line for each.
 priv fn demo_accounts(accounts: Accounts) -> str needs { sql.Db, std.sys.Random } fails { marrow.Error } {
     let out = ""
@@ -150,7 +192,7 @@ pub fn demo_panel() -> Panel {
     Panel {
         brand: "Tungsten",
         accent: "#c2410c",
-        resources: [project_resource(), client_resource(), task_resource()],
+        resources: [project_resource(), client_resource(), task_resource(), invoice_resource()],
         groups: [NavGroup { label: "Workspace" }, NavGroup { label: "Help", collapsed: true }],
         links: [NavLink { label: "Filament docs", url: "https://filamentphp.com/docs", group: "Help" }],
         user_links: [NavLink { label: "Tasks", url: "/admin/tasks", icon: "tasks" }],
@@ -213,6 +255,23 @@ priv fn demo_task(name: str, project: u64, status: str, priority: str, due: str)
     marrow.Write { table: "tasks", values }
 }
 
+priv fn demo_invoice(number: str, client: u64, project: u64, status: str, due: str, line: str, total: str) -> marrow.Write {
+    let values: Map<str, str> = []
+    values.insert("number", number.clone())
+    values.insert("client_id", "$client")
+    values.insert("project_id", "$project")
+    values.insert("status", status.clone())
+    values.insert("issued_on", "2026-12-15")
+    values.insert("due_on", due.clone())
+    values.insert("lines", "[{\"description\":${std.json.encode(line)},\"quantity\":\"1\",\"price\":\"$total\"}]")
+    values.insert("total", total.clone())
+    if status == "Paid" {
+        values.insert("paid_on", "2026-12-28")
+        values.insert("reference", "TRF ${number[4..]}")
+    }
+    marrow.Write { table: "invoices", values }
+}
+
 /// For an empty store only. The store assigns IDs in insertion order within
 /// each resource. All references below point to preceding writes.
 pub fn demo_data() -> Vec<marrow.Write> {
@@ -253,6 +312,11 @@ pub fn demo_data() -> Vec<marrow.Write> {
         demo_task("Draft membership options", 14, "To do", "Low", "2027-02-07"),
         demo_task("Verify departure times", 15, "Done", "High", "2026-12-29"),
         demo_task("Publish packing checklist", 15, "In progress", "Medium", "2027-02-02"),
+
+        demo_invoice("INV-0001", 1, 1, "Paid", "2027-01-14", "Design and build", "14500"),
+        demo_invoice("INV-0002", 2, 2, "Paid", "2027-01-14", "Print artwork", "8000"),
+        demo_invoice("INV-0003", 3, 15, "Sent", "2027-01-30", "Route sharing, first half", "29000.50"),
+        demo_invoice("INV-0004", 5, 13, "Draft", "2027-02-15", "Order form", "12000"),
     ]
     let clients: u64 = 0
     let projects: u64 = 0
@@ -277,7 +341,7 @@ pub fn demo_data() -> Vec<marrow.Write> {
                 item.values.insert("facts", "[{\"key\":\"Guides\",\"value\":\"24\"},{\"key\":\"Trails\",\"value\":\"3\"}]")
                 item.values.insert("notes", "Let guides share **itineraries** and equipment lists.\n\n- Works offline on the trail\n- Prints on one page")
             }
-        } else {
+        } else if item.table == "tasks" {
             tasks += 1
             item.values.insert("hours", "${2 + tasks * 5 % 11}")
         }

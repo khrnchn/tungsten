@@ -1,0 +1,75 @@
+namespace filament
+
+test "a wizard checks each step, keeps earlier input and saves at the end" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let app = seeded_app(demo_panel(), demo_data())?
+        let editor = panel_actor("Editor")
+        let create = "/admin/invoices/create"
+        let first = panel_body(served(mut app, editor, create, false, []))
+        assert first.contains("<li class=\"fi-sc-wizard-header-step fi-active\"><button class=\"fi-sc-wizard-header-step-btn\" type=\"button\" aria-current=\"step\">")
+        assert first.contains("name=\"@step\" value=\"0\"") && first.contains(">Cancel</a>") && !first.contains(">Create</button>")
+        // Enter must go on, so that button comes before every other one.
+        assert first.contains("fi-contained\"><button class=\"fi-sr-only\" tabindex=\"-1\" aria-hidden=\"true\" name=\"@go\" value=\"1\">Next</button>")
+        let typed = panel_values("@step=0&@go=1&number=INV-7&client_id=3&issued_on=2027-01-02&due_on=2027-01-01")
+        let refused = served(mut app, editor, create, true, typed)
+        assert refused.status == 422
+        let html = panel_body(refused)
+        assert html.contains("name=\"@step\" value=\"0\"") && html.contains("Use INV- and four digits") && html.contains("This must be on or after Issued on.")
+        // Later steps are not checked yet.
+        assert !html.contains("Total is required.")
+        typed.insert("number", "INV-0001")
+        typed.insert("due_on", "2027-01-31")
+        assert panel_body(served(mut app, editor, create, true, typed)).contains("Another record already has this value.")
+        typed.insert("number", "INV-0100")
+        let second = served(mut app, editor, create, true, typed)
+        assert second.status == 200 && rows(app, "invoices")?.len() == 4
+        let page = panel_body(second)
+        assert page.contains("name=\"@step\" value=\"1\"") && page.contains("fi-completed\"><button class=\"fi-sc-wizard-header-step-btn\" name=\"@go\" value=\"0\">")
+        assert page.contains("value=\"INV-0100\"") && page.contains("value=\"3\" selected>Kinabalu Trails</option>")
+        // Changing rows stays on this step.
+        typed.insert("@step", "1")
+        let _ = typed.remove("@go")
+        typed.insert("lines.0", "1")
+        typed.insert("lines.0.description", "Maps")
+        typed.insert("lines.0.quantity", "2.5")
+        typed.insert("@rows", "clone lines 0")
+        let cloned = panel_body(served(mut app, editor, create, true, typed))
+        assert cloned.contains("name=\"@step\" value=\"1\"") && cloned.contains("name=\"lines.1.description\"")
+        let _ = typed.remove("@rows")
+        typed.insert("@go", "0")
+        let back = served(mut app, editor, create, true, typed)
+        assert back.status == 200 && panel_body(back).contains("name=\"@step\" value=\"0\"") && panel_body(back).contains("value=\"2.5\"")
+        typed.insert("@go", "2")
+        assert panel_body(served(mut app, editor, create, true, typed)).contains("Price is required.")
+        typed.insert("lines.0.price", "40")
+        assert panel_body(served(mut app, editor, create, true, typed)).contains(">Create</button>")
+        let _ = typed.remove("@go")
+        typed.insert("@step", "2")
+        typed.insert("total", "100.00")
+        typed.insert("status", "Draft")
+        // Saving checks every step again and opens the first one that is wrong.
+        typed.insert("number", "INV-1")
+        assert panel_body(served(mut app, editor, create, true, typed)).contains("name=\"@step\" value=\"0\"")
+        typed.insert("number", "INV-0100")
+        assert served(mut app, editor, create, true, typed).status == 303
+        let saved = rows(app, "invoices")?[4]
+        assert saved.values.get("lines")? == "[{\"description\":\"Maps\",\"quantity\":\"2.5\",\"price\":\"40\"}]"
+        assert !saved.values.contains("@step")
+        // The same steps are tabs when editing or viewing.
+        for path in ["/admin/invoices/5", "/admin/invoices/5/edit"] {
+            let tabs = panel_body(served(mut app, editor, path, false, []))
+            assert tabs.contains("fi-tabs-item-label\">Payment</span>") && !tabs.contains("fi-sc-wizard")
+        }
+    }
+}
+
+test "wizard steps are refused where they could lose input" {
+    let steps: Vec<Field> = [field("a", "A", "text").step("One"), field("b", "B", "text").step("Two"), field("c", "C", "password")]
+    assert fields_valid(steps)
+    assert !fields_valid([steps[0].clone(), steps[2].clone(), steps[1].clone()])
+    assert !fields_valid([steps[2].clone(), steps[0].clone()])
+    assert !fields_valid([steps[0].clone(), field("d", "D", "text").tab("Tab")])
+    let panel = demo_panel()
+    panel.resources[0].actions.push(action("wizard", "Wizard").ask(field("name", "Name", "text").step("One")))
+    assert !panel.valid()
+}

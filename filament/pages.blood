@@ -114,8 +114,15 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record,
     }
     let html = "<form class=\"fi-sc-form\" novalidate method=\"post\"$encoding action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}"
     if !errors.is_empty() { html.push("<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">Check the highlighted fields.</p></div></div></div>") }
-    html.push(render_fields(fields, shown, errors))
-    html.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">$submit</button><a class=\"${btn("gray")}\" href=\"$cancel\">Cancel</a></div></div></form>")
+    let save = "<button class=\"${btn("primary")}\">$submit</button>"
+    let leave = "<a class=\"${btn("gray")}\" href=\"$cancel\">Cancel</a>"
+    if creating && fields.any({ f => f.stepped }) {
+        html.push(render_fields(fields, shown, errors, .Some(WizardEnds { cancel: leave, submit: save })))
+    } else {
+        html.push(render_fields(fields, shown, errors))
+        html.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\">$save$leave</div></div>")
+    }
+    html.push("</form>")
     let trail: Vec<(str, str)> = []
     if !creating { trail.push((record_title(r,row), cancel.clone())) }
     trail.push((if creating { "Create" } else { "Edit" }, ""))

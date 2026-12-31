@@ -1047,13 +1047,16 @@ function fillDialog(dialog, fresh) {
   const page = main.querySelector('form.fi-sc-form');
   if (!modal && page) {
     renameIds(page, page.dataset.prefix = `ui-${++ids}-`);
+    all(page, '.fi-sc-actions a, .fi-sc-wizard-footer a').forEach(link => { link.dataset.close = ''; });
+    // A wizard has its buttons inside.
     const actions = page.querySelector('.fi-sc-actions');
-    actions.querySelector('.fi-ac').className = 'fi-modal-footer-actions';
-    actions.className = 'fi-modal-footer fi-align-start';
-    actions.querySelector('a').dataset.close = '';
+    if (actions) {
+      actions.querySelector('.fi-ac').className = 'fi-modal-footer-actions';
+      actions.className = 'fi-modal-footer fi-align-start';
+    }
     const content = make('div', { class: 'fi-modal-content' }, ...[...page.children].filter(child => child !== actions && !child.matches('input[type=hidden]')));
     page.className = 'fi-modal-window fi-modal-window-has-content fi-modal-window-has-footer fi-align-start fi-width-4xl';
-    actions.before(make('div', { class: 'fi-modal-header' }, make('div', null, make('h2', { class: 'fi-modal-heading' }, main.querySelector('h1').textContent))), content);
+    page.append(make('div', { class: 'fi-modal-header' }, make('div', null, make('h2', { class: 'fi-modal-heading' }, main.querySelector('h1').textContent))), content, actions || '');
     modal = make('div', { class: 'fi-modal fi-modal-open' }, make('div', { class: 'fi-modal-window-ctn' }, page));
   }
   // An answer that asks nothing, such as a refusal, has no window of its own.
@@ -1140,20 +1143,48 @@ function renameIds(scope, prefix) {
   }
 }
 
-// Replace one field with the same field of a fresh page.
-function swapField(field, fresh) {
-  const next = fresh.doc.querySelector(`[data-fields] [data-cell="${field.closest('[data-cell]').dataset.cell}"] > .fi-sc-component > [data-field-wrapper]`);
-  const style = next.closest('[data-fields]').nextElementSibling, old = field.closest('[data-fields]').nextElementSibling;
+// Replace a part of a form with the same part of a fresh page, and the styles that hide fields with it.
+function swapPart(part, next) {
+  const fields = part.closest('[data-fields]'), prefix = part.closest('form').dataset.prefix;
+  const style = next.closest('[data-fields]')?.nextElementSibling;
   if (style?.matches('style')) {
-    if (old?.matches('style')) old.remove();
-    field.closest('[data-fields]').after(document.adoptNode(style));
+    if (fields.nextElementSibling?.matches('style')) fields.nextElementSibling.remove();
+    fields.after(document.adoptNode(style));
   }
-  const prefix = field.closest('form').dataset.prefix;
   document.adoptNode(next);
   if (prefix) renameIds(next, prefix);
-  field.replaceWith(next);
+  part.replaceWith(next);
   upgrade(next);
   return next;
+}
+
+const swapField = (field, fresh) =>
+  swapPart(field, fresh.doc.querySelector(`[data-fields] [data-cell="${field.closest('[data-cell]').dataset.cell}"] > .fi-sc-component > [data-field-wrapper]`));
+
+// Show another step of a wizard, or the errors that keep people on this one.
+async function changeStep(form, submitter) {
+  const wizard = form.querySelector('.fi-sc-wizard');
+  if (wizard.inert) return;
+  wizard.inert = true;
+  try {
+    const fresh = await fetchPage(form.getAttribute('action'), post(form, submitter));
+    const next = fresh.doc.querySelector('.fi-sc-wizard'), wrong = next.querySelector('[data-validation-error]');
+    const olds = all(wizard, '.fi-sc-wizard-step'), news = all(next, '.fi-sc-wizard-step');
+    // The server cannot send back the files and passwords of the last step, so that one stays.
+    const kept = wrong ? -1 : olds.length - 1;
+    if (kept >= 0) olds[kept].className = news[kept].className;
+    all(wizard, ':scope > :not(.fi-sc-wizard-step)').forEach((part, i) => part.replaceWith(document.adoptNode(all(next, ':scope > :not(.fi-sc-wizard-step)')[0])));
+    olds.forEach((step, i) => { if (i !== kept) swapPart(step, news[i]); });
+    wizard.inert = false;
+    const shown = wizard.querySelector('.fi-sc-wizard-step.fi-active');
+    ((wrong && shown.querySelector('[aria-invalid=true]:not(.ui-native)')) || shown).focus();
+    wizard.scrollIntoView({ block: 'nearest' });
+    if (wrong) say('Check the highlighted fields.');
+  } catch {
+    // Going to another step never saves anything, so the browser can safely repeat this one.
+    wizard.inert = false;
+    submitNatively(form, submitter);
+  }
 }
 
 // Draw the fields again whose options depend on this one, and those that depend on them.
@@ -1331,6 +1362,7 @@ document.addEventListener('submit', event => {
   const form = event.target, submitter = event.submitter, dialog = form.closest('dialog');
   if (native || event.defaultPrevented) return;
   if (submitter?.name === '@rows') changeRows(form, submitter);
+  else if (submitter?.name === '@go') changeStep(form, submitter);
   else if (dialog?.matches('.fi-no-database')) changeInbox(dialog, form, submitter);
   else if (dialog) submitDialog(dialog, form, submitter);
   else if (submitter?.hasAttribute('data-modal')) openDialog(submitter, targetOf(form, submitter), post(form, submitter), () => submitNatively(form, submitter));

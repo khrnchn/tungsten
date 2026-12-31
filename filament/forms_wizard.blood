@@ -1,0 +1,67 @@
+namespace filament
+
+/// Start a step at this field. It runs until the next field which starts one.
+/// Creating a record goes through the steps in order. Elsewhere they are tabs.
+pub fn Field.step(move f: Field, title: str, about: str = "") -> Field {
+    f.page = title.clone()
+    Field { stepped: true, step_about: about.clone(), ..f }
+}
+
+priv fn steps_valid(fields: Vec<Field>) -> bool {
+    if !fields.any({ f => f.stepped }) { return true }
+    if !fields[0].stepped { return false }
+    let last: u64 = 0
+    for i in 0..fields.len() {
+        if fields[i].stepped { last = i } else if !fields[i].page.is_empty() { return false }
+    }
+    // Every step is a new page, and neither of these can be filled in again for the next one.
+    for i in 0..last { if fields[i].upload() || fields[i].kind == "password" { return false } }
+    true
+}
+
+/// The errors in the steps before `step`, counted from zero.
+priv fn earlier_errors(fields: Vec<Field>, errors: Map<str, str>, step: u64) -> Map<str, str> {
+    let out: Map<str, str> = []
+    let started: u64 = 0
+    for f in fields {
+        if f.stepped { started += 1 }
+        if started > step { break }
+        for key in errors.keys_view() {
+            if key.split(".")[0] == f.name { out.insert(key.clone(), errors.get(key) ?? "") }
+        }
+    }
+    out
+}
+
+/// What a wizard shows below its first and its last step, as HTML.
+priv struct WizardEnds {
+    cancel: str
+    submit: str
+}
+
+/// `starts` holds the index of the first field of every step, `panels` its content as HTML.
+priv fn render_wizard(fields: Vec<Field>, starts: Vec<u64>, panels: Vec<str>, active: u64, ends: WizardEnds) -> str {
+    let steps = ""
+    let bodies = ""
+    let last = starts.len() - 1
+    for i in 0..starts.len() {
+        let f = fields[starts[i]]
+        let state = if i == active { " fi-active" } else if i < active { " fi-completed" } else { "" }
+        let button = if i == active { "type=\"button\" aria-current=\"step\"" } else if i < active { "name=\"@go\" value=\"$i\"" } else { "type=\"button\" disabled" }
+        let mark = if i < active { icon("o-check", "lg") } else {
+            "<span aria-hidden=\"true\" class=\"fi-sc-wizard-header-step-number\">${if i < 9 { "0" } else { "" }}${i + 1}</span>"
+        }
+        let about = if f.step_about.is_empty() { "" } else { "<span class=\"fi-sc-wizard-header-step-description\">${esc(f.step_about)}</span>" }
+        let status = if i == active { "" } else { "<span class=\"fi-sr-only\">${if i < active { "Completed" } else { "Upcoming" }}</span>" }
+        let separator = if i == last { "" } else {
+            "<svg fill=\"none\" preserveAspectRatio=\"none\" viewBox=\"0 0 22 80\" aria-hidden=\"true\" class=\"fi-sc-wizard-header-step-separator\"><path d=\"M0 -2L20 40L0 82\" stroke-linejoin=\"round\" stroke=\"currentcolor\" vector-effect=\"non-scaling-stroke\"></path></svg>"
+        }
+        steps.push("<li class=\"fi-sc-wizard-header-step$state\"><button class=\"fi-sc-wizard-header-step-btn\" $button><div class=\"fi-sc-wizard-header-step-icon-ctn\">$mark</div><div class=\"fi-sc-wizard-header-step-text\"><span class=\"fi-sc-wizard-header-step-label\">${esc(f.page)}</span>$about$status</div></button>$separator</li>")
+        bodies.push("<div class=\"fi-sc-wizard-step${if i == active { " fi-active" } else { "" }}\" role=\"group\" tabindex=\"-1\" aria-label=\"Step ${i + 1} of ${starts.len()}: ${esc(f.page)}\"><div ${grid()}>${panels[i]}</div></div>")
+    }
+    let back = if active == 0 { ends.cancel.clone() } else { "<button class=\"${btn("gray")}\" name=\"@go\" value=\"${active - 1}\">Back</button>" }
+    let onward = if active == last { "" } else { " name=\"@go\" value=\"${active + 1}\"" }
+    let next = if active == last { ends.submit.clone() } else { "<button class=\"${btn("primary")}\"$onward>Next</button>" }
+    // Enter activates the first submit button, which must not be one that goes back.
+    "<div class=\"fi-sc-wizard fi-contained\"><button class=\"fi-sr-only\" tabindex=\"-1\" aria-hidden=\"true\"$onward>Next</button><input type=\"hidden\" name=\"@step\" value=\"$active\"><ol role=\"list\" class=\"fi-sc-wizard-header\">$steps</ol>$bodies<div class=\"fi-sc-wizard-footer\"><div>$back</div><div>$next</div></div></div>"
+}

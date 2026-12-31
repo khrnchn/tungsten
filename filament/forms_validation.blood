@@ -2,6 +2,7 @@ namespace filament
 
 /// Reject schemas whose rules could never run or whose rows cannot be stored.
 pub fn fields_valid(fields: Vec<Field>) -> bool {
+    if !steps_valid(fields) { return false }
     let columns: u64 = 2
     for f in fields {
         if !f.heading.is_empty() || !f.page.is_empty() || !f.notice.is_empty() { columns = 2 }

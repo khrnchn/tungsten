@@ -141,7 +141,7 @@ priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.
         input.insert(f.name.clone(),if items.is_empty() { "" } else { std.json.encode(items) })
     }
     if !errors.is_empty() { return edit_page(app,r,s,row,form_input(r.fields,input,""),errors)? }
-    if !files.is_empty() && !params.contains("@rows") {
+    if !files.is_empty() && !params.contains("@rows") && !params.contains("@go") {
         if !private_folder(app.uploads) { fail .Io }
         for i in 0..files.len() {
             let path = std.path.join(app.uploads,keys[i])

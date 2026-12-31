@@ -54,6 +54,8 @@ pub struct Field {
     pub about: str = ""
     pub folding: str = ""
     pub page: str = ""
+    pub stepped: bool = false
+    pub step_about: str = ""
     pub distinct: bool = false
     pub media: Vec<str> = []
     pub file_bytes: u64 = FILE_BYTES
@@ -332,7 +334,9 @@ priv fn form_input(fields: Vec<Field>, params: Map<str, str>, prefix: str) -> Ma
         out.insert(f.name.clone(), move value)
     }
     if !prefix.is_empty() { return out }
-    if params.lookup("@tab") is .Some(tab) { out.insert("@tab", tab) }
+    for key in ["@tab", "@step"] {
+        if params.lookup(key) is .Some(at) { out.insert(key.clone(), at) }
+    }
     for f in fields {
         if params.lookup("@find.${f.name}") is .Some(term) { out.insert("@find.${f.name}", term) }
     }
@@ -359,7 +363,7 @@ priv fn change_rows(fields: Vec<Field>, input: Map<str, str>, command: str) -> M
             "clone" => if room && at < data.len() {
                 let copy = data[at].clone()
                 let _ = copy.remove("@closed")
-                data.insert(at + 1, copy) catch { NotFound {} => () }
+                let _ = try data.insert(at + 1, copy)
             },
             "remove" => { let _ = data.try_remove(at) },
             "up" => if at > 0 && at < data.len() { data.swap(at - 1, at) },
@@ -780,8 +784,8 @@ priv fn render_cells(all: Vec<Field>, input: Map<str, str>, errors: Map<str, str
 }
 
 // Place cells into their sections and tabs. Forms and details share this. The
-// `key` keeps the tabs of several details on one page apart.
-priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, errors: Map<str, str>, key: str) -> str {
+// `key` keeps the tabs of several details on one page apart. With `ends`, steps form a wizard.
+priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, errors: Map<str, str>, key: str, ends: Option<WizardEnds> = .None) -> str {
     let result = ""
     let tabs: Vec<u64> = []
     let panels: Vec<str> = []
@@ -841,10 +845,14 @@ priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, error
     if tabs.is_empty() { return result }
     let active: u64 = 0
     for i in 0..tabs.len() {
-        if input.lookup("@tab") == .Some("${tabs[i]}") { active = i }
+        if input.lookup("@tab") == .Some("${tabs[i]}") || (ends.is_some() && input.lookup("@step") == .Some("$i")) { active = i }
     }
     if !failed[active] && failed.contains(true) {
         while !failed[active] { active = (active + 1) % tabs.len() }
+    }
+    if ends is .Some(buttons) {
+        result.push(grid_cell(render_wizard(fields, tabs, panels, active, buttons), true, ""))
+        return result
     }
     let items = ""
     let styles = ""
@@ -862,20 +870,18 @@ priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, error
     result
 }
 
-/// Render one responsive form grid. The host owns the outer form,
-/// anti-forgery token and submit actions.
-pub fn render_fields(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, str>) -> str {
+/// Render one responsive form grid. The host owns the outer form and
+/// anti-forgery token, and the submit actions unless a wizard places them.
+pub fn render_fields(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, str>, ends: Option<WizardEnds> = .None) -> str {
     let styles: Set<str> = Set.new()
     let reported: Set<str> = Set.new()
     let cells = render_cells(fields, input, errors, "", "", mut styles, mut reported)
     let result = "<div ${grid()} data-grid=\"\" data-fields>"
-    for f in fields {
-        if f.children.is_empty() { continue }
-        // Enter activates the first submit button in a form. It must save, not edit rows.
+    // Enter activates the first submit button in a form. It must save, not edit rows. A wizard has its own.
+    if ends.is_none() && fields.any({ f => !f.children.is_empty() }) {
         result.push("<button class=\"fi-sr-only\" tabindex=\"-1\" aria-hidden=\"true\">Save</button>")
-        break
     }
-    result.push(arrange(fields, cells, input, errors, ""))
+    result.push(arrange(fields, cells, input, errors, "", ends))
     for key in errors.keys_view() {
         if !reported.contains(key) { result.push(grid_cell(alert(errors.get(key) ?? ""), true, "")) }
     }

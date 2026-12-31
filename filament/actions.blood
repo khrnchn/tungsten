@@ -64,7 +64,7 @@ priv fn valid_action(a: Action, names: Set<str>) -> bool {
     for key in changes.keys_view() {
         if !names.contains(key) { return false }
     }
-    if !fields_valid(a.inputs) { return false }
+    if !fields_valid(a.inputs) || a.inputs.any({ f => f.stepped }) { return false }
     let asked: Set<str> = Set.new()
     for f in a.inputs {
         if !identifier(f.name) || !asked.insert(f.name.clone()) || changes.contains(f.name) { return false }
@@ -115,6 +115,14 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         if !f.distinct || value.is_empty() || errors.contains(f.name) { continue }
         let others = app.schema.query(r.slug).filter(f.name, value).where_sql(sql"t.id <> ${row.id}")
         if others.count()? > 0 { errors.insert(f.name.clone(), "Another record already has this value.") }
+    }
+    if event == "created" && params.lookup("@go") is .Some(step) {
+        let target = std.num.parse_u64(step) ?? 0
+        // Going back needs no check.
+        let ahead = target > (std.num.parse_u64(input.get("@step") ?? "") ?? 0)
+        let early = earlier_errors(fields, errors, if ahead { target } else { 0 })
+        if early.is_empty() { input.insert("@step", step) }
+        return edit_page(app, r, s, row, input, early)?
     }
     if !errors.is_empty() {
         if submitted || !only.is_empty() { return edit_page(app, r, s, row, input, errors)? }

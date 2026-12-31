@@ -2,7 +2,7 @@ namespace filament
 
 test "demo seed reloads with valid relationships and actions" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        assert demo_data().len() == 34
+        assert demo_data().len() == 38
         let app = seeded_app(demo_panel(), demo_data())?
         let session = panel_actor("Administrator")
         for r in app.panel.resources {

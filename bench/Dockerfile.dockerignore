@@ -1,0 +1,11 @@
+*
+!workspace.blood
+!package.lock
+!bench
+!filament
+!marrow
+!libsqlite
+bench/out
+**/.blood
+**/node_modules
+**/vendor

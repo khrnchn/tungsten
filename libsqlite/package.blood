@@ -1,0 +1,13 @@
+/// The C library of SQLite 3.37 or newer behind `sql.Db`. It must be installed
+/// where the program is built and where it runs.
+Package {
+    name: "libsqlite"
+    version: "0.1.0"
+    caps: [.Clock]
+    test_caps: [.Clock, .Env, .Fs, .Scheduler]
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
+    ffi: Ffi {
+        symbols: ["sqlite3_*", "memcpy"]
+        common: Link { libs: ["sqlite3"] }
+    }
+}

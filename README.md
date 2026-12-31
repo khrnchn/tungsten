@@ -37,7 +37,7 @@ Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one accoun
 | --- | --- |
 | `FILAMENT_ADMIN_KEY` | Setup key for the first administrator, see below. One is made up and printed if this is empty |
 | `FILAMENT_PORT` | Port, 8789 by default |
-| `FILAMENT_DATA` | Path of the SQLite database |
+| `FILAMENT_DATA` | Path of the SQLite database, `.build/panel.db` with `make run` |
 | `FILAMENT_UPLOADS` | Folder of uploaded files, the database path with `.uploads` added by default |
 | `FILAMENT_SEED` | Set to `0` to start without demo data and demo accounts |
 | `FILAMENT_AI_KEY` | Key of your AI provider. Without one the assistant is off |

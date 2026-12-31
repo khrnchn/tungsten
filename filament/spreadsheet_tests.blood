@@ -1,0 +1,99 @@
+namespace filament
+
+test "spreadsheet types, literal formulas, escaping and date serials round trip" {
+    let fields: Vec<Field> = [field("when", "When", "date")]
+    let cols: Vec<Column> = [column("name","Name"), column("when","When"), column("paid","Paid").boolean(), column("total","Total").numeric()]
+    let row = marrow.Record { id: 1, revision: 1, values: marrow.values([("name","=A1<&"), ("when","2024-02-29"), ("paid","1"), ("total","123.5")]) }
+    let bytes = workbook("A/B:*[]?'", cols, fields, [row])?
+    let book = zip.Archive.from_bytes(bytes)?
+    let xml = std.text.from_utf8(book.bytes("xl/worksheets/sheet1.xml", zip.Options.default())?)?
+    assert xml.contains("t=\"inlineStr\"") && xml.contains("=A1&lt;&amp;") && !xml.contains("<f>")
+    assert xml.contains("t=\"b\"><v>1") && xml.contains("t=\"n\"><v>123.5") && xml.contains("s=\"1\"><v>45351")
+    assert read_workbook(bytes)? == "Name,When,Paid,Total\r\n'=A1<&,2024-02-29,1,123.5\r\n"
+    assert sheet_name("A/B:*[]?'") == "AB" && sheet_name("History") == "Records"
+    assert sheet_name(std.text.repeat("月", 40)) == std.text.repeat("月", 31)
+    assert cell_column(26) == "AA" && cell_column(16383) == "XFD"
+}
+
+test "spreadsheet reads sparse cells and shared strings within bounded expansion" {
+    let book = zip.Archive.new()
+    book.put("xl/workbook.xml","<workbook><sheets><sheet/></sheets></workbook>",.Deflated)?
+    let path = "xl/worksheets/sheet1.xml"
+    let start = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"C1\" t=\"s\"><v>1</v></c></row><row r=\"2\">"
+    let end = "</row></sheetData></worksheet>"
+    book.put("xl/sharedStrings.xml","<sst><si><t>Name</t></si><si><t>Fee</t></si></sst>",.Deflated)?
+    book.put(path,"${start}<c t=\"inlineStr\"><is><t>A &amp; B</t></is></c><c r=\"C2\"><v>42</v></c>$end",.Deflated)?
+    assert read_workbook(book.to_bytes())? == "Name,,Fee\r\nA & B,,42\r\n"
+    for cell in ["<c><f>2+2</f><v>4</v></c>", "<c t=\"s\"><v>9</v></c>", "<c r=\"XFD2\"/>", "<c r=\"A2\"/><c r=\"A2\"/>", "<c><v>1</c>"] {
+        assert book.remove(path)
+        book.put(path,"$start$cell$end",.Deflated)?
+        assert (try read_workbook(book.to_bytes())).is_err()
+    }
+    assert book.remove(path)
+    book.put(path,"$start$end",.Deflated)?
+    book.put("extra", std.text.repeat("0",2097153),.Deflated)?
+    assert (try read_workbook(book.to_bytes())).is_err()
+    assert book.remove("extra")
+    for i in 0..62 { book.put("entry$i","x",.Stored)? }
+    assert (try read_workbook(book.to_bytes())).is_err()
+    assert (try read_workbook("not a zip")).is_err()
+}
+
+test "spreadsheet chooser scopes rows, preserves filters and uses the requested order" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = items_fixture()?
+        let viewer = panel_actor("Viewer")
+        let path = "/admin/items/export/options"
+        let form = panel_body(served(mut app,viewer,path,false,panel_values("filter_state=draft&sort=name")))
+        assert form.contains("Excel (.xlsx)") && form.contains("filter_state=draft") && !form.contains("Secret")
+        let pick = "view=filter_state%3Ddraft%26sort%3Dname&column.0=hot&column.1=name"
+        let csv = served(mut app,viewer,path,false,panel_values("format=csv&$pick"))
+        assert panel_body(csv) == "Hot,Name\r\n0,One\r\n"
+        let excel = served(mut app,viewer,path,false,panel_values("format=xlsx&$pick"))
+        assert excel.header("Content-Type") == .Some(EXCEL_TYPE)
+        let .Bytes(data) = excel.body else { fail marrow.Error.Invalid }
+        assert read_workbook(data)? == panel_body(csv)
+        for query in ["column.0=secret", "column.0=name&column.1=name", "column.0="] {
+            assert served(mut app,viewer,path,false,panel_values("format=csv&$query")).status == 422
+        }
+        let denied = action_fixture()?
+        assert served(mut denied,panel_actor("Editor"),"/admin/log/export/options",false,[]).status == 403
+    }
+}
+
+test "spreadsheet file import uses preview, mapping and create permission" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let app = import_fixture()?
+        let path = "/admin/jobs/import"
+        let editor = panel_actor("Editor")
+        let cols: Vec<Column> = [column("name","Job"),column("client","Client")]
+        let row = marrow.Record { id: 1, revision: 1, values: panel_values("name=New&client=Teras") }
+        let file = FilePart { field: "workbook", name: "input.xlsx", data: workbook("Jobs",cols,[],[row])? }
+        let csv = FilePart { field: "workbook", name: "input.csv", data: std.bytes.of_str("Job,Client\r\nNew,Teras\r\n") }
+        for part in [file,csv] {
+            let res = dispatch(mut app,editor,path,true,[],[part.clone()])?
+            assert res.status == 200 && panel_body(res).contains("Import 1 job")
+            assert dispatch(mut app,panel_actor("Viewer"),path,true,[],[part.clone()])?.status == 403
+            assert dispatch(mut app,editor,path,true,csv_input("x"),[part.clone()])?.status == 422
+        }
+        assert rows(app,"jobs")?.is_empty()
+    }
+}
+
+test "spreadsheet rejects hidden columns and repeated shared text beyond the preview budget" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = seeded_app(demo_panel(),demo_data())?
+        let viewer = panel_actor("Viewer")
+        let path = "/admin/projects/export/options"
+        let form = panel_body(served(mut app,viewer,path,false,panel_values("hide_tags=1")))
+        assert !form.contains("value=\"tags\"")
+        let query = panel_values("format=xlsx&view=hide_tags%3D1&column.0=tags")
+        assert served(mut app,viewer,path,false,query).status == 422
+    }
+    let book = zip.Archive.new()
+    book.put("xl/workbook.xml","<workbook><sheets><sheet/></sheets></workbook>",.Deflated)?
+    book.put("xl/sharedStrings.xml","<sst><si><t>${std.text.repeat("x",21000)}</t></si></sst>",.Deflated)?
+    let row = "<row><c t=\"s\"><v>0</v></c></row>"
+    book.put("xl/worksheets/sheet1.xml","<worksheet><sheetData>$row$row</sheetData></worksheet>",.Deflated)?
+    assert (try read_workbook(book.to_bytes())).err().get()?.status == 413
+}

@@ -11,5 +11,8 @@ Package {
         Dep { name: "decimal", source: .Blood },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
+        Dep { name: "zip", source: .Blood },
+        Dep { name: "xml", source: .Blood },
+        Dep { name: "image", source: .Blood },
     ]
 }

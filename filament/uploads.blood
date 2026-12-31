@@ -1,0 +1,186 @@
+namespace filament
+
+@derive(std.Json)
+priv struct Attachment {
+    key: str
+    name: str
+}
+
+pub fn Field.upload(f: Field) -> bool { f.kind is "file" | "image" }
+
+/// Limit each uploaded file in bytes and restrict the built-in media types.
+/// Use items(min, max) for the number of files. The default is one.
+pub fn Field.accept(move f: Field, types: Vec<str>, bytes: u64 = FILE_BYTES) -> Field {
+    Field { media: types.clone(), file_bytes: bytes, ..f }
+}
+
+pub fn Field.file_types(f: Field) -> Vec<str> {
+    if !f.media.is_empty() { return f.media.clone() }
+    let types: Vec<str> = ["image/jpeg", "image/png"]
+    if f.kind == "file" {
+        types.push("application/pdf")
+        types.push("text/plain")
+    }
+    types
+}
+
+priv fn upload_key(key: str) -> bool {
+    if key.len() != 48 { return false }
+    for i in 0..key.len() { if !std.text.is_ascii_hexdigit(key.byte(i)) { return false } }
+    true
+}
+
+priv fn attachments(value: str) -> Vec<Attachment> {
+    let items: Vec<Attachment> = std.json.decode(value) ?? []
+    items
+}
+
+priv fn file_type(f: Field, name: str, data: [u8]) -> str {
+    if data.len() == 0 || data.len() > f.file_bytes { return "" }
+    let mime = std.mime.from_path(name) ?? { return "" }
+    if !f.file_types().contains(mime) || std.mime.sniff_with(data, std.mime.SniffOptions { scriptable: true }) != mime { return "" }
+    match mime {
+        "image/png" | "image/jpeg" => {
+            let _ = image.decode(data, image.Caps { max_pixels: 12000000, max_chunks: 4096 }) ?? { return "" }
+        },
+        "application/pdf" => {
+            if f.kind == "image" || data.len() < 12 || std.bytes.find(data, data.len()-std.num.min(data.len(),1024), data.len(), "%%EOF") == data.len() { return "" }
+        },
+        "text/plain" => {
+            let text = std.text.from_utf8_slice(data) ?? { return "" }
+            if f.kind == "image" || text.contains("\0") { return "" }
+        },
+        _ => return "",
+    }
+    mime
+}
+
+priv fn private_folder(folder: str) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() { return false }
+    let stat = std.sys.Fs.lstat(folder) ?? { return false }
+    stat.kind is .Dir && (stat.mode & 0o077) == 0
+}
+
+// Register ownership before publishing. Collection never deletes a file merely
+// because its name looks like one of ours, even in a shared directory.
+@derive(sql.Row)
+priv struct UploadKey { token: str, field: str }
+
+pub fn Application.open_uploads(mut app: Application, folder: str)
+    needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error, marrow.Error } {
+    if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder, 0o700)? }
+    if !private_folder(folder) { fail std.sys.io(.Invalid, "Use a private uploads directory with mode 0700.") }
+    sql.exec_script("create table if not exists panel_uploads (token text primary key, resource text not null, field text not null)")?
+    app.uploads = folder.clone()
+    for r in app.panel.resources { collect_uploads(app,r)? }
+}
+
+// Run under the same request lock as writes. Read every live, trashed and
+// historical value before removing anything. An unreadable snapshot aborts.
+priv fn collect_uploads(app: Application, r: Resource)
+    needs { sql.Db, std.sys.Fs } fails { marrow.Error } {
+    if app.uploads.is_empty() || !r.fields.any({ f => f.upload() }) { return }
+    if !private_folder(app.uploads) { fail .Io }
+    let owned: Vec<UploadKey> = sql"select token, field from panel_uploads where resource = ${r.slug}".query_as() ?? { fail .Io }
+    if owned.is_empty() { return }
+    let keep: Set<str> = Set.new()
+    for row in app.schema.query(r.slug).with_trashed().get()? {
+        let versions = app.schema.history(r.slug,row.id)?
+        for i in 0..=versions.len() {
+            for f in r.fields {
+                if !f.upload() { continue }
+                let value = if i == 0 { row.values.get(f.name) ?? "" } else { versions[i-1].values.get(f.name) ?? "" }
+                if value.is_empty() { continue }
+                let files: Vec<Attachment> = std.json.decode(value) ?? { fail .Io }
+                for file in files { let _ = keep.insert(file.key.clone()) }
+            }
+        }
+    }
+    for item in owned {
+        if !upload_key(item.token) || keep.contains(item.token) { continue }
+        if !r.fields.any({ f => f.upload() && f.name == item.field }) { continue }
+        let path = std.path.join(app.uploads,item.token)
+        if std.sys.Fs.exists(path) ?? { fail .Io } {
+            let stat = std.sys.Fs.lstat(path) ?? { fail .Io }
+            if !(stat.kind is .File) { continue }
+            std.sys.Fs.remove(path) catch { _ => fail .Io }
+        }
+        let _ = sql"delete from panel_uploads where token = ${item.token}".exec() ?? { fail .Io }
+    }
+}
+
+priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>, files: Vec<FilePart>)
+    -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random } fails { marrow.Error } {
+    let creating = row.id == 0
+    if !creating && !r.can(s,.Edit,row) { return denied(app.panel,s) }
+    let input = params.clone()
+    let active: Map<str,str> = []
+    if r.fields.any({ f => f.upload() }) { active = form_state(r.fields,form_input(r.fields,params,""),false) }
+    let errors: Map<str,str> = []
+    let keys: Vec<str> = []
+    for part in files {
+        if !r.fields.any({ f => f.upload() && f.name == part.field && active.contains(f.name) }) { return http.Response.text(400,"Unexpected file field.") }
+        keys.push(std.enc.hex_str(std.sys.Random.bytes(24) ?? { fail .Io }))
+    }
+    for f in r.fields {
+        if !f.upload() { continue }
+        if params.contains(f.name) { return http.Response.text(400,"Upload a file instead of submitting a reference.") }
+        if !active.contains(f.name) { continue }
+        let items = attachments(row.values.get(f.name) ?? "")
+        items.retain { item => params.lookup("remove.${f.name}.${item.key}") != .Some("1") }
+        if f.most == 1 && files.any({ p => p.field == f.name }) { items.clear() }
+        for i in 0..files.len() {
+            let part = files[i]
+            if part.field != f.name { continue }
+            if file_type(f, part.name, part.data).is_empty() {
+                errors.insert(f.name.clone(), "Check the file type, contents and size. Choose the file again.")
+            }
+            items.push(Attachment { key: keys[i].clone(), name: part.name.clone() })
+        }
+        if items.len() > f.most { errors.insert(f.name.clone(), "Keep at most ${f.most}.") }
+        input.insert(f.name.clone(),if items.is_empty() { "" } else { std.json.encode(items) })
+    }
+    if !errors.is_empty() { return edit_page(app,r,s,row,form_input(r.fields,input,""),errors)? }
+    if !files.is_empty() && !params.contains("@rows") {
+        if !private_folder(app.uploads) { fail .Io }
+        for i in 0..files.len() {
+            let path = std.path.join(app.uploads,keys[i])
+            if std.sys.Fs.exists(path) ?? { fail .Io } { fail .Io }
+            let _ = sql"insert into panel_uploads (token, resource, field) values (${keys[i]}, ${r.slug}, ${files[i].field})".exec() ?? { fail .Io }
+            let staging = std.sys.AtomicFile.create(path,0o600) ?? { fail .Io }
+            staging.write_all(files[i].data) catch {
+                _ => {
+                    std.sys.AtomicFile.abort(move staging)
+                    fail .Io
+                },
+            }
+            std.sys.AtomicFile.commit_durable(move staging,.Ordered) catch { _ => fail .Io }
+        }
+    }
+    write_row(mut app,r,s,row,input,if creating { "created" } else { "saved" },if creating { .Create } else { .Edit })?
+}
+
+priv fn download_upload(app: Application, r: Resource, s: Session, row: marrow.Record, key: str, preview: bool)
+    -> http.Response needs { std.sys.Fs } {
+    let missing = http.Response.status(404)
+    if !upload_key(key) || !r.can(s,.View,row) || !private_folder(app.uploads) { return missing }
+    let state = form_state(r.fields,row.values,false)
+    for f in r.fields {
+        if !f.upload() || !field_active(f,state) { continue }
+        for item in attachments(row.values.get(f.name) ?? "") {
+            if item.key != key { continue }
+            let path = std.path.join(app.uploads,key)
+            let stat = std.sys.Fs.lstat(path) ?? { return missing }
+            if !(stat.kind is .File) || stat.len > f.file_bytes || (stat.mode & 0o077) != 0 { return missing }
+            let data = std.sys.Fs.read(path) ?? { return missing }
+            let mime = file_type(f,item.name,data)
+            if mime.is_empty() { return missing }
+            let disposition = if preview && mime.starts_with("image/") { "inline" } else { "attachment" }
+            let header = "$disposition; filename=\"download\"; filename*=UTF-8''"
+            std.url.encode_component(mut header,item.name)
+            return http.Response.bytes(200, data).with_content_type(mime).with_header("Content-Disposition",header)
+                .with_header("X-Content-Type-Options","nosniff")
+        }
+    }
+    missing
+}

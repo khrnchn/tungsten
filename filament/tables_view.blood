@@ -81,7 +81,7 @@ priv fn table_toolbar(cols: Vec<Column>, page: TableSelection, base: str, access
         start.push("<div class=\"fi-ta-actions fi-align-start fi-wrapped\" data-bulk data-sync=\"bulk\">$buttons</div>")
     }
     if access.exportable {
-        start.push("<a class=\"${btn("gray")}\" data-sync=\"export\" href=\"${table_query("$base/export", page, 1, page.sort, page.descending)}\" download>Export CSV</a>")
+        start.push("<a class=\"${btn("gray")}\" data-sync=\"export\" href=\"${table_query("$base/export/options", page, 1, page.sort, page.descending)}\">Export</a>")
     }
     let groups = ""
     let search = false
@@ -176,7 +176,9 @@ priv fn table_row(
         let align = if c.is_numeric { " fi-align-end" } else { "" }
         let detail = if c.detail_key.is_empty() { "" } else { row.values.get(c.detail_key) ?? "" }
         html.push("<td class=\"fi-ta-cell fi-ta-cell-${esc(c.name)}$align\">")
-        if writable && inline_field(c, fields, stored) is .Some(f) {
+        if fields.find_index({ f => f.name == c.name && f.upload() }) is .Some(index) {
+            html.push("<div class=\"fi-ta-col\">${upload_links(fields[index],table_stored(row,c.name),path)}</div></td>")
+        } else if writable && inline_field(c, fields, stored) is .Some(f) {
             let id = "cell-${row.id}-${esc(c.name)}"
             html.push("<div class=\"fi-ta-col\">${inline_control(c, f, id, row, detail)}</div></td>")
             forms.push("<form id=\"$id\" method=\"post\" action=\"$path/cell/${esc(c.name)}\">$hidden_inputs${hidden("revision", "${row.revision}")}</form>")

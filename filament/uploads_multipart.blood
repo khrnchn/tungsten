@@ -1,0 +1,148 @@
+namespace filament
+
+const FORM_BYTES: u64 = 4_194_304
+const FILE_BYTES: u64 = 2_097_152
+
+priv struct FilePart {
+    field: str
+    name: str
+    data: Vec<u8>
+}
+
+priv struct Submission {
+    params: Map<str,str> = []
+    files: Vec<FilePart> = []
+}
+
+priv struct FormError {
+    message: str
+    status: u16 = 400
+}
+
+// Accept the browser's quoted parameters, including escaped quotes. A semicolon
+// inside a quoted name is data. A repeated or unknown parameter is an error.
+priv fn disposition(line: str) -> (str, Option<str>) fails { FormError } {
+    let bad = FormError { message: "Invalid form-data disposition." }
+    let end = line.find(";") ?? { fail bad }
+    if !std.text.eq_ignore_ascii_case(line[0..end].clone().trim(), "form-data") { fail bad }
+    let name = ""
+    let file: Option<str> = .None
+    let i = end
+    while i < line.len() {
+        if line.byte(i) != ';' { fail bad }
+        i += 1
+        let eq = line.find_from("=", i) ?? { fail bad }
+        let key = std.text.ascii_lower_str(line[i..eq].clone().trim())
+        i = eq + 1
+        if i == line.len() || line.byte(i) != '"' { fail bad }
+        i += 1
+        let value = std.bytes.Bytes.new()
+        while i < line.len() && line.byte(i) != '"' {
+            if line.byte(i) == '\\' {
+                i += 1
+                if i == line.len() || (line.byte(i) != '"' && line.byte(i) != '\\') { fail bad }
+            }
+            value.push_byte(line.byte(i))
+            i += 1
+        }
+        if i == line.len() { fail bad }
+        i += 1
+        let text = value.to_str() ?? { fail bad }
+        if key == "name" && name.is_empty() {
+            if text.is_empty() || text.len() > 128 { fail FormError { message: "Invalid field name." } }
+            name = text
+        } else if key == "filename" && file.is_none() {
+            if text.len() > 255 || text.contains("/") || text.contains("\\") || text is "." | ".." {
+                fail FormError { message: "Use a filename without a path, up to 255 bytes." }
+            }
+            file = .Some(text.replace("%22", "\""))
+        } else { fail bad }
+    }
+    if name.is_empty() { fail bad }
+    (name, file)
+}
+
+priv fn multipart(content: str, body: [u8]) -> Submission fails { FormError } {
+    let large = FormError { message: "Use up to 256 parts, 16 files, 2 MiB per file and 4 MiB total.", status: 413 }
+    if body.len() > FORM_BYTES || content.len() > 256 { fail large }
+    let bad = FormError { message: "Missing or invalid multipart boundary." }
+    for ch in content.chars() { if ch < 32 || ch >= 127 { fail bad } }
+    let pieces = content.split(";")
+    if pieces.len() != 2 || !std.text.eq_ignore_ascii_case(pieces[0].trim(), "multipart/form-data") { fail bad }
+    let pair = pieces[1].trim()
+    let eq = pair.find("=") ?? { fail bad }
+    if !std.text.eq_ignore_ascii_case(pair[0..eq], "boundary") { fail bad }
+    let token = pair[eq+1..].clone()
+    let quoted = token.len() >= 2 && token.starts_with("\"") && token.ends_with("\"")
+    if quoted { token = token[1..token.len()-1].clone() }
+    if token.is_empty() || token.len() > 70 || token.ends_with(" ") { fail bad }
+    for i in 0..token.len() {
+        let b = token.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '+' || b == 39 { continue }
+        if quoted && (b == ' ' || b == '(' || b == ')' || b == ',' || b == '/' || b == ':' || b == '=' || b == '?') { continue }
+        fail bad
+    }
+    let marker = std.bytes.of_str("\r\n--$token")
+    if !std.bytes.starts_with(body, marker[2..]) { fail bad }
+    let at = marker.len() - 2
+    let form = Submission {}
+    let seen: Set<str> = Set.new()
+    let count: u64 = 0
+    loop {
+        if std.bytes.starts_with(body[at..], "--") {
+            if count == 0 || (at+2 != body.len() && !std.bytes.eq(body[at+2..], "\r\n")) { fail bad }
+            return form
+        }
+        if !std.bytes.starts_with(body[at..], "\r\n") { fail bad }
+        at += 2
+        count += 1
+        if count > 256 { fail large }
+        let limit = std.num.min(body.len(), at + 2052)
+        let stop = std.bytes.find(body, at, limit, "\r\n\r\n")
+        let invalid = FormError { message: "Missing, oversized or malformed part headers." }
+        if stop == limit { fail invalid }
+        let headers = std.text.from_utf8_slice(body[at..stop]) ?? { fail invalid }
+        let field = ""
+        let file: Option<str> = .None
+        let typed = false
+        for line in headers.split("\r\n") {
+            for c in line.chars() { if c < 32 || c == 127 { fail invalid } }
+            let colon = line.find(":") ?? { fail invalid }
+            let value = line[colon+1..].clone().trim()
+            let key = std.text.ascii_lower_str(line[0..colon].clone())
+            if key == "content-disposition" && field.is_empty() {
+                let (name, filename) = disposition(value)?
+                field = name
+                file = filename
+            } else if key == "content-type" && !typed && value.len() <= 128 {
+                let mime = value.split("/")
+                if mime.len() != 2 || mime[0].is_empty() || mime[1].is_empty() { fail invalid }
+                let symbols = std.bytes.ByteSet.of("!#$$%&'*+-.^_`|~/")
+                for i in 0..value.len() {
+                    if !std.text.is_ascii_alnum(value.byte(i)) && !symbols.contains(value.byte(i)) { fail invalid }
+                }
+                typed = true
+            } else { fail invalid }
+        }
+        if field.is_empty() { fail invalid }
+        let start = stop + 4
+        let next = std.bytes.find(body, start, body.len(), marker)
+        if next == body.len() { fail FormError { message: "Missing final multipart boundary." } }
+        let data = body[start..next]
+        at = next + marker.len()
+        if file is .Some(filename) {
+            if form.params.contains(field) { fail invalid }
+            let _ = seen.insert(field.clone())
+            if filename.is_empty() && data.len() == 0 { continue }
+            if filename.is_empty() || data.len() == 0 { fail FormError { message: "Choose a nonempty file with a name." } }
+            if form.files.len() >= 16 || data.len() > FILE_BYTES { fail large }
+            form.files.push(FilePart { field, name: filename, data: data.to_vec() })
+        } else {
+            if !seen.insert(field.clone()) { fail FormError { message: "Duplicate form field." } }
+            if data.len() > 131072 { fail FormError { message: "A text field exceeds 128 KiB.", status: 413 } }
+            let value = std.text.from_utf8_slice(data) ?? { fail FormError { message: "Invalid UTF-8 in form field." } }
+            if value.contains("\0") { fail invalid }
+            form.params.insert(field, value.replace("\r\n", "\n"))
+        }
+    }
+}

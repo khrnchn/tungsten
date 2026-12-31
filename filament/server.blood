@@ -120,16 +120,17 @@ priv fn profile(gate: Gate, app: Application, who: SignedIn, s: Session, path: s
 }
 
 priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done: Vec<PasswordHash>) -> http.Response
-    needs { std.sys.Random, std.sys.Clock, sql.Db } fails { marrow.Error, HashNeeded } {
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, sql.Db } fails { marrow.Error, HashNeeded } {
     if http.unmatched_response(req) is .Some(res) { return res }
     let host = req.header("Host") ?? ""
     if host != "127.0.0.1:${gate.port}" && host != "localhost:${gate.port}" { return http.Response.status(400) }
     let post = req.method() == .Post
+    let content = req.header("Content-Type") ?? ""
+    let multipart_form = post && std.text.eq_ignore_ascii_case(content.split(";")[0].trim(),"multipart/form-data")
     if post {
         let origin = req.header("Origin") ?? ""
         if !origin.is_empty() && origin != "http://$host" { return http.Response.status(403) }
-        let content = req.header("Content-Type") ?? ""
-        if content.split(";")[0] != "application/x-www-form-urlencoded" { return http.Response.status(415) }
+        if !multipart_form && content.split(";")[0] != "application/x-www-form-urlencoded" { return http.Response.status(415) }
     }
     let path = std.text.from_utf8_slice(req.path()) ?? { return http.Response.status(400) }
     if path == "/panel.js" || path == "/filament.css" || path == "/inter.woff2" {
@@ -149,7 +150,16 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
         return file.with_header("ETag", tag).with_header("Cache-Control", "no-cache")
     }
     let raw = if post { req.body_bytes() } else { req.query() }
-    let .Some(params) = params_of(raw) else { return http.Response.status(400) }
+    let form = if multipart_form {
+        let parts = path.split("/")
+        if !path.starts_with("/admin/") || !((parts.len() == 4 && parts[3] is "create" | "import") ||
+            (parts.len() == 5 && parts[4] == "edit")) { return http.Response.status(415) }
+        multipart(content,raw) catch { e => return http.Response.text(e.status,e.message) }
+    } else {
+        if raw.len() > 131072 { return http.Response.status(413) }
+        Submission { params: params_of(raw) ?? { return http.Response.status(400) } }
+    }
+    let params = form.params
     let now = std.time.wall_ns() / 1000000000
     let agent = req.header("User-Agent") ?? ""
     let cookie = req.header("Cookie") ?? ""
@@ -213,7 +223,13 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, done
         } else if path == "/admin/users" || path.starts_with("/admin/users/") {
             users(mut app, session, path, post, params, done)?
         } else {
-            dispatch(mut app, session, path, post, params)?
+            let result = try dispatch(mut app, session, path, post, params, form.files)
+            if post && !app.uploads.is_empty() && path.split("/").get_cloned(2) is .Some(slug) && app.panel.resource(slug) is .Some(r) {
+                if (try collect_uploads(app,r)).is_err() {
+                    app.outbox.push(Notification { tone: .Warning, title: "File cleanup could not finish." })
+                }
+            }
+            result?
         }
     } catch {
         HashNeeded { password, against } => fail HashNeeded { password, against },
@@ -233,7 +249,7 @@ priv struct Runtime {
 }
 
 priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request) -> http.Response
-    needs { std.sys.Clock, sql.Db, std.sys.Random } fails { marrow.Error } {
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } fails { marrow.Error } {
     let done: Vec<PasswordHash> = []
     loop {
         let needed = try {
@@ -252,7 +268,7 @@ priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request) -> http.Respon
     }
 }
 
-priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>): http.Exchange needs { std.sys.Clock, sql.Db, std.sys.Random } {
+priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>): http.Exchange needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let id: u32 = 1
         for path in ["/", "/panel.js", "/filament.css", "/inter.woff2", "/admin"] {
@@ -306,7 +322,7 @@ priv layer HandOver(jobs: std.sync.Sink<Job>): http.WorkerHandler {
     }
 }
 
-priv fn take_jobs(jobs: std.sync.Channel<Job>, state: std.sync.Mutex<Runtime>) needs { std.sys.Clock, sql.Db, std.sys.Random } {
+priv fn take_jobs(jobs: std.sync.Channel<Job>, state: std.sync.Mutex<Runtime>) needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
     loop {
         let Job { req, reply } = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
         let response = try answer(state, req)
@@ -317,7 +333,7 @@ priv fn take_jobs(jobs: std.sync.Channel<Job>, state: std.sync.Mutex<Runtime>) n
 
 /// Run the panel on the database in scope. This also prepares its tables.
 pub fn serve(move app: Application, setup_key: str, port: u16)
-    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client }
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     let state = std.sync.Mutex.new(Runtime { gate: Gate { setup_key: setup_key.clone(), port }, app: move app })
     defer { let _ = state.into_inner() }
@@ -325,7 +341,7 @@ pub fn serve(move app: Application, setup_key: str, port: u16)
 }
 
 priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
-    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client }
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     let pool = http.WorkerPool.new(http.WorkerConfig { workers: 2, offload: http.OffloadOptions { max_in_flight: 16 } })?
     defer pool.release()
@@ -360,7 +376,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
                 two.join_ok()
             }
             provide { http.WorkerLane.FromPool(pool), PanelServer(state, questions) } {
-                http.serve_exchange(port, http.ServeOptions { addr: http.LOOPBACK, max_conns: 64, config: http.Config { max_body: 131072 } })?
+                http.serve_exchange(port, http.ServeOptions { addr: http.LOOPBACK, max_conns: 64, config: http.Config { max_body: FORM_BYTES } })?
             }
         }
     }

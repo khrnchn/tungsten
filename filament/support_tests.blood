@@ -19,7 +19,9 @@ priv fn rows(app: Application, slug: str) -> Vec<marrow.Record> needs { sql.Db }
 /// A failed read becomes an error page, as it does in the server.
 priv fn served(mut app: Application, s: Session, path: str, post: bool, params: Map<str,str>)
     -> http.Response needs { sql.Db } {
-    dispatch(mut app, s, path, post, params) catch { e => failed_write(app.panel, s, e) }
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        dispatch(mut app, s, path, post, params) catch { e => failed_write(app.panel, s, e) }
+    }
 }
 
 /// A fresh "items" table with exactly these records, whatever they hold.

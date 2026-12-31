@@ -420,7 +420,7 @@ test "accounts, sessions and notifications are out of reach" {
 }
 
 test "a conversation ends with its session" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         let secret = "password=correct+horse+battery"

@@ -1,13 +1,13 @@
 namespace filament
 
-priv fn fetch_as(state: std.sync.Mutex<Runtime>, target: str, known: str) -> http.TestRes needs { std.sys.Clock, sql.Db, std.sys.Random } {
+priv fn fetch_as(state: std.sync.Mutex<Runtime>, target: str, known: str) -> http.TestRes needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
     let questions = std.sync.Channel.new<AssistantJob>(0)
     defer questions.release()
     provide { PanelServer(state, questions) } { http.call_exchange(http.TestReq.get(target).host("127.0.0.1:9000").header("If-None-Match", known)) }
 }
 
 test "the script is served once, checked on every use and allowed by the policy" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         let first = fetch_as(state, "/panel.js", "")
@@ -37,7 +37,7 @@ test "the script builds no HTML from text and runs no text as code" {
 }
 
 test "filters sit in one panel that counts the active ones" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let cols: Vec<Column> = [column("title", "Title").individually_searchable(), column("total", "Total").toggleable().sortable().range_filter()]
         let params: Map<str,str> = []
         let plain = render_table(sample(sample_rows())?, cols, params, "/records", "", TableAccess {}, sample_fields())?
@@ -52,7 +52,7 @@ test "filters sit in one panel that counts the active ones" {
 }
 
 test "a relation table has its own form for the page size" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let app = relation_fixture()?
         let html = panel_body(served(mut app, panel_actor("Editor"), "/admin/people/1", false, []))
         for prefix in ["cards.owner.", "cards.checker."] {
@@ -63,7 +63,7 @@ test "a relation table has its own form for the page size" {
 }
 
 test "only steps that ask first are marked for a dialog" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let app = action_fixture()?
         let html = panel_body(served(mut app, panel_actor("Administrator"), "/admin/posts/1", false, []))
         assert html.contains("href=\"/admin/posts/1/delete\" data-modal>") && !html.contains("/edit\" data-modal")

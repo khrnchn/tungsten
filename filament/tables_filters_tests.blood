@@ -66,7 +66,7 @@ test "Table links, export and indicators carry every filter" {
         let query = "filter_size.min=1&filter_due.max=2027-01-03&filter_on=1&filter_state.3=draft&filter_state.9=live&search_tags=x"
         let html = render_table(items(filter_fields(), filter_rows())?, filter_cols(), panel_values(query), "/x", "", TableAccess { exportable: true }, filter_fields())?
         let filters = "filter_size.min=1&amp;filter_due.max=2027-01-03&amp;filter_on=1&amp;filter_state.0=draft&amp;filter_state.1=live"
-        assert html.contains("href=\"/x/export?page=1&amp;search_tags=x&amp;$filters\"")
+        assert html.contains("href=\"/x/export/options?page=1&amp;search_tags=x&amp;$filters\"")
         assert html.contains("href=\"/x?page=1&amp;search_tags=x&amp;sort=name&amp;$filters\"")
         // Each badge names one filter, and its link keeps all the others.
         assert html.contains(">State: draft &amp; live<") && html.contains(">Size: from 1<") && html.contains(">Tags: x<")

@@ -3,7 +3,7 @@ namespace filament
 // Drive the real router, sign-in and session handling without a socket.
 priv struct Reply { status: u16, body: str, location: str, cookies: Vec<str> }
 
-priv fn exchange(state: std.sync.Mutex<Runtime>, method: str, target: str, cookie: str, form: str, referer: str = "") -> Reply needs { std.sys.Clock, sql.Db, std.sys.Random } {
+priv fn exchange(state: std.sync.Mutex<Runtime>, method: str, target: str, cookie: str, form: str, referer: str = "") -> Reply needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
     let req = if method == "GET" { http.TestReq.get(target) } else {
         http.TestReq.post(target).header("Content-Type", "application/x-www-form-urlencoded").body_text(form)
     }
@@ -44,7 +44,7 @@ priv fn server_fixture() -> std.sync.Mutex<Runtime> needs { sql.Db } fails { mar
 }
 
 test "a write shows one message once and keeps it in the list of its account" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         let signed = exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery")
@@ -78,7 +78,7 @@ test "a write shows one message once and keeps it in the list of its account" {
 }
 
 test "theme choice is validated, remembered and returns to a readable page" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         let me = cookie_pair(exchange(state, "POST", "/login", "", "email=administrator%40example.com&password=correct+horse+battery"), "filament_9000")
@@ -103,7 +103,7 @@ test "theme choice is validated, remembered and returns to a readable page" {
 }
 
 test "failed sign-ins do not lock out a browser that signed in before" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         let right = "email=viewer%40example.com&password=correct+horse+battery"
@@ -122,7 +122,7 @@ test "failed sign-ins do not lock out a browser that signed in before" {
 }
 
 test "an empty panel asks for its first administrator" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let state = std.sync.Mutex.new(Runtime { gate: Gate { setup_key: "setup", port: 9000 }, app: action_fixture()? })
         defer { let _ = state.into_inner() }
         assert exchange(state, "GET", "/login", "", "").body.contains("Create the first administrator")
@@ -137,7 +137,7 @@ test "an empty panel asks for its first administrator" {
 }
 
 test "the profile changes the account and only its own sessions" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         let login = "email=editor%40example.com&password=correct+horse+battery"
@@ -164,7 +164,7 @@ test "the profile changes the account and only its own sessions" {
 }
 
 test "a policy decides about each record on every route" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         state.with { mut run =>
@@ -217,7 +217,7 @@ test "a policy decides about each record on every route" {
 }
 
 test "an administrator creates, disables and changes users, and nobody else can" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         let secret = "&password=correct+horse+battery"
@@ -287,7 +287,7 @@ test "an administrator creates, disables and changes users, and nobody else can"
 }
 
 test "saving an unchanged text of several lines changes nothing" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
         state.with { mut run =>

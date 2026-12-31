@@ -757,7 +757,10 @@ async function fetchPage(url, options) {
   return { doc, status: response.status, url: response.url, redirected: response.redirected };
 }
 
-const post = (form, submitter) => ({ method: 'POST', body: new URLSearchParams(new FormData(form, submitter)) });
+const post = (form, submitter) => {
+  const data = new FormData(form, submitter);
+  return { method: 'POST', body: form.enctype === 'multipart/form-data' ? data : new URLSearchParams(data) };
+};
 
 const addressOf = url => url.split('#')[0];
 let shownAddress = addressOf(location.href);
@@ -1249,7 +1252,7 @@ document.addEventListener('submit', event => {
   } else {
     // Export answers with a file and leaves the page as it is, so it may run again.
     if (form.sent) event.preventDefault();
-    form.sent = !targetOf(form, submitter).endsWith('/export');
+    form.sent = !/\/export(\/options)?$/.test(targetOf(form, submitter));
     return;
   }
   event.preventDefault();

@@ -1,0 +1,192 @@
+namespace filament
+
+const MULTIPART_TEST: str = "multipart/form-data; boundary=\"abc\""
+
+test "uploads parse exact binary parts, browser quotes and UTF-8" {
+    let body = std.bytes.Bytes.new()
+    body.push_str("--abc\r\nContent-Disposition: form-data; name=\"x/y\"\r\n\r\none\r\ntwo\r\n")
+    body.push_str("--abc\r\nContent-Disposition: form-data; name=\"foto\"; filename=\"月; %22café%22.txt\"\r\nContent-Type: text/plain\r\n\r\n")
+    body.push_byte(255)
+    body.push_byte(0)
+    body.push_str("\r\n--abc\r\nContent-Disposition: form-data; name=\"foto\"; filename=\"a\\\"b.txt\"\r\n\r\nend\r\n--abc--\r\n")
+    let form = multipart(MULTIPART_TEST,body.view_of())?
+    assert form.params.get("x/y")? == "one\ntwo"
+    assert form.files.len() == 2 && form.files[0].name == "月; \"café\".txt"
+    assert form.files[0].data.len() == 2 && form.files[0].data[0] == 255 && form.files[0].data[1] == 0
+    assert form.files[1].name == "a\"b.txt"
+}
+
+test "uploads reject ambiguous boundaries, duplicate names, paths and malformed headers" {
+    let head = "--abc\r\nContent-Disposition: form-data; name=\"x\""
+    let end = "\r\n\r\ny\r\n--abc--"
+    let valid = "$head$end"
+    for mime in ["", "multipart/form-data", "multipart/form-data; boundary=", "multipart/form-data; boundary=abc; boundary=abc",
+        "multipart/form-data; boundary=\"abc", "multipart/form-data; boundary=abc\nxyz"] {
+        assert (try multipart(mime,valid)).is_err()
+    }
+    for body in ["", "$head", "junk$valid", "${valid}junk", valid.replace("\r\n","\n"), "$head\r\n\r\ny\r\n--abc",
+        "$head\r\n\r\na\r\n--abcX\r\n--abc--", "$head\r\n\r\n1\r\n$valid", "$head; name=\"y\"$end",
+        "$head; filename=\"../a\"$end", "$head; filename=\"a\\\\b\"$end", "$head; filename=\"a\"b\"$end",
+        "$head\r\nContent-Disposition: form-data; name=\"y\"$end", "$head\r\nContent-Transfer-Encoding: base64$end",
+        "$head\r\nContent-Type: text/plain\r\nContent-Type: image/png$end", "$head\r\n folded$end",
+        "$head; filename=\"${std.text.repeat("x",256)}\"$end", "$head\r\nX: ${std.text.repeat("x",2048)}$end",
+        "--abc\r\nContent-Disposition: form-data; name=\"${std.text.repeat("x",129)}\"$end"] {
+        assert (try multipart(MULTIPART_TEST,body)).is_err()
+    }
+    let part = "$head; filename=\"x.txt\"\r\n\r\n"
+    let empty = multipart(MULTIPART_TEST,"$head; filename=\"\"\r\n\r\n\r\n--abc--")?
+    assert empty.files.is_empty()
+    for body in ["$part${std.text.repeat("x",FILE_BYTES+1)}\r\n--abc--", "${std.text.repeat("${part}x\r\n",17)}--abc--",
+        "${std.text.repeat("$head; filename=\"\"\r\n\r\n\r\n",257)}--abc--", std.text.repeat("x",FORM_BYTES+1)] {
+        assert (try multipart(MULTIPART_TEST,body)).err().get()?.status == 413
+    }
+}
+
+test "uploads verify content, extension, image decoding, type and size" {
+    let image_field = field("logo","Logo","image")
+    let doc = field("doc","Document","file").accept(["text/plain"],5)
+    let png = image.png.encode(image.Image { w: 1, h: 1, pixels: [1,2,3,255] })?
+    assert file_type(image_field,"a.PNG",png) == "image/png"
+    assert file_type(image_field,"a.jpg",png).is_empty()
+    assert file_type(image_field,"a.png",png[0..12]).is_empty()
+    assert file_type(image_field,"a.svg","<svg/>").is_empty()
+    assert file_type(doc,"a.txt","hello") == "text/plain"
+    assert file_type(doc,"a.txt","longer").is_empty() && file_type(doc,"a.txt",png).is_empty()
+    assert file_type(field("doc","Document","file"),"a.txt","<html>unsafe").is_empty()
+    assert !fields_valid([image_field.accept(["text/plain"])])
+}
+
+test "uploads are private, policy checked, removable and collected only after the last snapshot" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = dir.join("uploads")?
+        let r = Resource {
+            slug: "notes", title: "name", singular: "Note", plural: "Notes", scope_key: "team", scope_value: "Open",
+            fields: [field("name","Name","text").required(),field("team","Team","text"),field("doc","File","file").items(0,2),field("avatar","Photo","image")],
+            columns: [column("name","Name"),column("avatar","Photo")], history_excludes: ["avatar"],
+        }
+        let app = Panel { brand: "Test", resources: [r.clone()] }.start()?
+        app.open_uploads(folder)?
+        let user = panel_actor("Administrator")
+        let viewer = panel_actor("Viewer")
+        let path = "/admin/notes"
+        let form = panel_body(dispatch(mut app,user,"$path/create",false,[])?)
+        assert form.contains("enctype=\"multipart/form-data\"") && form.contains("fi-fo-file-upload-input-ctn")
+        let doc = FilePart { field: "doc", name: "月 \"x\"<.txt", data: std.bytes.of_str("private") }
+        let photo = FilePart { field: "avatar", name: "avatar.png", data: image.png.encode(image.Image { w: 1, h: 1, pixels: [1,2,3,255] })? }
+        let values = panel_values("name=Test&team=Private")
+        assert dispatch(mut app,viewer,"$path/create",true,values,[doc.clone()])?.status == 403
+        assert dispatch(mut app,user,"$path/create",true,values,[doc.clone(),doc.clone(),doc.clone()])?.status == 422
+        collect_uploads(app,r)?
+        assert std.sys.Fs.list(folder)?.is_empty()
+        assert dispatch(mut app,user,"$path/create",true,values,[doc,photo])?.status == 303
+        let saved = rows(app,"notes")?[0]
+        let json = saved.values.get("doc")?
+        let item = attachments(json)[0]
+        let avatar = attachments(saved.values.get("avatar")?)[0]
+        let file = "$folder/${item.key}"
+        assert upload_key(item.key) && !json.contains("private") && std.sys.Fs.read_text(file)? == "private"
+        assert (std.sys.Fs.stat(file)?.mode & 0o777) == 0o600
+        assert (std.sys.Fs.stat(folder)?.mode & 0o777) == 0o700
+        let url = "$path/1/files/${item.key}"
+        let show = panel_body(dispatch(mut app,user,"$path/1",false,[])?)
+        assert show.contains("月 &quot;x&quot;&lt;.txt") && show.contains("${avatar.key}?preview=1")
+        assert dispatch(mut app,viewer,url,false,[])?.status == 404
+        let res = dispatch(mut app,user,url,false,panel_values("preview=1"))?
+        assert res.status == 200 && res.header("X-Content-Type-Options") == .Some("nosniff")
+        assert (res.header("Content-Disposition") ?? "").starts_with("attachment; filename=\"download\"; filename*=UTF-8''%")
+        let preview = dispatch(mut app,user,"$path/1/files/${avatar.key}",false,panel_values("preview=1"))?
+        assert (preview.header("Content-Disposition") ?? "").starts_with("inline;")
+        assert dispatch(mut app,user,"$path/1/edit",true,panel_values("revision=1&doc=forged"))?.status == 400
+        assert dispatch(mut app,user,"$path/1/edit",true,panel_values("revision=1&name=Test&team=Private&remove.doc.${item.key}=1&remove.avatar.${avatar.key}=1"))?.status == 303
+        let other = "$folder/${std.text.repeat("a",48)}"
+        std.sys.write_text(other,"unrelated")?
+        collect_uploads(app,r)?
+        assert !std.sys.Fs.exists("$folder/${avatar.key}")? && std.sys.Fs.exists(file)?
+        assert dispatch(mut app,user,url,false,[])?.status == 404
+        app.schema.trash("notes",rows(app,"notes")?)?
+        collect_uploads(app,r)?
+        assert std.sys.Fs.exists(file)?
+        app.schema.delete("notes",app.schema.query("notes").with_trashed().get()?)?
+        collect_uploads(app,r)?
+        assert !std.sys.Fs.exists(file)? && std.sys.Fs.read_text(other)? == "unrelated"
+    }
+}
+
+test "uploads pass through the router with origin, login, CSRF and revision checks" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = dir.join("private")?
+        let app = Panel { brand: "Test", resources: [Resource {
+            slug: "notes", title: "name", singular: "Note", plural: "Notes",
+            fields: [field("name","Name","text").required(),field("doc","File","file")],
+            columns: [column("name","Name")],
+        }] }.start()?
+        app.open_uploads(folder)?
+        let hash = password_hash(OWNER_PASSWORD, "$$argon2id$$v=19$$m=19456,t=2,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$")?
+        let _ = app.accounts.schema.save("panel_accounts", 0, 0, marrow.values([
+            ("name","Editor"),("email","editor@example.com"),("role","Editor"),("password",hash),
+        ]))?
+        let state = std.sync.Mutex.new(Runtime { gate: Gate { setup_key: "", port: 9000 }, app })
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state,"POST","/login","","email=editor%40example.com&password=correct+horse+battery"),"filament_9000")
+        let csrf = csrf_of(exchange(state,"GET","/admin/notes/create",me,"").body)
+        let head = "--abc\r\nContent-Disposition: form-data; name="
+        let body = "$head\"csrf\"\r\n\r\n$csrf\r\n$head\"name\"\r\n\r\nOne\r\n$head\"doc\"; filename=\"notes.txt\"\r\nContent-Type: application/octet-stream\r\n\r\ndata\r\n--abc--\r\n"
+        let req = http.TestReq.post("/admin/notes/create").host("127.0.0.1:9000").header("Content-Type",MULTIPART_TEST)
+        assert upload_request(state,req.clone().body_text(body)).status == 303
+        let signed = req.header("Cookie",me)
+        assert upload_request(state,signed.clone().header("Origin","https://example.org").body_text(body)).status == 403
+        assert upload_request(state,signed.clone().body_text(body.replace(csrf,"invalid"))).status == 403
+        assert upload_request(state,signed.clone().body_text(body.replace("--abc--","broken"))).status == 400
+        assert upload_request(state,signed.clone().body_text(body.replace("One",""))).status == 422
+        assert std.sys.Fs.list(folder)?.is_empty()
+        assert upload_request(state,signed.body_text(body)).status == 303
+        let key = std.sys.Fs.list(folder)?[0].name
+        let get = http.TestReq.get("/admin/notes/1/files/$key").host("127.0.0.1:9000")
+        assert upload_request(state,get.clone()).status == 303
+        let download = upload_request(state,get.header("Cookie",me))
+        assert download.status == 200 && download.body_text()? == "data"
+        assert download.header("X-Content-Type-Options") == .Some("nosniff")
+        let edit = http.TestReq.post("/admin/notes/1/edit").host("127.0.0.1:9000").header("Content-Type",MULTIPART_TEST).header("Cookie",me)
+        assert upload_request(state,edit.body_text(body)).status == 409
+        assert std.sys.Fs.list(folder)?.len() == 1
+    }
+}
+
+priv fn upload_request(state: std.sync.Mutex<Runtime>, move req: http.TestReq) -> http.TestRes
+    needs { std.sys.Fs, std.sys.Clock, sql.Db, std.sys.Random } {
+    let questions = std.sync.Channel.new<AssistantJob>(0)
+    defer questions.release()
+    provide { PanelServer(state, questions) } { http.call_exchange(req) }
+}
+
+test "uploads never serve a symlink or content changed after the save" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let r = Resource {
+            slug: "files", title: "name", singular: "File", plural: "Files",
+            fields: [field("name","Name","text"), field("doc","Document","file")], columns: [],
+        }
+        let app = Panel { brand: "Test", resources: [r.clone()] }.start()?
+        app.open_uploads(dir.join("files")?)?
+        let user = panel_actor("Administrator")
+        let part = FilePart { field: "doc", name: "safe.txt", data: std.bytes.of_str("safe") }
+        assert dispatch(mut app,user,"/admin/files/create",true,panel_values("name=One"),[part])?.status == 303
+        let row = rows(app,"files")?[0]
+        let key = attachments(row.values.get("doc")?)[0].key
+        let target = "${app.uploads}/$key"
+        std.sys.write_text(target,"<svg>")?
+        assert download_upload(app,r,user,row,key,true).status == 404
+        let other = dir.join("other.txt")?
+        std.sys.Fs.rename(target,other)?
+        std.sys.Fs.symlink(other,target)?
+        assert download_upload(app,r,user,row,key,false).status == 404
+        app.schema.delete("files",[row.clone()])?
+        collect_uploads(app,r)?
+        assert std.sys.Fs.lstat(target)?.kind is .Symlink && std.sys.Fs.read_text(other)? == "<svg>"
+    }
+}

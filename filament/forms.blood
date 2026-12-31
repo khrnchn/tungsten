@@ -41,11 +41,14 @@ pub struct Field {
     pub folding: str = ""
     pub page: str = ""
     pub distinct: bool = false
+    pub media: Vec<str> = []
+    pub file_bytes: u64 = FILE_BYTES
+    priv file_path: str = ""
 }
 
 /// Kinds: text, textarea, markdown, email, url, tel, number, range, password,
 /// date, time, datetime-local, color, checkbox, toggle, select, radio, buttons,
-/// checkboxes, tags, keyvalue, repeater and hidden. Any other kind is plain text.
+/// checkboxes, tags, keyvalue, repeater, file, image and hidden. Any other kind is plain text.
 pub fn field(name: str, label: str, kind: str) -> Field {
     let grouped = kind == "keyvalue" || kind == "repeater"
     let children: Vec<Field> = []
@@ -57,7 +60,7 @@ pub fn field(name: str, label: str, kind: str) -> Field {
         name: name.clone(), label: label.clone(), kind: kind.clone(), children,
         wide: grouped || kind == "textarea" || kind == "markdown",
         // A submission holds at most 256 values, so rows need a ceiling.
-        most: if grouped { 20 } else { 0 },
+        most: if grouped { 20 } else if kind is "file" | "image" { 1 } else { 0 },
     }
 }
 
@@ -227,6 +230,7 @@ priv fn rows_of(value: str) -> Vec<Map<str, str>> {
 /// Reject schemas whose rules could never run or whose rows cannot be stored.
 pub fn fields_valid(fields: Vec<Field>) -> bool {
     for f in fields {
+        if f.upload() && !upload_valid(f) { return false }
         if !(f.charset is "" | "alpha" | "alphanumeric" | "slug" | "digits" | "lowercase" | "uppercase") { return false }
         if f.most > 0 && f.fewest > f.most { return false }
         for other in fields {
@@ -249,7 +253,7 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
         let names: Set<str> = Set.new()
         for child in f.children {
             if !identifier(child.name) || !names.insert(child.name.clone()) { return false }
-            if child.multi() || child.locked || !child.saved || !child.children.is_empty() { return false }
+            if child.upload() || child.multi() || child.locked || !child.saved || !child.children.is_empty() { return false }
             if !child.heading.is_empty() || !child.page.is_empty() { return false }
             if child.kind is "tags" | "hidden" | "password" | "repeater" | "keyvalue" { return false }
         }
@@ -429,6 +433,14 @@ priv fn web_address(value: str) -> bool {
 }
 
 priv fn field_error(f: Field, value: str) -> str {
+    if f.upload() {
+        let count = attachments(value).len()
+        if count == 0 && !value.is_empty() { return "Choose the file again." }
+        if count == 0 && f.mandatory { return "${f.label} is required." }
+        if count < f.fewest { return "Add at least ${f.fewest}." }
+        if count > f.most { return "Keep at most ${f.most}." }
+        return ""
+    }
     if value.is_empty() || (f.boolean() && value == "0") {
         return if f.mandatory { "${f.label} is required." } else { "" }
     }
@@ -585,6 +597,10 @@ priv fn render_choice(f: Field, id: str, name: str, attrs: str, value: str) -> s
 
 priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> str {
     let attrs = field_attrs(f, id, error)
+    if f.upload() {
+        if !value.is_empty() { attrs = field_attrs(Field { mandatory: false, ..f.clone() }, id, error) }
+        return upload_control(f,id,name,value,!error.is_empty(),attrs)
+    }
     if f.multi() || f.single_choice() { return render_choice(f, id, name, attrs, value) }
     if f.boolean() {
         let checked = if value == "1" { " checked" } else { "" }
@@ -760,7 +776,7 @@ priv fn render_cells(fields: Vec<Field>, input: Map<str, str>, errors: Map<str, 
             }
         } else {
             control = render_control(f, id, name, value, error)
-            boxed = !f.boolean() && f.kind != "range" && (f.kind == "select" || !grouped)
+            boxed = !f.upload() && !f.boolean() && f.kind != "range" && (f.kind == "select" || !grouped)
         }
         if boxed || !f.before_text.is_empty() || !f.after_text.is_empty() {
             let state_class = "${if f.locked { " fi-disabled" } else { "" }}${if error.is_empty() { "" } else { " fi-invalid" }}"
@@ -898,6 +914,7 @@ priv fn badge(label: str) -> str {
 priv fn entry_text(f: Field, value: str) -> str {
     let nothing = "<p class=\"fi-in-placeholder\">-</p>"
     if value.is_empty() { return nothing }
+    if f.upload() { return upload_links(f,value,f.file_path) }
     if f.boolean() {
         return if value == "1" { "<div class=\"fi-in-icon\">${icon("o-check-circle", "lg", "fi-color fi-color-success fi-text-color-600 dark:fi-text-color-600")}<span class=\"fi-sr-only\">Yes</span></div>" }
             else { "<div class=\"fi-in-icon\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-text-color-500 dark:fi-text-color-600")}<span class=\"fi-sr-only\">No</span></div>" }

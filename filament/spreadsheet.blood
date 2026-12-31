@@ -1,0 +1,105 @@
+namespace filament
+
+const EXCEL_TYPE: str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+const SHEET_NS: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+const DOC_RELS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+const ZIP_RELS: str = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+priv fn sheet_name(title: str) -> str {
+    let name = ""
+    let units: u64 = 0
+    for c in title.trim().chars() {
+        if c < 32 || c == 0xfffe || c == 0xffff || c == 39 || c == '/' || c == '\\' ||
+            c == '[' || c == ']' || c == ':' || c == '*' || c == '?' { continue }
+        units += if c > 65535 { 2 } else { 1 }
+        if units > 31 { break }
+        std.text.push_char(mut name, c)
+    }
+    name = name.trim()
+    if name.is_empty() || std.text.eq_ignore_ascii_case(name, "History") { return "Records" }
+    name
+}
+
+priv fn cell_column(index: u64) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let text = ""
+    let n = index + 1
+    while n > 0 {
+        let i = (n - 1) % 26
+        text = "${letters[i..i+1]}$text"
+        n = (n - 1) / 26
+    }
+    text
+}
+
+priv fn workbook(title: str, cols: Vec<Column>, fields: Vec<Field>, rows: Vec<marrow.Record>) -> Vec<u8> fails { zip.Error } {
+    if cols.is_empty() || cols.len() > 16384 || rows.len() >= 1048576 { fail .Malformed }
+    let book = zip.Archive.new()
+    let types = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+    book.put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">
+        <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>
+        <Default Extension=\"xml\" ContentType=\"application/xml\"/>
+        <Override PartName=\"/xl/workbook.xml\" ContentType=\"$types.sheet.main+xml\"/>
+        <Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"$types.worksheet+xml\"/>
+        <Override PartName=\"/xl/styles.xml\" ContentType=\"$types.styles+xml\"/></Types>", .Deflated)?
+    book.put("_rels/.rels", "<Relationships xmlns=\"$ZIP_RELS\"><Relationship Id=\"rId1\" Type=\"$DOC_RELS/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>", .Deflated)?
+    book.put("xl/workbook.xml", "<workbook xmlns=\"$SHEET_NS\" xmlns:r=\"$DOC_RELS\"><sheets><sheet name=\"${esc(sheet_name(title))}\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>", .Deflated)?
+    book.put("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"$ZIP_RELS\">
+        <Relationship Id=\"rId1\" Type=\"$DOC_RELS/worksheet\" Target=\"worksheets/sheet1.xml\"/>
+        <Relationship Id=\"rId2\" Type=\"$DOC_RELS/styles\" Target=\"styles.xml\"/></Relationships>", .Deflated)?
+    book.put("xl/styles.xml", "<styleSheet xmlns=\"$SHEET_NS\">
+        <fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>
+        <fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>
+        <borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\"/></cellStyleXfs>
+        <cellXfs count=\"2\"><xf numFmtId=\"0\" xfId=\"0\"/><xf numFmtId=\"14\" xfId=\"0\" applyNumberFormat=\"1\"/></cellXfs>
+        <cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>", .Deflated)?
+
+    let sheet = std.bytes.Bytes.new()
+    sheet.push_str("<worksheet xmlns=\"$SHEET_NS\"><sheetData>")
+    let kinds: Vec<str> = []
+    let letters: Vec<str> = []
+    for c in cols {
+        let kind = ""
+        for f in fields { if f.name == c.name { kind = f.kind.clone() } }
+        kinds.push(kind)
+        letters.push(cell_column(letters.len()))
+    }
+    for i in 0..=rows.len() {
+        sheet.push_str("<row r=\"${i+1}\">")
+        for j in 0..cols.len() {
+            let c = cols[j]
+            let ref = "${letters[j]}${i+1}"
+            let text = if i == 0 { c.label.clone() } else { table_text(c, rows[i-1]) }
+            if i > 0 && !text.is_empty() {
+                if (c.as_boolean || kinds[j] is "toggle" | "checkbox") && text is "1" | "0" {
+                    sheet.push_str("<c r=\"$ref\" t=\"b\"><v>$text</v></c>")
+                    continue
+                }
+                if (c.is_numeric || kinds[j] is "number" | "range") && (try decimal.Decimal.parse_exact(text)).ok() is .Some(number) {
+                    sheet.push_str("<c r=\"$ref\" t=\"n\"><v>$number</v></c>")
+                    continue
+                }
+                if (kinds[j] == "date" || !c.date_format.is_empty()) && (try std.time.parse_date(text)).ok() is .Some(day) {
+                    // Excel counts a fictitious 29 February 1900.
+                    let serial = std.time.days_from_civil(day) + 25569
+                    if serial >= 2 && serial <= 2958465 {
+                        sheet.push_str("<c r=\"$ref\" s=\"1\"><v>${if serial < 61 { serial - 1 } else { serial }}</v></c>")
+                        continue
+                    }
+                }
+            }
+            let units: u64 = 0
+            for ch in text.chars() {
+                units += if ch > 65535 { 2 } else { 1 }
+                if units > 32767 || ch == 0xfffe || ch == 0xffff || (ch < 32 && ch != 9 && ch != 10 && ch != 13) { fail .Malformed }
+            }
+            sheet.push_str("<c r=\"$ref\" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
+            xml.escape_text(mut sheet, text)
+            sheet.push_str("</t></is></c>")
+        }
+        sheet.push_str("</row>")
+    }
+    sheet.push_str("</sheetData></worksheet>")
+    book.put("xl/worksheets/sheet1.xml", sheet.view_of(), .Deflated)?
+    book.to_bytes()
+}

@@ -177,7 +177,7 @@ test "CSV selection includes later pages, respects filters and excludes private 
         assert !download.contains("Secret")
         assert !download.contains("internal")
         let allowed = render_table(sample(rows)?, sample_cols(), params, "/admin/posts", "csrf", TableAccess { exportable: true })?
-        assert allowed.contains("/admin/posts/export?page=1&amp;per_page=5&amp;sort=total&amp;filter_status=draft")
+        assert allowed.contains("/admin/posts/export/options?page=1&amp;per_page=5&amp;sort=total&amp;filter_status=draft")
         let denied = render_table(sample(rows)?, sample_cols(), params, "/admin/posts", "csrf", TableAccess {})?
         assert !denied.contains("/export")
     }

@@ -1,0 +1,56 @@
+namespace filament
+
+priv fn export_page(app: Application, r: Resource, s: Session, params: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
+    if !r.offers(s, .Export) { return denied(app.panel,s) }
+    let fields = schema(app,r,s)?
+    let submitted = params.contains("format")
+    let view = if submitted { params_of(std.bytes.of_str(params.get("view") ?? "")) ?? { return http.Response.status(400) } } else { params.clone() }
+    let state = table_state(r.columns,fields,view)
+    let names: Vec<str> = []
+    let labels: Vec<str> = []
+    for c in r.columns {
+        if state.hidden.contains(c.name) { continue }
+        names.push(c.name.clone())
+        labels.push(c.label.clone())
+    }
+    let format = params.get("format") ?? "csv"
+    if format != "csv" && format != "xlsx" { return http.Response.status(400) }
+    let selected: Vec<Column> = []
+    let inputs: Vec<Field> = [field("format","Format","select").required().options(["csv","xlsx"]).option_labels(["CSV","Excel (.xlsx)"]).full()]
+    let values: Map<str,str> = []
+    values.insert("format",format.clone())
+    let errors: Map<str,str> = []
+    let used: Set<str> = Set.new()
+    for i in 0..names.len() {
+        let slot = "column.$i"
+        let key = if submitted { params.get(slot) ?? "" } else { names[i].clone() }
+        inputs.push(field(slot,"Column ${i+1}","select").options(names).option_labels(labels).placeholder("Skip"))
+        values.insert(slot.clone(), key.clone())
+        if key.is_empty() { continue }
+        if !names.contains(key) || !used.insert(key.clone()) {
+            errors.insert(slot, "Choose a visible column only once.")
+            continue
+        }
+        for c in r.columns { if c.name == key { selected.push(c.clone()) } }
+    }
+    if submitted && errors.is_empty() && !selected.is_empty() {
+        // A column omitted from the download may still filter or sort the list.
+        let query = visible(app,r,s)
+        let rows = labelled(query,fields,table_matches(query,r.columns,state).get()?)
+        let file = if format == "csv" {
+            http.Response.text(200, csv_rows(selected,rows)).with_content_type("text/csv; charset=utf-8")
+        } else {
+            let bytes = workbook(r.plural,selected,fields,rows) ?? { return problem(app.panel,s,422,"These records exceed Excel's limits.") }
+            http.Response.bytes(200, bytes).with_content_type(EXCEL_TYPE)
+        }
+        return file.with_header("Content-Disposition", "attachment; filename=\"${r.slug}.$format\"")
+    }
+    let url = table_url(r.base(),state,state.page,state.sort,state.descending)
+    let query = url[r.base().len()+1..].clone()
+    let form = "<form class=\"fi-sc-form\" method=\"get\" action=\"${r.base()}/export/options\">${hidden("view",query)}"
+    if selected.is_empty() { form.push(alert("Choose at least one column.")) }
+    form.push(page_section("Columns", "Choose the order or skip a column. All matching records are included.", "", render_fields(inputs,values,errors)))
+    form.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Download</button><a class=\"${btn("gray")}\" href=\"${esc(url)}\">Cancel</a></div></div></form>")
+    page(if submitted { 422 } else { 200 }, shell(app.panel,s,r.slug,"Export ${r.plural}","",form))
+}

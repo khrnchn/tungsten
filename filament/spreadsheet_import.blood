@@ -1,0 +1,156 @@
+namespace filament
+
+priv fn sheet_attr(t: xml.Token, data: [u8], name: str) -> str {
+    if t.attr(data, name) is .Some(a) { return a.value(data) }
+    ""
+}
+
+// Read a single conventional worksheet. Only the named parts are inflated,
+// never extracted to disk. Convert into the same guarded CSV the preview uses.
+priv fn read_workbook(bytes: [u8]) -> str fails { FormError } {
+    let limits = zip.Options {
+        max_entries: 64, max_archive_bytes: FILE_BYTES, max_entry_bytes: 2097152,
+        max_inflated_bytes: 4194304, max_inflate_bytes: 2097152,
+    }
+    let bad = FormError { message: "Choose a valid single-sheet Excel workbook without formulas." }
+    let large = FormError { message: "The workbook exceeds the import limits.", status: 413 }
+    let book = zip.Archive.from_bytes_with(bytes, limits) ?? { fail bad }
+    let shared: Vec<str> = []
+    let formats: Vec<bool> = []
+    let dates: Set<str> = Set.new()
+    let out = std.bytes.Bytes.new()
+    let width: u64 = 0
+    let rows: u64 = 0
+    let expanded: u64 = 0
+    let sheets: u64 = 0
+    let paths = ["workbook.xml", "styles.xml", "sharedStrings.xml", "worksheets/sheet1.xml"]
+    let roots = ["workbook", "styleSheet", "sst", "worksheet"]
+    for index in 0..paths.len() {
+        let path = "xl/${paths[index]}"
+        if (index == 1 || index == 2) && book.find(path).is_none() { continue }
+        let data = book.bytes(path, limits) ?? { fail bad }
+        let scanner = xml.Scanner.with_options(xml.Options { max_token_bytes: 131072, max_attributes: 64, max_buffer_bytes: 2097152 })
+        scanner.try_push(data) catch { _ => fail large }
+        scanner.finish()
+        let stack: Vec<str> = []
+        let root = false
+        let row: Vec<str> = []
+        let kind = ""
+        let style = ""
+        let value = ""
+        let number: u64 = 0
+        loop {
+            let step = scanner.next() ?? { fail bad }
+            if step is .Eof { break }
+            let .Token { token: t } = step else { fail bad }
+            let parent = if stack.is_empty() { "" } else { stack[stack.len()-1].clone() }
+            if t.kind is .Text | .Cdata {
+                if parent == "t" || parent == "v" {
+                    if t.kind is .Cdata { fail bad }
+                    value.push(xml.decode(t.content(data)))
+                    if value.len() > IMPORT_BYTES { fail large }
+                }
+                continue
+            }
+            if t.kind is .Pi | .Comment { continue }
+            if t.kind is .Declaration { fail bad }
+            if t.name_end - t.name_start > 128 { fail large }
+            let tag = std.text.from_utf8_slice(t.local(data)) ?? { fail bad }
+            if t.kind is .StartTag | .EmptyTag {
+                if stack.is_empty() {
+                    if root || tag != roots[index] { fail bad }
+                    root = true
+                }
+                if stack.len() >= 32 { fail large }
+                if index == 0 {
+                    if tag == "sheet" { sheets += 1 }
+                    if tag == "workbookPr" && sheet_attr(t,data,"date1904") is "1" | "true" { fail bad }
+                } else if index == 1 {
+                    let id = sheet_attr(t, data, "numFmtId")
+                    if tag == "numFmt" && std.text.ascii_lower_str(sheet_attr(t,data,"formatCode")) is "yyyy-mm-dd" | "mm/dd/yyyy" | "dd/mm/yyyy" {
+                        let _ = dates.insert(id.clone())
+                    }
+                    if tag == "xf" && parent == "cellXfs" {
+                        if formats.len() >= 4096 { fail large }
+                        formats.push(dates.contains(id) || id is "14" | "15" | "16" | "17")
+                    }
+                } else if index == 2 && tag == "si" {
+                    if parent != "sst" { fail bad }
+                    value = ""
+                } else if index == 3 {
+                    if tag == "f" { fail bad }
+                    if tag == "row" {
+                        if parent != "sheetData" { fail bad }
+                        if rows >= IMPORT_ROWS + 1 { fail large }
+                        row.clear()
+                        let r = sheet_attr(t,data,"r")
+                        let next = if r.is_empty() { number + 1 } else { std.num.parse_u64(r) ?? { fail bad } }
+                        if next <= number || next > 1048576 { fail bad }
+                        number = next
+                    }
+                    if tag == "c" {
+                        if parent != "row" { fail bad }
+                        kind = sheet_attr(t,data,"t")
+                        style = sheet_attr(t,data,"s")
+                        value = ""
+                        let ref = sheet_attr(t,data,"r")
+                        if !ref.is_empty() {
+                            if ref.len() > 10 { fail bad }
+                            while row.len() < IMPORT_COLUMNS && ref != "${cell_column(row.len())}$number" { row.push("") }
+                        }
+                        if row.len() >= IMPORT_COLUMNS { fail large }
+                    }
+                }
+                if t.kind is .StartTag {
+                    stack.push(tag)
+                    continue
+                }
+            } else if (stack.pop() ?? "") != tag { fail bad }
+
+            if index == 2 && tag == "si" {
+                if shared.len() >= (IMPORT_ROWS+1)*IMPORT_COLUMNS { fail large }
+                shared.push(value.clone())
+            }
+            if index != 3 { continue }
+            if tag == "c" {
+                if kind == "s" {
+                    let i = std.num.parse_u64(value) ?? { fail bad }
+                    value = shared.get_cloned(i) ?? { fail bad }
+                } else if kind == "b" {
+                    if value != "0" && value != "1" { fail bad }
+                } else if kind == "n" || kind.is_empty() {
+                    if !style.is_empty() && !value.is_empty() {
+                        let i = std.num.parse_u64(style) ?? { fail bad }
+                        if formats.get_cloned(i) ?? false {
+                            let serial = std.num.parse_i64(value) ?? { fail bad }
+                            if serial < 1 || serial == 60 || serial > 2958465 { fail bad }
+                            let day = serial - (if serial < 60 { 25568 } else { 25569 })
+                            value = std.time.format_date(std.time.civil_from_days(day))
+                        }
+                    }
+                } else if kind == "d" {
+                    if value.ends_with("T00:00:00") { value = value[0..value.len()-9].clone() }
+                    let _ = std.time.parse_date(value) ?? { fail bad }
+                } else if kind != "inlineStr" && kind != "str" { fail bad }
+                expanded += value.len()
+                if expanded > IMPORT_BYTES { fail large }
+                row.push(value.clone())
+            }
+            if tag == "row" && !row.is_empty() {
+                if rows == 0 { width = row.len() }
+                if row.len() > width { fail bad }
+                for j in 0..width {
+                    if j > 0 { out.push_byte(',') }
+                    table_csv_field(mut out, row.get_cloned(j) ?? "")
+                    if out.len() > IMPORT_BYTES { fail large }
+                }
+                out.push_str("\r\n")
+                if out.len() > IMPORT_BYTES { fail large }
+                rows += 1
+            }
+        }
+        if !root || !stack.is_empty() { fail bad }
+    }
+    if sheets != 1 || rows == 0 { fail bad }
+    out.to_str() ?? { fail bad }
+}

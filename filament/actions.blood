@@ -458,13 +458,13 @@ priv fn replica(app: Application, r: Resource, s: Session, row: marrow.Record) -
         let value = values.get(f.name) ?? ""
         let chosen: Vec<str> = if f.multi() { list_of(value) } else { [value] }
         let missing = r.parents.contains(f.name) && chosen.any({ id => !f.choices.contains(id) })
-        if f.kind == "password" || missing || r.replicate_except.contains(f.name) { let _ = values.remove(f.name) }
+        if f.upload() || f.kind == "password" || missing || r.replicate_except.contains(f.name) { let _ = values.remove(f.name) }
     }
     values
 }
 
-priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>)
-    -> http.Response needs { sql.Db } fails { marrow.Error } {
+priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>, files: Vec<FilePart> = [])
+    -> http.Response needs { sql.Db, std.sys.Random, std.sys.Fs } fails { marrow.Error } {
     let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id)?, ..session.clone() }
     if path == "/admin" && !post { return dashboard(app,s,params)? }
     if path == "/admin/search" && !post { return search_page(app,s,params)? }
@@ -494,6 +494,7 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
         return list_page(app,r,s,params)?
     }
     let key = parts[3]
+    if key == "export" && !post && parts.len() == 5 && parts[4] == "options" { return export_page(app,r,s,params)? }
     if key == "export" && !post && parts.len() == 4 {
         if !r.offers(s, .Export) { return denied(app.panel,s) }
         return csv_download(app,r,s,params)?
@@ -515,9 +516,9 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
             }
             return edit_page(app,r,s,row,defaults,[])?
         }
-        return write_row(mut app,r,s,row,params,"created",.Create)?
+        return save_uploads(mut app,r,s,row,params,files)?
     }
-    if key == "import" && parts.len() <= 5 { return import_page(mut app,r,s,params,post,parts.len() == 5)? }
+    if key == "import" && parts.len() <= 5 { return import_page(mut app,r,s,params,post,parts.len() == 5,files)? }
     if key == "bulk" && post {
         if parts.len() == 4 { return bulk(mut app,r,s,params,"confirm")? }
         if parts.len() == 5 && (parts[4] == "delete" || parts[4] == "export") { return bulk(mut app,r,s,params,parts[4])? }
@@ -531,6 +532,7 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     if id == 0 || key != "$id" { return http.Response.status(404) }
     let .Some(row) = app.schema.query(r.slug).find(id)? else { return problem(app.panel,s,404,"Record unavailable.") }
     if !r.can(s,.View,row) { return problem(app.panel,s,404,"Record unavailable.") }
+    if parts.len() == 6 && !post && parts[4] == "files" { return download_upload(app,r,s,row,parts[5],params.lookup("preview") == .Some("1")) }
     if parts.len() == 4 && !post { return detail(app,r,s,row,params)? }
     if parts.len() > 4 && parts[4] == "history" { return history(mut app,r,s,row,parts.get_cloned(5) ?? "",post,params)? }
     if parts.len() == 6 && (parts[4] == "attach" || parts[4] == "detach") {
@@ -549,7 +551,7 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     if parts.len() == 5 {
         if parts[4] == "edit" {
             if !post { return edit_page(app,r,s,row,row.values,[])? }
-            return write_row(mut app,r,s,row,params,"saved",.Edit)?
+            return save_uploads(mut app,r,s,row,params,files)?
         }
         if parts[4] == "replicate" && !post && r.replicable {
             return edit_page(app,r,s,marrow.Record { id: 0, revision: 0, values: [] },replica(app,r,s,row),[])?

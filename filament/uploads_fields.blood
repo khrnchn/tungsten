@@ -1,0 +1,44 @@
+namespace filament
+
+priv fn upload_valid(f: Field) -> bool {
+    if !f.saved || !f.initial.is_empty() || f.most == 0 || f.most > 16 || f.file_bytes == 0 || f.file_bytes > FILE_BYTES { return false }
+    for mime in f.media {
+        if mime is "image/png" | "image/jpeg" { continue }
+        if f.kind == "image" || (mime != "application/pdf" && mime != "text/plain") { return false }
+    }
+    true
+}
+
+priv fn upload_links(f: Field, value: str, path: str, editing: bool = false) -> str {
+    let out = ""
+    for item in attachments(value) {
+        if !upload_key(item.key) { continue }
+        let name = esc(item.name)
+        let url = "$path/files/${item.key}"
+        out.push("<div style=\"overflow-wrap:anywhere\">")
+        if path.is_empty() { out.push(name) }
+        else {
+            if f.kind == "image" {
+                out.push("<div class=\"fi-in-image\"><img src=\"$url?preview=1\" width=\"96\" height=\"96\" style=\"max-width:100%;object-fit:contain\" alt=\"$name\"></div>")
+            }
+            out.push("<a class=\"fi-link fi-size-sm\" href=\"$url\" download><span class=\"fi-link-label\">$name</span></a>")
+        }
+        if editing && !f.locked {
+            out.push(" <label class=\"fi-fo-field-label\"><input type=\"checkbox\" class=\"fi-checkbox-input\" name=\"remove.${esc(f.name)}.${item.key}\" value=\"1\"> Remove<span class=\"fi-sr-only\"> $name</span></label>")
+        }
+        out.push("</div>")
+    }
+    out
+}
+
+priv fn upload_control(f: Field, id: str, name: str, value: str, invalid: bool, attrs: str) -> str {
+    let state = if invalid { " fi-invalid" } else if f.locked { " fi-disabled" } else { "" }
+    let types = std.text.join(f.file_types(),", ")
+    let several = if f.most > 1 { " multiple" } else { "" }
+    let count = if f.most == 1 { "1 file" } else { "${f.most} files" }
+    let size = if f.file_bytes % 1024 == 0 { "${f.file_bytes/1024} KiB" } else { "${f.file_bytes} bytes" }
+    let out = "<div class=\"fi-fo-file-upload\">${upload_links(f,value,f.file_path,true)}<div class=\"fi-fo-file-upload-input-ctn\">"
+    out.push("<div class=\"fi-input-wrp$state\"><div class=\"fi-input-wrp-content-ctn\"><input class=\"fi-input\" style=\"max-width:100%\" type=\"file\" id=\"$id\" name=\"$name\" accept=\"${esc(types)}\"$several$attrs></div></div></div>")
+    out.push("<p class=\"fi-sc-text fi-size-sm\">Up to $count, $size each. ${esc(types)}.</p></div>")
+    out
+}

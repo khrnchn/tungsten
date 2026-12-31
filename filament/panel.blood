@@ -54,6 +54,7 @@ pub struct Application {
     pub accounts: Accounts
     /// Off unless its config holds a key.
     pub assistant: Assistant = Assistant {}
+    priv uploads: str = ""
     // Messages from the current request. The server empties this after every request.
     priv outbox: Vec<Notification> = []
 }
@@ -123,9 +124,16 @@ priv fn identifier(s: str) -> bool {
 
 pub fn Panel.valid(panel: Panel) -> bool {
     for r in panel.resources {
+        if r.slug == "panel_uploads" { return false }
         if !identifier(r.slug) || reserved_slug(r.slug) { return false }
         let names: Set<str> = Set.new()
         for f in r.fields {
+            if f.upload() {
+                if r.parents.contains(f.name) || f.name == r.title || f.name == "revision" { return false }
+                for a in r.actions {
+                    if a.changes().contains(f.name) || a.inputs.any({ input => input.name == f.name }) { return false }
+                }
+            }
             if !identifier(f.name) || !names.insert(f.name.clone()) || f.name == "csrf" { return false }
         }
         for c in r.columns {
@@ -192,6 +200,16 @@ priv fn schema(app: Application, r: Resource, session: Session) -> Vec<Field>
 priv fn labelled(query: marrow.Query, fields: Vec<Field>, rows: Vec<marrow.Record>) -> Vec<marrow.Record> {
     let data = rows.clone()
     for f in fields {
+        if f.upload() {
+            for row in mut data {
+                let value = row.values.get(f.name) ?? ""
+                let names: Vec<str> = []
+                for file in attachments(value) { names.push(file.name.clone()) }
+                row.values.insert(f.name.clone(), std.text.join(names,", "))
+                row.values.insert("@${f.name}", value)
+            }
+            continue
+        }
         let related = query.links(f.name)
         if !related && f.choice_labels.is_empty() { continue }
         let labels: Map<str,str> = []

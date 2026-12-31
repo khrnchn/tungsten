@@ -93,7 +93,7 @@ priv fn assistant_tools(panel: Panel, s: Session) -> Vec<AssistantTool> {
 
 // Someone who may only list records knows no more of them than the columns.
 priv fn readable(r: Resource, s: Session, f: Field) -> bool {
-    disclosed(f) && (r.offers(s, .View) || r.columns.any({ c => c.name == f.name }))
+    !f.upload() && disclosed(f) && (r.offers(s, .View) || r.columns.any({ c => c.name == f.name }))
 }
 
 /// What the model is told before a conversation: its rules and the parts of the panel this user may see.
@@ -261,7 +261,7 @@ priv fn plan_change(app: Application, r: Resource, s: Session, row: marrow.Recor
     for item in json_items(args, "values") {
         let name = argument(item, "field")
         let .Some(at) = fields.find_index({ f => f.name == name && disclosed(f) }) else { return .Err("${r.slug} has no field \"${shortened(name, 100)}\".") }
-        if fields[at].locked { return .Err("$name cannot be changed.") }
+        if fields[at].upload() || fields[at].locked { return .Err("$name cannot be changed.") }
         if asked.contains(name) { return .Err("$name is given twice.") }
         match stored_value(fields[at], r.parents.contains(name), argument(item, "value")) {
             .Ok(value) => input.insert(name.clone(), value.clone()),

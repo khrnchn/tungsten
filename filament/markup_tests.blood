@@ -29,7 +29,7 @@ priv fn sample_pages() -> Vec<str> needs { sql.Db } fails { marrow.Error, std.sy
         "/admin/notifications", "/admin/projects", "/admin/projects?group=status&q=a&filter_status=Active&sort=budget&page=2&per_page=5",
         "/admin/projects?q=zzz", "/admin/clients", "/admin/tasks?per_page=5&page=2", "/admin/projects/15", "/admin/projects/15/edit",
         "/admin/projects/15/replicate", "/admin/projects/15/history", "/admin/projects/15/delete", "/admin/projects/15/action/hold",
-        "/admin/projects/15/attach/tasks.project_id", "/admin/projects/create", "/admin/projects/import", "/admin/projects/trash", "/admin/clients/3",
+        "/admin/projects/15/attach/tasks.project_id", "/admin/projects/create", "/admin/projects/import", "/admin/projects/export/options", "/admin/clients/create", "/admin/projects/trash", "/admin/clients/3",
     ] {
         let parts = path.split("?")
         out.push(panel_body(served(mut app, admin, parts[0], false, panel_values(if parts.len() > 1 { parts[1].clone() } else { "" }))))

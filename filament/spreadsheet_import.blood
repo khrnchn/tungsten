@@ -5,6 +5,52 @@ priv fn sheet_attr(t: xml.Token, data: [u8], name: str) -> str {
     ""
 }
 
+/// What a number format shows: a number, a date, a time or both. The rest,
+/// such as a duration, is refused rather than guessed.
+@derive(Copy)
+priv enum CellLook { Number, Date, Time, Moment, Other }
+
+priv fn cell_look(code: str) -> CellLook {
+    let date = false
+    let time = false
+    let month = false
+    let i: u64 = 0
+    let text = std.text.ascii_lower_str(code)
+    // The other sections are for negative numbers, zero and text.
+    while i < text.len() && text.byte(i) != ';' {
+        let c = text.byte(i)
+        i += 1
+        if c == '\\' || c == '_' || c == '*' { i += 1 }
+        else if c == '"' || c == '[' {
+            let end = if c == '"' { c } else { ']' }
+            let start = i
+            while i < text.len() && text.byte(i) != end { i += 1 }
+            if c == '[' && text[start..i].clone() is "h" | "hh" | "m" | "mm" | "s" | "ss" { return .Other }
+            i += 1
+        }
+        else if text[i-1..].starts_with("general") { i += 6 }
+        else if c == 'y' || c == 'd' { date = true }
+        else if c == 'h' || c == 's' { time = true }
+        else if c == 'm' { month = true }
+    }
+    if date && time { .Moment } else if time { .Time } else if date || month { .Date } else { .Number }
+}
+
+/// The date and time of a count of days, as the date and time fields write them.
+priv fn cell_time(days: f64, look: CellLook) -> Option<str> {
+    if days < 0.0 || days >= 2958466.0 { return .None }
+    let minutes = std.f64.round(days * 1440.0).to_i64()
+    let hour = "0${minutes / 60 % 24}"
+    let minute = "0${minutes % 60}"
+    let time = "${hour[hour.len()-2..]}:${minute[minute.len()-2..]}"
+    if look is .Time { return .Some(time) }
+    // Excel counts a day that never was, 29 February 1900.
+    let serial = minutes / 1440
+    if serial < 1 || serial == 60 || serial > 2958465 { return .None }
+    let day = std.time.format_date(std.time.civil_from_days(serial - (if serial < 60 { 25568 } else { 25569 })))
+    .Some(if look is .Date || minutes % 1440 == 0 { day } else { "${day}T$time" })
+}
+
 // Read a single conventional worksheet. Only the named parts are inflated,
 // never extracted to disk. Convert into the same guarded CSV the preview uses.
 priv fn read_workbook(bytes: [u8]) -> str fails { FormError } {
@@ -12,14 +58,15 @@ priv fn read_workbook(bytes: [u8]) -> str fails { FormError } {
         max_entries: 64, max_archive_bytes: FILE_BYTES, max_entry_bytes: 2097152,
         max_inflated_bytes: 4194304, max_inflate_bytes: 2097152,
     }
-    let bad = FormError { message: "Choose a valid single-sheet Excel workbook without formulas." }
-    let large = FormError { message: "The workbook exceeds the import limits.", status: 413 }
+    let bad = FormError { message: "This Excel workbook cannot be read. Save it again as .xlsx, or use CSV." }
+    let large = FormError { message: "The workbook is too large. Import at most $IMPORT_ROWS rows, $IMPORT_COLUMNS columns and 40 KB of text at a time.", status: 413 }
     let book = zip.Archive.from_bytes_with(bytes, limits) ?? { fail bad }
     let shared: Vec<str> = []
-    let formats: Vec<bool> = []
-    let dates: Set<str> = Set.new()
+    let looks: Vec<CellLook> = []
+    let codes: Map<str, str> = []
     let out = std.bytes.Bytes.new()
     let width: u64 = 0
+    let written: u64 = 0
     let rows: u64 = 0
     let expanded: u64 = 0
     let sheets: u64 = 0
@@ -37,6 +84,7 @@ priv fn read_workbook(bytes: [u8]) -> str fails { FormError } {
         let row: Vec<str> = []
         let kind = ""
         let style = ""
+        let cell = ""
         let value = ""
         let number: u64 = 0
         loop {
@@ -45,7 +93,8 @@ priv fn read_workbook(bytes: [u8]) -> str fails { FormError } {
             let .Token { token: t } = step else { fail bad }
             let parent = if stack.is_empty() { "" } else { stack[stack.len()-1].clone() }
             if t.kind is .Text | .Cdata {
-                if parent == "t" || parent == "v" {
+                // Text in rPh says how to pronounce the characters beside it.
+                if (parent == "t" && !stack.contains("rPh")) || parent == "v" {
                     if t.kind is .Cdata { fail bad }
                     value.push(xml.decode(t.content(data)))
                     if value.len() > IMPORT_BYTES { fail large }
@@ -64,24 +113,31 @@ priv fn read_workbook(bytes: [u8]) -> str fails { FormError } {
                 if stack.len() >= 32 { fail large }
                 if index == 0 {
                     if tag == "sheet" { sheets += 1 }
-                    if tag == "workbookPr" && sheet_attr(t,data,"date1904") is "1" | "true" { fail bad }
+                    if tag == "workbookPr" && sheet_attr(t,data,"date1904") is "1" | "true" {
+                        fail FormError { message: "This workbook counts dates from 1904. Turn that off in the options of Excel, or use CSV." }
+                    }
                 } else if index == 1 {
                     let id = sheet_attr(t, data, "numFmtId")
-                    if tag == "numFmt" && std.text.ascii_lower_str(sheet_attr(t,data,"formatCode")) is "yyyy-mm-dd" | "mm/dd/yyyy" | "dd/mm/yyyy" {
-                        let _ = dates.insert(id.clone())
-                    }
+                    if tag == "numFmt" { codes.insert(id.clone(), sheet_attr(t,data,"formatCode")) }
                     if tag == "xf" && parent == "cellXfs" {
-                        if formats.len() >= 4096 { fail large }
-                        formats.push(dates.contains(id) || id is "14" | "15" | "16" | "17")
+                        if looks.len() >= 4096 { fail large }
+                        // A workbook does not spell out the formats that Excel numbers itself.
+                        looks.push(if codes.lookup(id) is .Some(code) { cell_look(code) } else {
+                            let n = std.num.parse_u64(id) ?? 0
+                            if n < 14 || (n >= 37 && n <= 44) || n is 48 | 49 { .Number }
+                            else if n < 18 { .Date }
+                            else if n < 22 { .Time }
+                            else if n == 22 { .Moment }
+                            else { .Other }
+                        })
                     }
                 } else if index == 2 && tag == "si" {
                     if parent != "sst" { fail bad }
                     value = ""
                 } else if index == 3 {
-                    if tag == "f" { fail bad }
+                    if tag == "f" { fail FormError { message: "Cell $cell holds a formula. Copy the cells and paste them as values, then try again." } }
                     if tag == "row" {
                         if parent != "sheetData" { fail bad }
-                        if rows >= IMPORT_ROWS + 1 { fail large }
                         row.clear()
                         let r = sheet_attr(t,data,"r")
                         let next = if r.is_empty() { number + 1 } else { std.num.parse_u64(r) ?? { fail bad } }
@@ -99,6 +155,7 @@ priv fn read_workbook(bytes: [u8]) -> str fails { FormError } {
                             while row.len() < IMPORT_COLUMNS && ref != "${cell_column(row.len())}$number" { row.push("") }
                         }
                         if row.len() >= IMPORT_COLUMNS { fail large }
+                        cell = "${cell_column(row.len())}$number"
                     }
                 }
                 if t.kind is .StartTag {
@@ -119,38 +176,53 @@ priv fn read_workbook(bytes: [u8]) -> str fails { FormError } {
                 } else if kind == "b" {
                     if value != "0" && value != "1" { fail bad }
                 } else if kind == "n" || kind.is_empty() {
-                    if !style.is_empty() && !value.is_empty() {
-                        let i = std.num.parse_u64(style) ?? { fail bad }
-                        if formats.get_cloned(i) ?? false {
-                            let serial = std.num.parse_i64(value) ?? { fail bad }
-                            if serial < 1 || serial == 60 || serial > 2958465 { fail bad }
-                            let day = serial - (if serial < 60 { 25568 } else { 25569 })
-                            value = std.time.format_date(std.time.civil_from_days(day))
+                    let look = looks.get_cloned(std.num.parse_u64(style) ?? 0) ?? .Number
+                    if !value.is_empty() {
+                        let number = std.num.parse_f64(value) ?? { fail bad }
+                        match look {
+                            // Excel stores 0.29 as 0.28999999999999998.
+                            .Number => if value.contains(".") || value.contains("E") {
+                                value = "$number"
+                                if value.ends_with(".0") { value = value[0..value.len()-2].clone() }
+                            },
+                            .Other => fail FormError { message: "Cell $cell has a number format that cannot be read. Format it as text, a number or a date." },
+                            _ => value = cell_time(number, look) ?? { fail FormError { message: "Cell $cell holds a date that cannot be read." } },
                         }
                     }
                 } else if kind == "d" {
                     if value.ends_with("T00:00:00") { value = value[0..value.len()-9].clone() }
                     let _ = std.time.parse_date(value) ?? { fail bad }
+                } else if kind == "e" {
+                    fail FormError { message: "Cell $cell holds the error $value." }
                 } else if kind != "inlineStr" && kind != "str" { fail bad }
                 expanded += value.len()
                 if expanded > IMPORT_BYTES { fail large }
                 row.push(value.clone())
             }
-            if tag == "row" && !row.is_empty() {
+            if tag == "row" {
+                while !row.is_empty() && row[row.len()-1].trim().is_empty() { row.truncate(row.len()-1) }
+                if row.is_empty() { continue }
                 if rows == 0 { width = row.len() }
-                if row.len() > width { fail bad }
-                for j in 0..width {
+                rows += 1
+                if rows > IMPORT_ROWS + 1 { fail large }
+                // Empty lines keep the row numbers of the sheet.
+                if number - written > IMPORT_BYTES / 2 { fail FormError { message: "Row $number comes after too many empty rows. Delete those and try again." } }
+                while written + 1 < number {
+                    out.push_str("\r\n")
+                    written += 1
+                }
+                written = number
+                for j in 0..std.num.max(width, row.len()) {
                     if j > 0 { out.push_byte(',') }
                     table_csv_field(mut out, row.get_cloned(j) ?? "")
-                    if out.len() > IMPORT_BYTES { fail large }
                 }
                 out.push_str("\r\n")
                 if out.len() > IMPORT_BYTES { fail large }
-                rows += 1
             }
         }
         if !root || !stack.is_empty() { fail bad }
+        if index == 0 && sheets != 1 { fail FormError { message: "This workbook has $sheets sheets. Keep the one to import and delete the others." } }
     }
-    if sheets != 1 || rows == 0 { fail bad }
+    if rows == 0 { fail FormError { message: "The sheet is empty." } }
     out.to_str() ?? { fail bad }
 }

@@ -12,7 +12,7 @@ priv struct Import {
     mapping: Vec<Field> = []
     chosen: Map<str,str> = []
     mapping_errors: Map<str,str> = []
-    // IDs are row numbers as a spreadsheet shows them, with the header as row 1.
+    // IDs are row numbers as a spreadsheet shows them.
     records: Vec<marrow.Record> = []
     errors: Vec<str> = []
 }
@@ -39,6 +39,9 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
     let lines: Vec<Vec<str>> = []
     let cursor = csv.Cursor.new(csv.bom_len(bytes), 1)
     let cells = csv.OwnedRecord.new()
+    // The header is the first line that is not empty.
+    let top: u64 = 0
+    let filled: u64 = 0
     loop {
         let next = csv.Cursor.next_record(mut cursor, bytes, options, mut cells) catch {
             csv.Error.UnclosedQuote { line, .. } => return Import { problem: "The quote on line $line is never closed.", ..result },
@@ -50,11 +53,15 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
         if next.is_none() { break }
         let line: Vec<str> = []
         for i in 0..cells.len() { line.push(std.text.from_utf8_slice(cells.field(i)) ?? "") }
+        if line.any({ cell => !cell.trim().is_empty() }) {
+            if filled == 0 { top = lines.len() }
+            filled += 1
+        }
         lines.push(move line)
-        if lines.len() > IMPORT_ROWS + 1 { return Import { problem: "Import at most $IMPORT_ROWS rows at a time.", ..result } }
+        if filled > IMPORT_ROWS + 1 { return Import { problem: "Import at most $IMPORT_ROWS rows at a time.", ..result } }
     }
     if lines.is_empty() { return Import { problem: "Paste a header line and at least one row.", ..result } }
-    let columns = lines[0].len()
+    let columns = lines[top].len()
     if columns > IMPORT_COLUMNS { return Import { problem: "Import at most $IMPORT_COLUMNS columns at a time.", ..result } }
 
     let fields = schema(app, r, s)?
@@ -74,7 +81,7 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
     }
     let taken: Set<str> = Set.new()
     for i in 0..columns {
-        let heading = csv_text(lines[0][i])
+        let heading = csv_text(lines[top][i])
         let slot = "map.$i"
         let pick = params.get(slot) ?? ""
         if !params.contains(slot) {
@@ -103,9 +110,9 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
     if !result.mapping_errors.is_empty() { return result }
     if taken.len() == 0 { return Import { problem: "No column matches a field. Choose at least one below.", ..result } }
 
-    for n in 1..lines.len() {
+    for n in top + 1..lines.len() {
         let line = lines[n]
-        if line.len() == 1 && line[0].trim().is_empty() { continue }
+        if !line.any({ cell => !cell.trim().is_empty() }) { continue }
         let number = n + 1
         let before = result.errors.len()
         if line.len() != columns {
@@ -126,6 +133,8 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
                 if (f.kind == "toggle" || f.kind == "checkbox") && (folded == "yes" || folded == "no") {
                     value = if folded == "yes" { "1" } else { "0" }
                 }
+                // A spreadsheet shows midnight as a date alone.
+                if f.kind == "datetime-local" && value.len() == 10 { value.push("T00:00") }
                 let related = r.parents.contains(key)
                 let several = f.multi() || f.kind == "tags"
                 let items: Vec<str> = if several { value.split(",") } else { [value.clone()] }
@@ -173,6 +182,17 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
     result
 }
 
+priv fn import_text(file: FilePart) -> str fails { FormError } {
+    let name = std.text.ascii_lower_str(file.name)
+    if file.data.len() > FILE_BYTES { fail FormError { message: "Choose a file up to ${upload_size(FILE_BYTES)}." } }
+    if name.ends_with(".xlsx") { return read_workbook(file.data)? }
+    if !name.ends_with(".csv") { fail FormError { message: "Choose a CSV or Excel (.xlsx) file." } }
+    if file.data.len() > IMPORT_BYTES { fail FormError { message: "Choose a CSV file up to 40 KB, or split it into several." } }
+    let text = std.text.from_utf8_slice(file.data) ?? { fail FormError { message: "This CSV is not saved as UTF-8. Save it as “CSV UTF-8” or as an Excel workbook." } }
+    if text.contains("\0") { fail FormError { message: "This file is not a CSV." } }
+    text
+}
+
 priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<str,str>, post: bool, run: bool, files: Vec<FilePart>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     if !r.importable { return http.Response.status(404) }
@@ -180,22 +200,18 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
     if run && !post { return http.Response.status(405) }
     let base = "${r.base()}/import"
     let submitted = params.clone()
+    let file_errors: Map<str,str> = []
     if !files.is_empty() {
-        if run || files.len() != 1 || files[0].field != "workbook" || !(params.get("csv") ?? "").trim().is_empty() {
-            return problem(app.panel,s,422,"Choose one file or paste CSV.")
+        if run || files.len() != 1 || files[0].field != "workbook" { return http.Response.text(400,"Unexpected file field.") }
+        if !(params.get("csv") ?? "").trim().is_empty() { file_errors.insert("workbook", "Choose a file or paste CSV, not both.") }
+        else {
+            match try import_text(files[0]) {
+                .Ok(text) => submitted.insert("csv", text),
+                .Err(e) => file_errors.insert("workbook", e.message),
+            }
         }
-        let file = files[0]
-        let name = std.text.ascii_lower_str(file.name)
-        let text = if name.ends_with(".xlsx") {
-            read_workbook(file.data) catch { e => return problem(app.panel,s,e.status,e.message) }
-        } else if name.ends_with(".csv") {
-            if file.data.len() > IMPORT_BYTES { return problem(app.panel,s,413,"Choose a CSV file up to 40 KB.") }
-            std.text.from_utf8_slice(file.data) ?? { return problem(app.panel,s,422,"Choose a UTF-8 CSV file.") }
-        } else { return problem(app.panel,s,422,"Choose a CSV or Excel file.") }
-        if text.contains("\0") { return problem(app.panel,s,422,"Invalid file contents.") }
-        submitted.insert("csv",text)
     }
-    let plan = if post { read_import(app, r, s, submitted)? } else { Import {} }
+    let plan = if post && file_errors.is_empty() { read_import(app, r, s, submitted)? } else { Import {} }
     let failed = !plan.problem.is_empty() || !plan.mapping_errors.is_empty() || !plan.errors.is_empty()
     if run && !failed {
         let batch: Vec<marrow.Write> = []
@@ -211,9 +227,9 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
     if choosing {
         let shown: Map<str,str> = []
         if post { shown.insert("csv", source) }
-        let box = field("csv", "CSV", "textarea").hint("Choose a file or paste CSV. Use one header row and up to $IMPORT_ROWS data rows, 40 KB after conversion. Relationships are matched by title.")
-        let upload = field("workbook","CSV or Excel file","file").accept([".csv",".xlsx"]).full()
-        out.push("${render_fields([upload,box], shown, [])}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Preview</button><a class=\"${btn("gray")}\" href=\"${r.base()}\">Cancel</a></div></div></form>")
+        let box = field("csv", "CSV", "textarea").hint("Paste rows here instead of choosing a file. The first line names the columns. Up to $IMPORT_ROWS rows or 40 KB. Relationships are matched by title.")
+        let upload = field("workbook", "File", "file").accept([".csv", ".xlsx"]).full()
+        out.push("${render_fields([upload, box], shown, file_errors)}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Preview</button><a class=\"${btn("gray")}\" href=\"${r.base()}\">Cancel</a></div></div></form>")
         let status: u16 = if post && !params.contains("edit") { 422 } else { 200 }
         return page(status, shell(app.panel, s, r.slug, "Import ${r.plural}", "", "<div $STACK>$out</div>"))
     }

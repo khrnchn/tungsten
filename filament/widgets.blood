@@ -229,7 +229,7 @@ priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: Filter
     let spans = items.any({ w => w.span > 0 })
     let known: Map<str,Vec<Field>> = []
     let shown = items.clone()
-    shown.retain { w => (app.panel.resource(w.slug) ?? { return false }).allowed(s) }
+    shown.retain { w => (app.panel.resource(w.slug) ?? { return false }).offers(s, .List) }
     for at in 0..shown.len() {
         let w = shown[at]
         let .Some(r) = app.panel.resource(w.slug) else { continue }

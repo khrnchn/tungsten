@@ -1,38 +1,29 @@
 namespace filament
 
-test "each role has its own capped inbox" {
-    let inbox = Inbox {}
-    inbox.deliver("Viewer", Notification { title: "Welcome" }, 0)
-    for i in 0..105 { inbox.deliver("Editor", Notification { title: "Note $i" }, 0) }
-    assert unread_count(inbox, "Editor") == 100 && unread_count(inbox, "Viewer") == 1
-    assert unread_count(inbox, "Administrator") == 0
-    let first = for item in inbox.items { if item.role == "Editor" { break item.note.title.clone() } } else { "" }
-    assert first == "Note 5"
-}
-
-test "inbox changes stay inside the role and the messages that were shown" {
+test "inbox changes stay inside the account and the messages that were shown" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = action_fixture()?
         let editor = panel_actor("Editor")
-        app.inbox.deliver("Editor", Notification { title: "<One>", body: "<b>", url: "https://evil.example/", tone: .Danger }, 1798761600000000000)
-        app.inbox.deliver("Viewer", Notification { title: "Private" }, 0)
-        app.inbox.deliver("Editor", Notification { title: "Two", url: "/admin/posts/1" }, 0)
+        for _ in 0..3 { let _ = app.accounts.schema.save("panel_accounts", 0, 0, [])? }
+        app.accounts.notify(2, Notification { title: "<One>", body: "<b>", url: "https://evil.example/", tone: .Danger }, 1798761600)?
+        app.accounts.notify(3, Notification { title: "Private" }, 0)?
+        app.accounts.notify(2, Notification { title: "Two", url: "/admin/posts/1" }, 0)?
         let page = panel_body(served(mut app, editor, "/admin/notifications", false, []))
         assert page.contains("&lt;One&gt;") && page.contains("&lt;b&gt;") && !page.contains("Private")
         assert !page.contains("evil.example") && page.contains("href=\"/admin/posts/1\"")
         assert page.contains("2027-01-01 00:00 UTC") && page.contains("2 unread")
         assert (page.find("</span>Two</h3>") ?? 99999) < (page.find("&lt;One&gt;") ?? 0)
         assert served(mut app, editor, "/admin/notifications/read", true, panel_values("through=1")).status == 303
-        assert unread_count(app.inbox, "Editor") == 1
+        assert app.accounts.unread(2)? == 1
         assert served(mut app, editor, "/admin/notifications/unread", true, panel_values("id=1")).status == 303
-        assert unread_count(app.inbox, "Editor") == 2
+        assert app.accounts.unread(2)? == 2
         assert served(mut app, editor, "/admin/notifications/clear", true, panel_values("id=2")).status == 303
-        assert unread_count(app.inbox, "Viewer") == 1
+        assert app.accounts.unread(3)? == 1
         assert served(mut app, editor, "/admin/notifications/clear", true, []).status == 400
         assert served(mut app, editor, "/admin/notifications/drop", true, panel_values("id=1")).status == 404
         assert served(mut app, editor, "/admin/notifications/clear", false, []).status == 404
         assert served(mut app, editor, "/admin/notifications/clear", true, panel_values("through=3")).status == 303
-        assert unread_count(app.inbox, "Editor") == 0 && unread_count(app.inbox, "Viewer") == 1
+        assert app.accounts.unread(2)? == 0 && app.accounts.unread(3)? == 1
     }
 }
 

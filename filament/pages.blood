@@ -12,7 +12,7 @@ priv fn problem(panel: Panel, s: Session, status: u16, message: str) -> http.Res
 }
 
 priv fn create_link(r: Resource, s: Session, query: str) -> str {
-    if !r.writable(s) { return "" }
+    if !r.offers(s, .Create) { return "" }
     "<a class=\"${btn("primary")}\" href=\"${r.base()}/create$query\">New ${esc(r.singular)}</a>"
 }
 
@@ -34,7 +34,7 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
     let groups = ""
     if !q.is_empty() {
         for r in app.panel.resources {
-            if !r.allowed(s) { continue }
+            if !r.offers(s, .List) { continue }
             let input: Map<str,str> = []
             input.insert("q", q.clone())
             let matches = select_table(visible(app, r, s), r.columns, schema(app, r, s)?, input)?
@@ -60,12 +60,12 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
 priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let access = TableAccess {
-        writable: r.writable(s), deletable: r.deletable(s), exportable: true, bulk: bulk_buttons(r, s),
+        writable: r.offers(s, .Edit), deletable: r.offers(s, .Delete), exportable: r.offers(s, .Export), bulk: bulk_buttons(r, s),
         singular: r.singular.clone(), plural: r.plural.clone(),
     }
     let content = render_table(visible(app, r, s), r.columns, params, r.base(), s.csrf, access, schema(app, r, s)?)?
     let tools = trash_link(app, r, s)?
-    if r.importable && r.writable(s) { tools.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/import\">Import</a>") }
+    if r.importable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/import\">Import</a>") }
     tools.push(create_link(r, s, ""))
     page(200, shell(app.panel, s, r.slug, r.plural, tools, content, [("List", "")]))
 }
@@ -73,18 +73,15 @@ priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str
 priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let path = "${r.base()}/${row.id}"
-    let tools = if s.role == "Administrator" { "<a class=\"${btn("gray")}\" href=\"$path/history\">History</a>" } else { "" }
-    if r.writable(s) {
-        for action in r.actions {
-            if action.admins_only && s.role != "Administrator" { continue }
-            if !applies(action, row) { continue }
-            let tone = if action.danger { "danger" } else { "gray" }
-            tools.push("<a class=\"${btn(tone)}\" href=\"$path/action/${action.name}\" data-modal>${esc(action.label)}</a>")
-        }
-        if r.replicable { tools.push("<a class=\"${btn("gray")}\" href=\"$path/replicate\">Replicate</a>") }
-        if r.deletable(s) { tools.push("<a class=\"${btn("danger")}\" href=\"$path/delete\" data-modal>Delete</a>") }
-        tools.push("<a class=\"${btn("primary")}\" href=\"$path/edit\">Edit</a>")
+    let tools = if r.can(s, .History, row) { "<a class=\"${btn("gray")}\" href=\"$path/history\">History</a>" } else { "" }
+    for action in r.actions {
+        if !r.can(s, .Run(action.name.clone()), row) || !applies(action, row) { continue }
+        let tone = if action.danger { "danger" } else { "gray" }
+        tools.push("<a class=\"${btn(tone)}\" href=\"$path/action/${action.name}\" data-modal>${esc(action.label)}</a>")
     }
+    if r.replicable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"$path/replicate\">Replicate</a>") }
+    if r.can(s, .Delete, row) { tools.push("<a class=\"${btn("danger")}\" href=\"$path/delete\" data-modal>Delete</a>") }
+    if r.can(s, .Edit, row) { tools.push("<a class=\"${btn("primary")}\" href=\"$path/edit\">Edit</a>") }
     let body = infolist(schema(app, r, s)?, row.values)
     body.push(related(app, r, s, row, params)?)
     page(200, shell(app.panel, s, r.slug, "View ${record_title(r,row)}", tools, body, [(record_title(r,row), path.clone()), ("View", "")]))

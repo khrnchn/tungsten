@@ -63,13 +63,13 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
     let prefixes: Vec<str> = []
     for child in app.panel.resources {
         for key in child.parents.keys_view() {
-            if child.allowed(s) && child.parents.lookup(key) == .Some(r.slug.clone()) { prefixes.push("${child.slug}.$key.") }
+            if child.offers(s, .List) && child.parents.lookup(key) == .Some(r.slug.clone()) { prefixes.push("${child.slug}.$key.") }
         }
     }
     let path = "${r.base()}/${row.id}"
     let out = ""
     for child in app.panel.resources {
-        if !child.allowed(s) { continue }
+        if !child.offers(s, .List) { continue }
         for key in child.parents.keys_view() {
             if child.parents.lookup(key) != .Some(r.slug.clone()) { continue }
             let relation = "${child.slug}.$key"
@@ -92,12 +92,12 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
             }
             let tools = ""
             let bulk = ""
-            if child.writable(s) && optional_link(child, key) {
+            if child.offers(s, .Edit) && optional_link(child, key) {
                 bulk = "<button class=\"${btn("danger")}\" formaction=\"$path/detach/$relation\">${icon("m-x-mark")}Detach selected</button>"
                 tools.push("<a class=\"${btn("gray")}\" href=\"$path/attach/$relation\">Attach</a>")
             }
             tools.push(create_link(child, s, "?$key=${row.id}"))
-            let access = TableAccess { writable: child.writable(s), bulk, heading: title.clone(), tools, singular: child.singular.clone(), plural: child.plural.clone() }
+            let access = TableAccess { writable: child.offers(s, .Edit), bulk, heading: title.clone(), tools, singular: child.singular.clone(), plural: child.plural.clone() }
             let columns = child.columns.filter { c => c.name != key }
             // An inline edit would leave this page for the full list.
             for c in mut columns { c.can_edit = false }
@@ -117,7 +117,7 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let key = names[1]
     let .Some(child) = app.panel.resource(names[0]) else { return http.Response.status(404) }
     if child.parents.lookup(key) != .Some(r.slug.clone()) { return http.Response.status(404) }
-    if !child.writable(s) || !optional_link(child, key) { return denied(app.panel, s) }
+    if !child.offers(s, .Edit) || !optional_link(child, key) { return denied(app.panel, s) }
     let parent = "${r.base()}/${row.id}"
     let path = "$parent/${if attach { "attach" } else { "detach" }}/$relation"
     if !post {
@@ -134,7 +134,7 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let current = if attach { "" } else { "${row.id}" }
     let changes: Map<str,str> = []
     changes.insert(key.clone(), if attach { "${row.id}" } else { "" })
-    let batch = plan_batch(app, child, s, params, changes, [], { item =>
+    let batch = plan_batch(app, child, s, params, changes, [], .Edit, { item =>
         if (item.values.get(key) ?? "") == current { "" }
         else if attach { "It is already attached to a record." }
         else { "It is not attached to this record." }

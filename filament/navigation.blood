@@ -33,11 +33,11 @@ pub struct Page {
 }
 
 priv fn role_allowed(roles: Vec<str>, s: Session) -> bool {
-    roles.is_empty() || roles.contains(s.role)
+    roles.is_empty() || roles.contains(s.account.role)
 }
 
 priv fn reserved_slug(slug: str) -> bool {
-    slug == "search" || slug == "notifications" || slug == "theme"
+    slug is "search" | "notifications" | "theme" | "profile" || slug.starts_with("panel_")
 }
 
 priv fn known_roles(roles: Vec<str>) -> bool {
@@ -81,7 +81,7 @@ priv fn extras_valid(panel: Panel) -> bool {
 priv fn nav_badges(app: Application, s: Session) -> Map<str,u64> needs { sql.Db } fails { marrow.Error } {
     let badges: Map<str,u64> = []
     for r in app.panel.resources {
-        if (!r.nav_badge && r.badge_key.is_empty()) || !r.allowed(s) { continue }
+        if (!r.nav_badge && r.badge_key.is_empty()) || !r.offers(s, .List) { continue }
         let query = visible(app, r, s)
         if !r.badge_key.is_empty() { query = query.filter(r.badge_key, r.badge_value) }
         badges.insert(r.slug.clone(), query.count()?)
@@ -106,7 +106,7 @@ priv fn nav_link(slug: str, label: str, symbol: str, active: str, count: Option<
 priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
     let entries: Vec<NavEntry> = []
     for r in panel.resources {
-        if !r.allowed(s) { continue }
+        if !r.offers(s, .List) { continue }
         let html = nav_link(r.slug, r.plural, r.icon, active, s.badges.lookup(r.slug))
         entries.push(NavEntry { slug: r.slug.clone(), html, group: r.group.clone(), sort: r.nav_sort })
     }
@@ -156,9 +156,12 @@ priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
 }
 
 priv fn user_menu(panel: Panel, s: Session) -> str {
-    let avatar = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2309090b'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-family='sans-serif' font-size='28' fill='%23fff'%3E${s.role[0..1]}%3C/text%3E%3C/svg%3E"
-    let out = "<details class=\"fi-dropdown fi-user-menu\" data-menu><summary class=\"fi-dropdown-trigger\" aria-label=\"Account menu, signed in as ${esc(s.role)}\"><span class=\"fi-user-menu-trigger\"><img class=\"fi-avatar fi-circular fi-size-md fi-user-avatar\" src=\"$avatar\" alt=\"\"></span></summary>"
-    out.push("<div class=\"fi-dropdown-panel\"><div class=\"fi-dropdown-header\">${icon("m-user-circle")}<span>${esc(s.role)}</span></div>")
+    let initial = ""
+    let name = s.account.name
+    if !name.is_empty() { std.url.encode_component(mut initial, esc(std.text.upper(name[0..std.text.next_grapheme(name, 0)]))) }
+    let avatar = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2309090b'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-family='sans-serif' font-size='28' fill='%23fff'%3E$initial%3C/text%3E%3C/svg%3E"
+    let out = "<details class=\"fi-dropdown fi-user-menu\" data-menu><summary class=\"fi-dropdown-trigger\" aria-label=\"Account menu, signed in as ${esc(s.account.name)}\"><span class=\"fi-user-menu-trigger\"><img class=\"fi-avatar fi-circular fi-size-md fi-user-avatar\" src=\"$avatar\" alt=\"\"></span></summary>"
+    out.push("<div class=\"fi-dropdown-panel\"><div class=\"fi-dropdown-header\">${icon("m-user-circle")}<span>${esc(s.account.name)}<br>${esc(s.account.email)}</span></div>")
     out.push("<div class=\"fi-dropdown-list\"><form method=\"post\" action=\"/admin/theme\" class=\"fi-theme-switcher\" role=\"group\" aria-label=\"Theme\">${hidden("csrf", s.csrf)}")
     for choice in [("light", "Light", "m-sun"), ("dark", "Dark", "m-moon"), ("system", "System", "m-computer-desktop")] {
         let (name, label, symbol) = choice
@@ -166,6 +169,10 @@ priv fn user_menu(panel: Panel, s: Session) -> str {
         out.push("<button name=\"theme\" value=\"$name\" aria-label=\"$label\" title=\"$label\" aria-pressed=\"$pressed\" class=\"fi-theme-switcher-btn$state\">${icon(symbol)}</button>")
     }
     out.push("</form></div><div class=\"fi-dropdown-list\">")
+    for link in [("/admin/profile", "Profile", "m-user-circle"), ("/admin/profile#sessions", "Browser sessions", "m-computer-desktop")] {
+        let (url, label, symbol) = link
+        out.push("<a href=\"$url\" class=\"fi-dropdown-list-item\">${icon(symbol)}<span class=\"fi-dropdown-list-item-label\">$label</span></a>")
+    }
     for l in panel.user_links {
         if !role_allowed(l.roles, s) { continue }
         let (away, hint) = if l.url.starts_with("/admin/") { ("", "") } else {

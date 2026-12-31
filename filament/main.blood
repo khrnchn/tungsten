@@ -21,9 +21,9 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, marrow.Error, sql.Err
             if !exists && (std.sys.Env.var("FILAMENT_SEED") ?? "1") == "1" {
                 let _ = app.schema.save_all(demo_data())?
             }
-            let keys = access_keys()?
+            let key = setup_key(app)?
             std.sys.Stdio.write_out("Tungsten · http://127.0.0.1:$number/admin\n")?
-            serve(move app, move keys, number.to_u16()) catch {
+            serve(move app, key, number.to_u16()) catch {
                 std.sys.IoError { kind: .Other { code }, .. } if code == std.os.EADDRINUSE => {
                     std.sys.Stdio.eprintln("Port $number is already in use. Stop the other program, or set FILAMENT_PORT to a free port.")
                     return 1

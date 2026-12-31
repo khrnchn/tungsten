@@ -30,14 +30,14 @@ priv fn page_section(heading: str, about: str, action: str, content: str) -> str
 
 priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Record, step: str, post: bool, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    if s.role != "Administrator" { return denied(app.panel,s) }
+    if !r.can(s,.History,row) { return denied(app.panel,s) }
     if step.is_empty() {
         if post { return http.Response.status(405) }
         return history_page(app,r,s,row,params)?
     }
     let change = std.num.parse_u64(step) ?? 0
     if step != "$change" || change < 2 || change > row.revision { return problem(app.panel,s,404,"There is no such change to undo.") }
-    if !r.writable(s) { return denied(app.panel,s) }
+    if !r.can(s,.Edit,row) { return denied(app.panel,s) }
     if !post { return undo_page(app,r,s,row,change,.None,[])? }
     if revision(params) != row.revision { return failed_write(app.panel,s,.Conflict) }
 
@@ -63,7 +63,7 @@ priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Recor
     let invalid = validate(fields,proposed)
     for key in invalid.keys_view() { errors.push(invalid.get(key) ?? "") }
     if !errors.is_empty() { return undo_page(app,r,s,row,change,.Some(selected),errors)? }
-    write_row(mut app,r,s,row,proposed,"undone")?
+    write_row(mut app,r,s,row,proposed,"undone",.Edit)?
 }
 
 priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>)
@@ -102,7 +102,7 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Reco
         if !changes.is_empty() {
             changes = "<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Before</th><th scope=\"col\">After</th></tr></thead><tbody>$changes</tbody></table></div>"
         } else if origin.event == "updated" { changes = "<p class=\"fi-sc-text\">No visible fields changed.</p>" }
-        let undo = if n > 1 && undoable && r.writable(s) { "<a class=\"${btn("gray")}\" href=\"$path/history/$n\" aria-label=\"Undo this change from revision $n\">Undo this change</a>" } else { "" }
+        let undo = if n > 1 && undoable && r.can(s,.Edit,row) { "<a class=\"${btn("gray")}\" href=\"$path/history/$n\" aria-label=\"Undo this change from revision $n\">Undo this change</a>" } else { "" }
         body.push(page_section(title, "Revision $n, by ${history_origin(origin)}", undo, changes))
     }
     let pages = ""
@@ -185,13 +185,14 @@ priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record,
 
 priv fn trash_link(app: Application, r: Resource, s: Session) -> str needs { sql.Db } fails { marrow.Error } {
     let count = visible(app,r,s).trashed().count()?
-    if !r.deletable(s) || (!r.soft_delete && count == 0) { return "" }
+    if !(r.offers(s,.Restore) || r.offers(s,.Purge)) || (!r.soft_delete && count == 0) { return "" }
     "<a class=\"${btn("gray")}\" href=\"${r.base()}/trash\">Trash ($count)</a>"
 }
 
 priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bool, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    if !r.deletable(s) { return denied(app.panel,s) }
+    let ability: Ability = if step == "restore" || (step.is_empty() && r.offers(s,.Restore)) { .Restore } else { .Purge }
+    if !r.offers(s,ability) { return denied(app.panel,s) }
     let trashed = visible(app,r,s).trashed()
     let count = trashed.count()?
     // Records trashed before the option was turned off must stay reachable.
@@ -206,6 +207,7 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
         let version = params.get(key) ?? ""
         let .Some(row) = trashed.find(std.num.parse_u64(key[4..]) ?? 0)? else { return failed_write(app.panel,s,.Conflict) }
         if key != "row_${row.id}" || version != "${row.revision}" { return failed_write(app.panel,s,.Conflict) }
+        if !r.can(s,ability,row) { return denied(app.panel,s) }
         selected.push(row)
     }
     if selected.is_empty() { return problem(app.panel,s,422,"Select at least one record.") }
@@ -219,7 +221,7 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
                 }
             }
         }
-        app.schema.restore(r.slug,selected,s.role,s.now) catch { e => return failed_write(app.panel,s,e) }
+        app.schema.restore(r.slug,selected,s.account.email,s.now) catch { e => return failed_write(app.panel,s,e) }
         return finish(mut app, "restored", "${selected.len()} from ${r.plural}", r.base())
     }
     if referenced(app,r,selected,true)? {
@@ -264,7 +266,9 @@ priv fn trash_page(app: Application, r: Resource, s: Session, trashed: marrow.Qu
         body.push("<details class=\"fi-section fi-section-has-header fi-collapsible\"><summary class=\"fi-section-header\"><input class=\"fi-checkbox-input\" type=\"checkbox\" form=\"trash\" name=\"row_${row.id}\" value=\"${row.revision}\" aria-label=\"Select $title\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 class=\"fi-section-header-heading\">$title</h2>$origin</div></div><span class=\"fi-icon-btn fi-size-md fi-section-collapse-btn\">${icon("m-chevron-up")}</span></summary>")
         body.push("<div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\">${infolist(fields,row.values,"-${row.id}")}</div></div></details>")
     }
-    body.push("<div class=\"fi-ac fi-align-start\"><button form=\"trash\" class=\"${btn("primary")}\">Restore selected</button><button form=\"trash\" class=\"${btn("danger")}\" formaction=\"${r.base()}/trash/delete\" data-modal>Delete permanently</button>")
+    body.push("<div class=\"fi-ac fi-align-start\">")
+    if r.offers(s,.Restore) { body.push("<button form=\"trash\" class=\"${btn("primary")}\">Restore selected</button>") }
+    if r.offers(s,.Purge) { body.push("<button form=\"trash\" class=\"${btn("danger")}\" formaction=\"${r.base()}/trash/delete\" data-modal>Delete permanently</button>") }
     if current > 1 { body.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/trash?page=${current - 1}\">Previous</a>") }
     if current < pages { body.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/trash?page=${current + 1}\">Next</a>") }
     body.push("</div></div>")

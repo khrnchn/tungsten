@@ -47,15 +47,13 @@ priv fn account_input(f: AccountInput, errors: Map<str, str>) -> str {
     out
 }
 
-const PRIMARY_BUTTON: str = "fi-color fi-color-primary fi-bg-color-400 hover:fi-bg-color-300 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-900 hover:fi-text-color-800 dark:fi-text-color-950 dark:hover:fi-text-color-950 fi-btn fi-size-md"
-
 priv fn sign_in_page(panel: Panel, email: str, error: str) -> str {
     let errors: Map<str, str> = []
     if !error.is_empty() { errors.insert("email", error.clone()) }
     let form = "<form class=\"fi-sc-form\" method=\"post\" action=\"/login\"><div class=\"fi-sc fi-sc-has-gap fi-grid\">"
     form.push(account_input(AccountInput { name: "email", label: "Email address", kind: "email", fills: "username", value: email.clone(), focused: true }, errors))
     form.push(account_input(AccountInput { name: "password", label: "Password", fills: "current-password" }, errors))
-    form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"$PRIMARY_BUTTON\">Sign in</button></div></div></form>")
+    form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn("primary")}\">Sign in</button></div></div></form>")
     simple_page("Sign in", "", panel.brand, form)
 }
 
@@ -69,7 +67,7 @@ priv fn first_admin_page(panel: Panel, name: str, email: str, errors: Map<str, s
         AccountInput { name: "password", label: "Password", fills: "new-password", hint: "Use at least $PASSWORD_LENGTH characters." },
         AccountInput { name: "confirmation", label: "Confirm password", fills: "new-password" },
     ] { form.push(account_input(f, errors)) }
-    form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"$PRIMARY_BUTTON\">Create account</button></div></div></form>")
+    form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn("primary")}\">Create account</button></div></div></form>")
     simple_page("Create the first administrator", "Nobody can sign in to this panel yet.", panel.brand, form)
 }
 
@@ -84,7 +82,7 @@ priv fn profile_page(who: SignedIn, form: ProfileForm, errors: Map<str, str>, se
         AccountInput { name: "confirmation", label: "Confirm new password", fills: "new-password", required: false },
         AccountInput { name: "current", label: "Current password", fills: "current-password", required: false, hint: "Needed to change your email address or password." },
     ] { out.push(account_input(f, errors)) }
-    out.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button type=\"submit\" class=\"$PRIMARY_BUTTON\">Save changes</button><a href=\"/admin\" class=\"fi-btn fi-size-md\">Cancel</a></div></div></form>")
+    out.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button type=\"submit\" class=\"${btn("primary")}\">Save changes</button><a href=\"/admin\" class=\"${btn("gray")}\">Cancel</a></div></div></form>")
 
     out.push("<section class=\"fi-section fi-section-has-header\" aria-labelledby=\"sessions\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 id=\"sessions\" class=\"fi-section-header-heading\">Browser sessions</h2><p class=\"fi-section-header-description\">Sign out any browser you do not recognize, then change your password.</p></div></div></header><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><ul class=\"fi-sc fi-sc-has-gap fi-sc-dense fi-grid\">")
     for item in sessions {
@@ -109,7 +107,7 @@ priv fn profile_page(who: SignedIn, form: ProfileForm, errors: Map<str, str>, se
     }
     out.push("</ul></div>")
     if sessions.len() > 1 {
-        out.push("<footer class=\"fi-section-footer\"><form method=\"post\" action=\"/admin/profile/sessions\">${hidden("csrf", who.csrf)}${hidden("session", "others")}<button type=\"submit\" class=\"fi-btn fi-size-md\">Sign out all other browsers</button></form></footer>")
+        out.push("<footer class=\"fi-section-footer\"><form method=\"post\" action=\"/admin/profile/sessions\">${hidden("csrf", who.csrf)}${hidden("session", "others")}<button type=\"submit\" class=\"${btn("gray")}\">Sign out all other browsers</button></form></footer>")
     }
     out.push("</div></section>")
     simple_page("Profile", "", "", out)

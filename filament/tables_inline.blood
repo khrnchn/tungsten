@@ -60,7 +60,7 @@ priv fn save_cell(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let .Some(value) = params.lookup("value") else { return http.Response.status(400) }
     let input = row.values.clone()
     input.insert(name.clone(), value)
-    let response = write_row(mut app, r, s, row, input, "cell", name)?
+    let response = write_row(mut app, r, s, row, input, "cell", .Edit, name)?
     if response.status != 303 { return response }
     // Rebuild the list address from accepted options. The submitted text is never used as a URL.
     let page = table_state(r.columns, fields, params_of(std.bytes.of_str(params.get("view") ?? "")) ?? [])

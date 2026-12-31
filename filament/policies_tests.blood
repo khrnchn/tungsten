@@ -121,21 +121,22 @@ test "the default policy matches the options of the resource in every combinatio
         let p = r.default_policy()
         assert p.valid(r)
         for role in ["Administrator", "Editor", "Viewer", "Owner"] {
-            let s = panel_actor(role)
             let who = person(role)
             let known = role != "Owner"
+            let admin = role == "Administrator"
+            let writes = known && role != "Viewer" && !r.read_only && (admin || !r.admins_only)
             for ability in every_ability() {
                 let expected = match ability {
-                    .List | .View | .Export => known && r.allowed(s),
-                    .Create | .Edit => r.writable(s),
-                    .Delete | .Restore | .Purge => r.deletable(s),
-                    .History => r.allowed(s) && role == "Administrator",
-                    .Run(name) => r.writable(s) && r.actions.any({ a => a.name == name && permitted(a, s) }),
+                    .List | .View | .Export => known && (admin || !r.admins_only),
+                    .Create | .Edit => writes,
+                    .Delete | .Restore | .Purge => admin && writes && r.allow_delete,
+                    .History => admin,
+                    .Run(name) => writes && (admin || name == "publish"),
                 }
                 assert p.offers(who, ability) == expected
                 for data in ["title=A&team=Open", "title=A&team=Private", "title=A"] {
                     let row = note_row(data)
-                    assert p.can(who, ability, row) == (expected && r.visible(s, row))
+                    assert p.can(who, ability, row) == (expected && (admin || r.scope_key.is_empty() || row.values.lookup("team") == .Some("Open")))
                 }
             }
         }

@@ -27,19 +27,25 @@ priv fn csrf_of(page: str) -> str {
     page[at..at + 64].clone()
 }
 
+// Accounts named after their role, all with OWNER_PASSWORD.
 priv fn server_fixture() -> std.sync.Mutex<Runtime> needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
     let app = action_fixture()?
     app.panel.brand = "Journal <&>"
     app.panel.accent = "#7c3aed"
-    let keys = Keys { admin: "admin-key", editor: "editor-key", viewer: "viewer-key" }
-    std.sync.Mutex.new(Runtime { login: LoginState { keys, port: 9000 }, app })
+    let hash = password_hash(OWNER_PASSWORD, std.bytes.of_str("saltsaltsaltsalt"))?
+    for role in ["Administrator", "Editor", "Viewer"] {
+        let _ = app.accounts.schema.save("panel_accounts", 0, 0, marrow.values([
+            ("name", role.clone()), ("email", "${std.text.lower(role)}@example.com"), ("role", role.clone()), ("password", hash.clone()),
+        ]))?
+    }
+    std.sync.Mutex.new(Runtime { gate: Gate { setup_key: "setup", port: 9000 }, app })
 }
 
-test "a write shows one message once and keeps it in the inbox of its role" {
+test "a write shows one message once and keeps it in the list of its account" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
-        let signed = exchange(state, "POST", "/login", "", "key=editor-key")
+        let signed = exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery")
         assert signed.status == 303 && signed.location == "/admin"
         let me = cookie_pair(signed, "filament_9000")
         let forged = exchange(state, "GET", "/admin/posts?done=deleted", me, "")
@@ -59,7 +65,7 @@ test "a write shows one message once and keeps it in the inbox of its role" {
         assert !exchange(state, "GET", saved.location, me, "").body.contains("Record created.")
         let inbox = exchange(state, "GET", "/admin/notifications", me, "").body
         assert inbox.contains("1 unread") && inbox.contains("href=\"/admin/posts/4\"")
-        let other = cookie_pair(exchange(state, "POST", "/login", "", "key=viewer-key"), "filament_9000")
+        let other = cookie_pair(exchange(state, "POST", "/login", "", "email=viewer%40example.com&password=correct+horse+battery"), "filament_9000")
         assert exchange(state, "GET", "/admin/notifications", other, "").body.contains("No notifications</h2>")
         assert exchange(state, "POST", "/admin/notifications/clear", me, "through=1").status == 403
         assert exchange(state, "POST", "/admin/notifications/read", me, "csrf=$csrf&through=1").status == 303
@@ -73,7 +79,7 @@ test "theme choice is validated, remembered and returns to a readable page" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
-        let me = cookie_pair(exchange(state, "POST", "/login", "", "key=admin-key"), "filament_9000")
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=administrator%40example.com&password=correct+horse+battery"), "filament_9000")
         let page = exchange(state, "GET", "/admin", me, "").body
         assert page.contains("class=\"fi\" data-theme=\"system\"")
         let csrf = csrf_of(page)
@@ -98,23 +104,108 @@ test "failed sign-ins do not lock out a browser that signed in before" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let state = server_fixture()?
         defer { let _ = state.into_inner() }
-        let device = cookie_pair(exchange(state, "POST", "/login", "", "key=viewer-key"), "filament_device_9000")
-        assert !device.is_empty()
-        for _ in 0..12 { assert exchange(state, "POST", "/login", "", "key=wrong").status == 403 }
-        assert exchange(state, "POST", "/login", "", "key=viewer-key").status == 429
-        assert exchange(state, "POST", "/login", "filament_device_9000=made-up", "key=viewer-key").status == 429
-        // The cookie opens only its own role, and does not reveal that another key is right.
-        let right = exchange(state, "POST", "/login", device, "key=admin-key")
-        let wrong = exchange(state, "POST", "/login", device, "key=wrong")
-        assert right.status == 429 && right.body == wrong.body
-        let again = exchange(state, "POST", "/login", device, "key=viewer-key")
-        assert again.status == 303
-        // Each sign-in replaces the device token.
-        assert exchange(state, "POST", "/login", device, "key=viewer-key").status == 429
-        let next = cookie_pair(again, "filament_device_9000")
-        for _ in 0..12 { assert exchange(state, "POST", "/login", next, "key=wrong").status == 429 }
-        assert exchange(state, "POST", "/login", next, "key=viewer-key").status == 429
+        let right = "email=viewer%40example.com&password=correct+horse+battery"
+        let wrong = "email=viewer%40example.com&password=wrong"
+        let device = cookie_pair(exchange(state, "POST", "/login", "", right), "filament_device_9000")
+        let unknown = exchange(state, "POST", "/login", "", "email=nobody%40example.com&password=wrong")
+        let known = exchange(state, "POST", "/login", "", wrong)
+        assert known.status == 403 && unknown.status == 403 && known.cookies.is_empty()
+        assert known.body.replace("viewer@", "nobody@") == unknown.body
+        for _ in 0..4 { assert exchange(state, "POST", "/login", "", wrong).status == 403 }
+        assert exchange(state, "POST", "/login", "", right).status == 429
+        assert exchange(state, "POST", "/login", device, right).status == 303
         std.sys.Clock.Test.advance(std.time.seconds(61))
-        assert exchange(state, "POST", "/login", "", "key=admin-key").status == 303
+        assert exchange(state, "POST", "/login", "", right).status == 303
+    }
+}
+
+test "an empty panel asks for its first administrator" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = std.sync.Mutex.new(Runtime { gate: Gate { setup_key: "setup", port: 9000 }, app: action_fixture()? })
+        defer { let _ = state.into_inner() }
+        assert exchange(state, "GET", "/login", "", "").body.contains("Create the first administrator")
+        let form = "name=Ana&email=ana%40example.com&password=correct+horse+battery&confirmation=correct+horse+battery&key="
+        let refused = exchange(state, "POST", "/login", "", "${form}guess")
+        assert refused.status == 422 && refused.body.contains("The setup key is incorrect.") && !refused.body.contains("guess")
+        let made = exchange(state, "POST", "/login", "", "${form}setup")
+        assert made.status == 303 && !cookie_pair(made, "filament_9000").is_empty()
+        assert exchange(state, "GET", "/login", "", "").body.contains("Sign in")
+        assert exchange(state, "POST", "/login", "", "${form.replace("ana%40", "eve%40")}setup").status == 403
+    }
+}
+
+test "the profile changes the account and only its own sessions" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        let login = "email=editor%40example.com&password=correct+horse+battery"
+        let here = cookie_pair(exchange(state, "POST", "/login", "", login), "filament_9000")
+        let there = cookie_pair(exchange(state, "POST", "/login", "", login), "filament_9000")
+        let csrf = csrf_of(exchange(state, "GET", "/admin/profile", here, "").body)
+        assert exchange(state, "POST", "/admin/profile", here, "name=Eve&email=editor%40example.com").status == 403
+        assert exchange(state, "POST", "/admin/profile", here, "csrf=$csrf&name=&email=editor%40example.com").status == 422
+        assert exchange(state, "POST", "/admin/profile", here, "csrf=$csrf&name=Eve&email=editor%40example.com").status == 303
+        let shown = exchange(state, "GET", "/admin/profile", here, "").body
+        assert shown.contains("value=\"Eve\"") && shown.contains("Profile saved.")
+        assert !exchange(state, "GET", "/admin/profile", here, "").body.contains("Profile saved.")
+        assert exchange(state, "POST", "/admin/profile/sessions", here, "csrf=$csrf&session=others").status == 303
+        assert exchange(state, "GET", "/admin", there, "").location == "/login"
+        let form = "csrf=$csrf&name=Eve&email=editor%40example.com&password=another+long+one&confirmation=another+long+one&current=correct+horse+battery"
+        let changed = exchange(state, "POST", "/admin/profile", here, form)
+        assert changed.status == 303 && exchange(state, "GET", "/admin", here, "").location == "/login"
+        let next = cookie_pair(changed, "filament_9000")
+        let page = exchange(state, "GET", "/admin/profile", next, "").body
+        assert page.contains("Profile saved.") && csrf_of(page) != csrf
+        assert exchange(state, "POST", "/logout", next, "csrf=${csrf_of(page)}").status == 303
+        assert exchange(state, "GET", "/admin", next, "").location == "/login"
+    }
+}
+
+test "a policy decides about each record on every route" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        state.with { mut run =>
+            let posts = run.app.panel.resources[1].clone()
+            posts.scope_key = ""
+            posts.importable = true
+            posts.actions = [Action { name: "publish", label: "Publish now", key: "state", value: "Published" }]
+            posts.policy = .Some(policy().allow_all("Administrator")
+                .allow("Editor", [.List, .View, .Edit, .Delete, .Run("publish")])
+                .only("Editor", "team", "Open")
+                .when("Editor", .Delete, "board", "2")
+                .unless("Editor", .Edit, "state", "Published")
+                .when("Editor", .Run("publish"), "board", "1"))
+            run.app.panel.resources[1] = posts
+            assert run.app.panel.valid()
+        }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        let list = exchange(state, "GET", "/admin/posts", me, "").body
+        let csrf = csrf_of(list)
+        assert list.contains("Line one") && !list.contains("Secret Post") && !list.contains("/admin/posts/create")
+        // The other team's record does not exist for this role.
+        for path in ["/admin/posts/2", "/admin/posts/2/edit", "/admin/posts/2/delete"] {
+            assert exchange(state, "GET", path, me, "").status == 404
+        }
+        for path in ["/admin/posts/create", "/admin/posts/export", "/admin/posts/import", "/admin/posts/1/history", "/admin/posts/trash", "/admin/posts/1/delete", "/admin/posts/3/action/publish"] {
+            assert exchange(state, "GET", path, me, "").status == 403
+        }
+        assert exchange(state, "GET", "/admin/posts/3/delete", me, "").status == 200
+        assert exchange(state, "GET", "/admin/posts/1/edit", me, "").status == 200
+        assert exchange(state, "POST", "/admin/posts/1/delete", me, "csrf=$csrf&revision=1").status == 403
+        assert exchange(state, "POST", "/admin/posts/3/action/publish", me, "csrf=$csrf&revision=1").status == 403
+        assert exchange(state, "POST", "/admin/posts/1/action/publish", me, "csrf=$csrf&revision=1").status == 303
+        // The record is published now, which ends editing it.
+        assert exchange(state, "GET", "/admin/posts/1/edit", me, "").status == 403
+        assert exchange(state, "POST", "/admin/posts/1/edit", me, "csrf=$csrf&revision=2&title=X&board=1&team=Open&state=Draft").status == 403
+        let bulk = exchange(state, "POST", "/admin/posts/bulk/delete", me, "csrf=$csrf&row_1=2")
+        assert bulk.status != 303
+        assert exchange(state, "GET", "/admin/posts/1", me, "").status == 200
+        // A new role counts from the next request, without signing in again.
+        state.with { mut run =>
+            run.app.accounts.set_role(2, "Viewer")?
+        }
+        assert exchange(state, "GET", "/admin/posts", me, "").status == 403
+        assert exchange(state, "POST", "/admin/posts/3/delete", me, "csrf=$csrf&revision=1").status == 403
     }
 }

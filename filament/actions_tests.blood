@@ -3,7 +3,8 @@ namespace filament
 // Exercise the same dispatch, schema, validation, persistence and views as
 // the web server. The HTTP layer authenticates users before this boundary.
 priv fn panel_actor(role: str) -> Session {
-    Session { role: role.clone(), csrf: "unit-session", expires: std.u64.MAX }
+    let id: u64 = match role { "Administrator" => 1, "Editor" => 2, _ => 3 }
+    Session { account: Account { id, name: role.clone(), email: role.clone(), role: role.clone() }, csrf: "unit-session" }
 }
 
 priv fn panel_values(data: str) -> Map<str,str> { params_of(data) ?? [] }
@@ -338,7 +339,7 @@ test "actions ask for structured input" {
         // A broken value inside a stored row must also stop a batch.
         let broken = marrow.Write { table: "tasks", id: 1, revision: 2, values: panel_values("name=One&steps=%5B%7B%22what%22%3A%22%22%7D%5D") }
         let _ = app.schema.save_all([broken])?
-        let batch = plan_batch(app, app.panel.resources[0], editor, panel_values("row_1=3"), panel_values("name=New"), [], { _ => "" })?
+        let batch = plan_batch(app, app.panel.resources[0], editor, panel_values("row_1=3"), panel_values("name=New"), [], .Edit, { _ => "" })?
         assert batch.writes.is_empty() && batch.refused[0].reason == "Steps: What is required."
     }
 }

@@ -16,7 +16,13 @@ const UNSTYLED: Vec<str> = [
 priv fn sample_pages() -> Vec<str> needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
     let app = seeded_app(demo_panel(), demo_data())?
     let admin = panel_actor("Administrator")
-    let out: Vec<str> = [login_screen(app.panel, "dark", "Wrong key.")]
+    let _ = add_account(app.accounts, "Administrator", "Administrator")?
+    let out: Vec<str> = [
+        sign_in_page(app.panel, "", "Wrong."), first_admin_page(app.panel, "", "", []),
+        profile_page(SignedIn { id: 1, account: admin.account.clone(), csrf: "" }, ProfileForm { name: "", email: "" }, [], [
+            OpenSession { id: 1, agent: "", started: 0, seen: 0 }, OpenSession { id: 2, agent: "", started: 0, seen: 0 },
+        ]),
+    ]
     for path in [
         "/admin", "/admin?from=x", "/admin?pick=Completed", "/admin/reports", "/admin/search?q=trail", "/admin/search?q=zzz", "/admin/nothing",
         "/admin/notifications", "/admin/projects", "/admin/projects?group=status&q=a&filter_status=Active&sort=budget&page=2&per_page=5",
@@ -36,7 +42,7 @@ priv fn sample_pages() -> Vec<str> needs { sql.Db } fails { marrow.Error, std.sy
         out.push(panel_body(served(mut app, admin, parts[0], true, panel_values(parts[1]))))
     }
     let notes = [Notification { title: "Title", tone, body: "Body", url: "/admin" } for tone in [Tone.Success, Tone.Warning, Tone.Danger]]
-    for note in notes { app.inbox.deliver("Administrator", note, 0) }
+    for note in notes { app.accounts.notify(admin.account.id, note, 0)? }
     out.push(flash_html(notes))
     // Saves answer with a redirect. They fill the history and the trash.
     let changed = rows(app, "tasks")?[11].values.clone()

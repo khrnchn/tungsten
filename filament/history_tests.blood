@@ -208,7 +208,7 @@ test "trashed records leave every ordinary page and choice" {
 test "restore returns a record and makes earlier edit forms conflict" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = member_fixture()?
-        let admin = Session { role: "Administrator", csrf: "unit-session", expires: std.u64.MAX, now: "2027-01-03T10:00:00Z" }
+        let admin = Session { now: "2027-01-03T10:00:00Z", ..panel_actor("Administrator") }
         assert served(mut app, admin, "/admin/members/bulk/delete", true, panel_values("row_1=1")).status == 303
         let bin = panel_body(served(mut app, admin, "/admin/members/trash", false, []))
         assert bin.contains("Aina") && bin.contains("name=\"row_1\" value=\"2\"") && bin.contains("2027-01-03 10:00 UTC")

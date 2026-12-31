@@ -12,6 +12,8 @@ pub struct Resource {
     pub icon: str = "list"
     pub parents: Map<str,str> = []
     pub actions: Vec<Action> = []
+    /// Who may do what. Without one, the four options below and scope_key decide.
+    pub policy: Option<Policy> = .None
     pub admins_only: bool = false
     pub read_only: bool = false
     pub allow_delete: bool = true
@@ -49,7 +51,7 @@ pub struct Panel {
 pub struct Application {
     pub panel: Panel
     pub schema: marrow.Schema
-    pub inbox: Inbox = Inbox {}
+    pub accounts: Accounts
     // Messages from the current request. The server empties this after every request.
     priv outbox: Vec<Notification> = []
 }
@@ -58,7 +60,7 @@ pub fn Panel.start(move panel: Panel) -> Application needs { sql.Db } fails { st
     if !panel.valid() { fail std.sys.io(.Invalid, "The panel has a missing, repeated or unknown name.") }
     let schema = panel.schema()
     schema.create_tables()?
-    Application { panel: move panel, schema }
+    Application { panel: move panel, schema, accounts: Accounts.start()? }
 }
 
 /// The tables behind the resources.
@@ -94,11 +96,7 @@ priv fn visible(app: Application, r: Resource, session: Session) -> marrow.Query
     for key in r.parents.keys_view() { tables.push(r.parents.get(key) ?? "") }
     for table in tables {
         let .Some(target) = app.panel.resource(table) else { continue }
-        if !target.allowed(session) {
-            q = q.guard(table, .Nothing)
-        } else if !target.scope_key.is_empty() && session.role != "Administrator" {
-            q = q.guard(table, .Only { column: target.scope_key.clone(), value: target.scope_value.clone() })
-        }
+        q = target.rules().guard(q, session.account, table)
     }
     q
 }
@@ -137,6 +135,9 @@ pub fn Panel.valid(panel: Panel) -> bool {
         }
         if !r.scope_key.is_empty() && !names.contains(r.scope_key) { return false }
         if !names.contains(r.title) || !fields_valid(r.fields) { return false }
+        if !r.rules().valid(r) { return false }
+        // Options that a policy would silently replace.
+        if r.policy.is_some() && (r.admins_only || r.read_only || !r.allow_delete || !r.scope_key.is_empty() || r.actions.any({ a => a.admins_only })) { return false }
         for key in r.parents.keys_view() {
             let slug = r.parents.get(key) ?? ""
             if !names.contains(key) || panel.resource(slug).is_none() || slug == r.slug { return false }
@@ -153,23 +154,12 @@ pub fn Panel.valid(panel: Panel) -> bool {
     panel.schema().valid() && extras_valid(panel)
 }
 
-pub fn Resource.allowed(r: Resource, session: Session) -> bool {
-    !r.admins_only || session.role == "Administrator"
-}
+/// The policy of this resource, or the one that its options describe.
+pub fn Resource.rules(r: Resource) -> Policy { r.policy.clone() ?? r.default_policy() }
 
-pub fn Resource.writable(r: Resource, session: Session) -> bool {
-    r.allowed(session) && !r.read_only && (session.role == "Administrator" || session.role == "Editor")
-}
+pub fn Resource.offers(r: Resource, s: Session, ability: Ability) -> bool { r.rules().offers(s.account, ability) }
 
-pub fn Resource.deletable(r: Resource, session: Session) -> bool {
-    r.writable(session) && r.allow_delete && session.role == "Administrator"
-}
-
-pub fn Resource.visible(r: Resource, session: Session, row: marrow.Record) -> bool {
-    if !r.allowed(session) { return false }
-    if r.scope_key == "" || session.role == "Administrator" { return true }
-    row.values.lookup(r.scope_key) == .Some(r.scope_value.clone())
-}
+pub fn Resource.can(r: Resource, s: Session, ability: Ability, row: marrow.Record) -> bool { r.rules().can(s.account, ability, row) }
 
 priv fn record_title(r: Resource, row: marrow.Record) -> str {
     let title = row.values.get(r.title) ?? ""

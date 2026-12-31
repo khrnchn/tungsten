@@ -13,8 +13,9 @@ const NOTIFICATIONS_PER_ACCOUNT: u64 = 100
 /// that session also shows it once.
 pub fn Accounts.notify(a: Accounts, account: u64, note: Notification, now: i64, session: u64 = 0)
     needs { sql.Db } fails { marrow.Error } {
+    let tone = match note.tone { .Success => "Success", .Warning => "Warning", .Danger => "Error" }
     let _ = a.schema.save("panel_notifications", 0, 0, marrow.values([
-        ("account", "$account"), ("title", note.title.clone()), ("tone", tone_name(note.tone)), ("body", note.body.clone()), ("url", note.url.clone()),
+        ("account", "$account"), ("title", note.title.clone()), ("tone", tone), ("body", note.body.clone()), ("url", note.url.clone()),
         ("at", "$now"), ("session", if session == 0 { "" } else { "$session" }),
     ]))?
     let old = a.schema.query("panel_notifications").filter("account", "$account").limit(100, NOTIFICATIONS_PER_ACCOUNT).get()?

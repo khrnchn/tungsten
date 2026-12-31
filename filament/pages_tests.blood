@@ -1,0 +1,12 @@
+namespace filament
+
+test "global search skips resources without a searchable column and searches without words" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        app.panel.resources[2].columns = [column("name", "Name")]
+        let admin = panel_actor("Administrator")
+        let found = panel_body(served(mut app, admin, "/admin/search", false, panel_values("q=secret")))
+        assert found.contains("Secret Post") && !found.contains("Secret Log")
+        assert panel_body(served(mut app, admin, "/admin/search", false, panel_values("q=%22"))).contains("No search results found.")
+    }
+}

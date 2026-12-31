@@ -32,9 +32,10 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let q = (params.get("q") ?? "").trim()
     let groups = ""
-    if !q.is_empty() {
+    // Without a term or a column to look in, a list would show every record.
+    if !table_terms(q).is_empty() {
         for r in app.panel.resources {
-            if !r.offers(s, .List) { continue }
+            if !r.offers(s, .List) || !r.columns.any({ c => c.can_search }) { continue }
             let input: Map<str,str> = []
             input.insert("q", q.clone())
             let matches = select_table(visible(app, r, s), r.columns, schema(app, r, s)?, input)?

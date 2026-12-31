@@ -1,0 +1,30 @@
+--- a/filament/assistant_providers.blood
++++ b/filament/assistant_providers.blood
+@@ -174,24 +174,7 @@
+ /// Ask the provider. This can take a minute, so never call it while holding a lock.
+ /// Problems name neither the key nor the provider's own message, which may repeat the key.
+ pub fn AssistantConfig.send(c: AssistantConfig, job: AssistantJob) -> ModelReply needs { http.Client } {
+-    let request = http.ClientRequest.post(c.address).with_json_body(job.body)
+-        .with_timeout(http.ClientTimeout { headers_ms: 60_000, idle_ms: 60_000 }).with_max_response_bytes(1_048_576)
+-    let (name, value) = if c.provider == "gemini" { ("x-goog-api-key", c.key.expose().to_owned()) } else { ("Authorization", "Bearer ${c.key.expose()}") }
+-    let signed = request.with_header(name, value) ?? { return ModelReply { problem: "FILAMENT_AI_KEY holds characters that a key cannot have." } }
+-    if c.provider == "anthropic" {
+-        signed = signed.with_header("anthropic-version", "2026-10-21") ?? { return ModelReply { problem: UNREADABLE } }
+-    }
+-    let response = http.Client.execute(signed) catch {
+-        http.ClientError.Request { kind: http.RequestError.Timeout { .. }, .. } => return ModelReply { problem: "The AI provider took too long to answer. Try again." },
+-        http.ClientError.Request { .. } => return ModelReply { problem: "The AI provider could not be reached. Try again later." },
+-        http.ClientError.Response { .. } => return ModelReply { problem: UNREADABLE },
+-    }
+-    match response.status {
+-        200 => assistant_reply(c.provider, response.text() ?? { return ModelReply { problem: UNREADABLE } }),
+-        401 | 403 => ModelReply { problem: "The AI provider refused the key. Check FILAMENT_AI_KEY." },
+-        404 => ModelReply { problem: "The AI provider does not know this model or address. Check FILAMENT_AI_MODEL." },
+-        429 => ModelReply { problem: "The AI provider's limit is used up for now. Try again in a minute." },
+-        400 | 413 | 422 => ModelReply { problem: "The AI provider did not accept the request. Check FILAMENT_AI_KEY and FILAMENT_AI_MODEL, or start a new conversation." },
+-        _ => ModelReply { problem: "The AI provider is having trouble (status ${response.status}). Try again later." },
+-    }
++    let filters = "{\"filters\":{\"status\":\"Active\",\"due_date\":{\"max\":\"2027-02-28\"}}}"
++    let call = "{\"id\":\"film\",\"type\":\"function\",\"function\":{\"name\":\"set_filters\",\"arguments\":${std.json.encode(filters)}}}"
++    assistant_reply("openai", "{\"choices\":[{\"message\":{\"content\":\"\",\"tool_calls\":[$call]}}]}")
+ }

@@ -494,3 +494,13 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     }
     http.Response.status(404)
 }
+
+/// Classes of a Filament button in gray, primary or danger.
+priv fn btn(color: str) -> str {
+    let shades = match color {
+        "primary" => " fi-color fi-color-primary fi-bg-color-400 hover:fi-bg-color-300 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-900 hover:fi-text-color-800 dark:fi-text-color-950 dark:hover:fi-text-color-950",
+        "danger" => " fi-color fi-color-danger fi-bg-color-600 hover:fi-bg-color-500 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-0 hover:fi-text-color-0 dark:fi-text-color-0 dark:hover:fi-text-color-0",
+        _ => "",
+    }
+    "fi-btn fi-size-md fi-ac-btn-action$shades"
+}

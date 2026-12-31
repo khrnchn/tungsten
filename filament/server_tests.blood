@@ -45,7 +45,7 @@ test "a write shows one message once and keeps it in the inbox of its role" {
         let forged = exchange(state, "GET", "/admin/posts?done=deleted", me, "")
         assert forged.status == 200 && !forged.body.contains("Selection deleted.")
         assert forged.body.contains("Journal &lt;&amp;&gt;") && !forged.body.contains("Journal <&>")
-        assert forged.body.contains("--brand:#7c3aed")
+        assert forged.body.contains("--primary-500:oklch(0.683 0.17 293)")
         let csrf = csrf_of(forged.body)
         let form = "csrf=$csrf&title=New&board=1&team=Open&state=Draft"
         assert exchange(state, "POST", "/admin/posts/create", me, "title=New&board=1&team=Open&state=Draft").status == 403
@@ -60,12 +60,12 @@ test "a write shows one message once and keeps it in the inbox of its role" {
         let inbox = exchange(state, "GET", "/admin/notifications", me, "").body
         assert inbox.contains("1 unread") && inbox.contains("href=\"/admin/posts/4\"")
         let other = cookie_pair(exchange(state, "POST", "/login", "", "key=viewer-key"), "filament_9000")
-        assert exchange(state, "GET", "/admin/notifications", other, "").body.contains("No notifications.")
+        assert exchange(state, "GET", "/admin/notifications", other, "").body.contains("No notifications</h2>")
         assert exchange(state, "POST", "/admin/notifications/clear", me, "through=1").status == 403
         assert exchange(state, "POST", "/admin/notifications/read", me, "csrf=$csrf&through=1").status == 303
         assert exchange(state, "GET", "/admin/notifications", me, "").body.contains("0 unread")
         assert exchange(state, "POST", "/admin/notifications/clear", me, "csrf=$csrf&through=1").status == 303
-        assert exchange(state, "GET", "/admin/notifications", me, "").body.contains("No notifications.")
+        assert exchange(state, "GET", "/admin/notifications", me, "").body.contains("No notifications</h2>")
     }
 }
 
@@ -75,7 +75,7 @@ test "theme choice is validated, remembered and returns to a readable page" {
         defer { let _ = state.into_inner() }
         let me = cookie_pair(exchange(state, "POST", "/login", "", "key=admin-key"), "filament_9000")
         let page = exchange(state, "GET", "/admin", me, "").body
-        assert page.contains("data-theme=\"system\"")
+        assert page.contains("class=\"fi\" data-theme=\"system\"")
         let csrf = csrf_of(page)
         assert exchange(state, "POST", "/admin/theme", me, "theme=dark").status == 403
         assert exchange(state, "POST", "/admin/theme", me, "csrf=$csrf&theme=neon").status == 400
@@ -88,8 +88,8 @@ test "theme choice is validated, remembered and returns to a readable page" {
             assert exchange(state, "POST", "/admin/theme", me, form, from).location == "/admin"
         }
         let chosen = cookie_pair(dark, "filament_theme_9000")
-        assert exchange(state, "GET", "/admin", "$me; $chosen", "").body.contains("data-theme=\"dark\"")
-        assert exchange(state, "GET", "/login", chosen, "").body.contains("data-theme=\"dark\"")
+        assert exchange(state, "GET", "/admin", "$me; $chosen", "").body.contains("class=\"fi dark\" data-theme=\"dark\"")
+        assert exchange(state, "GET", "/login", chosen, "").body.contains("class=\"fi dark\" data-theme=\"dark\"")
         assert exchange(state, "GET", "/login", "filament_theme_9000=x\"><b>", "").body.contains("data-theme=\"system\"")
     }
 }

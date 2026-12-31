@@ -86,7 +86,7 @@ priv fn secured(move response: http.Response) -> http.Response {
     response.with_header("Cache-Control", cache)
         .with_header("X-Content-Type-Options", "nosniff")
         .with_header("Referrer-Policy", "same-origin")
-        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 }
 
 const SIGN_IN_WINDOW: u64 = 60000000000
@@ -154,12 +154,20 @@ priv fn handle_request(mut state: LoginState, mut app: Application, req: http.Re
         if content.split(";")[0] != "application/x-www-form-urlencoded" { return http.Response.status(415) }
     }
     let path = std.text.from_utf8_slice(req.path()) ?? { return http.Response.status(400) }
-    if path == "/panel.js" || path == "/filament.css" {
+    if path == "/panel.js" || path == "/filament.css" || path == "/inter.woff2" {
         // Browsers keep these files but ask every time, so an upgrade shows at once.
-        let (source, kind) = if path == "/panel.js" { (panel_script(), "javascript") } else { (filament_css(), "css") }
+        let (source, kind) = match path {
+            "/panel.js" => (panel_script(), "text/javascript; charset=utf-8"),
+            "/filament.css" => (filament_css(), "text/css; charset=utf-8"),
+            _ => (inter_font(), "font/woff2"),
+        }
         let tag = "\"${std.enc.hex_str(std.hash.blake3(std.bytes.of_str(source)))}\""
-        let same = (req.header("If-None-Match") ?? "") == tag
-        let file = if same { http.Response.status(304) } else { http.Response.text(200, source).with_content_type("text/$kind; charset=utf-8") }
+        let file = if (req.header("If-None-Match") ?? "") == tag { http.Response.status(304) }
+            else if path != "/inter.woff2" { http.Response.text(200, source).with_content_type(kind) }
+            else {
+                let bytes = try std.enc.base64_decode_vec(std.bytes.of_str(source), .Standard)
+                http.Response.bytes(200, bytes.ok() ?? []).with_content_type(kind)
+            }
         return file.with_header("ETag", tag).with_header("Cache-Control", "no-cache")
     }
     let raw = if post { req.body_bytes() } else { req.query() }
@@ -234,7 +242,8 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>): http.App needs { std.sys
         b.add(.Get, "/admin", 5)?
         b.add(.Get, "/panel.js", 6)?
         b.add(.Get, "/filament.css", 7)?
-        let id: u32 = 8
+        b.add(.Get, "/inter.woff2", 8)?
+        let id: u32 = 9
         for path in ["/admin/{slug}", "/admin/{slug}/{id}", "/admin/{slug}/{id}/{act}", "/admin/{slug}/{id}/{act}/{arg}"] {
             b.add(.Get, path, id)?
             b.add(.Post, path, id + 1)?

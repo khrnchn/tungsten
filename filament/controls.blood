@@ -23,11 +23,11 @@ input[type=range]{appearance:none;height:1.25rem;background:none;cursor:pointer}
 input[type=range]::-webkit-slider-runnable-track{height:.4rem;border-radius:1rem;background:var(--edge)}input[type=range]::-moz-range-track{height:.4rem;border-radius:1rem;background:var(--edge)}
 input[type=range]::-webkit-slider-thumb{appearance:none;width:1.15rem;height:1.15rem;margin-top:-.375rem;border:2px solid var(--brand);border-radius:50%;background:#fff;box-shadow:var(--raise)}input[type=range]::-moz-range-thumb{width:.9rem;height:.9rem;border:2px solid var(--brand);border-radius:50%;background:#fff}
 summary{list-style:none}summary::-webkit-details-marker{display:none}
-:is(.fw-data,.fh-item) summary::before{content:"";display:inline-block;width:.4rem;height:.4rem;margin:0 .55rem .1rem .15rem;border:solid;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .15s}
-:is(.fw-data,.fh-item) details[open]>summary::before,.fw-data[open]>summary::before{transform:rotate(45deg)}
-.fi-field :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea),.fi-buttons label>span,.fi-affix,.fw-filter :is(input,select){background-color:var(--field);border-color:var(--edge);border-radius:8px;box-shadow:var(--raise)}
+.fh-item summary::before{content:"";display:inline-block;width:.4rem;height:.4rem;margin:0 .55rem .1rem .15rem;border:solid;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .15s}
+.fh-item details[open]>summary::before{transform:rotate(45deg)}
+.fi-field :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea),.fi-buttons label>span,.fi-affix{background-color:var(--field);border-color:var(--edge);border-radius:8px;box-shadow:var(--raise)}
 .fi-field .fi-affix>input{background:none;box-shadow:none;border-color:transparent}
-.fi-field :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea):focus-visible,.fw-filter :is(input,select):focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.fi-field :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea):focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
 .fi-affix:focus-within{outline:2px solid var(--accent);outline-offset:-1px}.fi-field .fi-affix>input:focus-visible{outline:0}
 .fi-field input[type=checkbox][role=switch],.ft-table .ft-toggle{background:light-dark(#d4d4d8,#52525b);transition:background .15s}
 .fi-field input[role=switch]:checked,.ft-table .ft-toggle[aria-checked=true]{background:var(--brand)}
@@ -97,10 +97,45 @@ dialog::backdrop{background:light-dark(#09090b80,#09090bbf);animation:ui-fade .1
 dialog .card{margin:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none}dialog .card h2{margin:0 0 .4rem;font-size:.9rem;font-weight:500;color:var(--muted);letter-spacing:0}dialog .notice{box-shadow:none;margin:.6rem 0 1rem}
 dialog [aria-busy] .controls{opacity:.55;pointer-events:none}
 
-.js .toasts{position:fixed;top:calc(65px + .9rem);right:1rem;z-index:6;display:grid;gap:.7rem;width:min(23rem,calc(100vw - 2rem));pointer-events:none}
-.js .toasts .notice{position:relative;margin:0;padding:.9rem 2.9rem .9rem 1rem;border:0;border-left:4px solid var(--tone);border-radius:10px;background:light-dark(#fff,#1f1f24);color:var(--ink);box-shadow:var(--float);pointer-events:auto;animation:ui-toast .2s ease-out}
-.js .toasts .muted{display:block;font-size:.85rem}.ui-toast .ui-dismiss{position:absolute;top:.75rem;right:.75rem;margin:0}
-@keyframes ui-toast{from{opacity:0;transform:translateX(1rem)}}
+/* Shell, dashboard and notifications: what Filament does with scripts or a canvas. */
+@font-face{font-family:'Inter Variable';font-display:swap;font-weight:100 900;src:url(/inter.woff2) format("woff2")}
+.fi-main-ctn{min-height:calc(100dvh - 4rem)}
+@media(max-width:63.99rem){
+.fi-main-sidebar:not(:target,.fi-sidebar-open){visibility:hidden}.fi-main-sidebar:is(:target,.fi-sidebar-open){translate:none;box-shadow:0 20px 25px -5px #0000001a}
+.fi-layout:not(:has(>.fi-main-sidebar:is(:target,.fi-sidebar-open)))>.fi-sidebar-close-overlay{display:none}
+}
+.fi-sidebar-group>details[open]>.fi-sidebar-group-items{margin-top:.25rem}.fi-sidebar-group summary.fi-sidebar-group-btn{cursor:pointer;border-radius:.5rem}
+.fi-sidebar-group>details:not([open]) .fi-sidebar-group-collapse-btn{rotate:-180deg}
+summary:focus-visible{outline:2px solid light-dark(var(--primary-600),var(--primary-500));outline-offset:2px}
+.fi-user-menu>summary{cursor:pointer;border-radius:50%}.fi-user-menu{position:relative}.fi-user-menu>.fi-dropdown-panel{right:0;top:calc(100% + .5rem)}
+.fi-no-notification{visibility:visible}:root:not(.js) :is([data-dismiss],[data-search-results]){display:none}
+:root:not(.js) .fi-no{position:static;margin:2rem 0 -1rem}
+.js [data-apply]{display:none}[data-filter]>.fi-ac:not(:has(a)){display:none}:root:not(.js) [data-filter]>.fi-ac{display:flex}
+[data-inbox-actions]{display:flex}.fi-section.fi-no-database{display:block}[data-results]{border-radius:inherit;overflow:hidden}
+.fi-section .fi-no-notifications>*+*{border-top:1px solid light-dark(var(--gray-200),#ffffff1a)}
+dialog.fi-modal{position:fixed;inset:0;width:100vw;max-width:none;height:100dvh;max-height:none;border-radius:0;background:none;box-shadow:none;overflow:hidden;animation:none}dialog.fi-modal::backdrop{background:none}
+dialog.fi-modal-slide-over .fi-modal-window{animation:fi-slide .3s}@keyframes fi-slide{from{translate:100%}}
+.fw-plot{display:grid;grid-template:minmax(0,1fr) auto auto/auto minmax(0,1fr);gap:.5rem;width:100%;height:18.75rem;font-size:.75rem}
+.fw-scale{position:relative;text-align:right}.fw-scale i{display:block;visibility:hidden;height:0;font-style:normal;white-space:nowrap}
+.fw-scale span{position:absolute;right:0;transform:translateY(-50%);line-height:1;white-space:nowrap}
+.fw-area{position:relative;margin-top:.4rem}.fw-scale{margin-top:.4rem}.fw-area svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.fw-area path,.fw-line{vector-effect:non-scaling-stroke}.fw-lines,.fw-line,.fw-dots{fill:none;stroke:currentColor}.fw-fill{fill:currentColor}
+.fw-lines{stroke-width:1px}.fw-line{stroke-width:2px;stroke-linejoin:round}.fw-dots{stroke-width:6px;stroke-linecap:round}
+.fw-hits{fill:transparent}.fw-hits rect:hover{fill:#71717a1a}
+.fw-names{grid-column:2;position:relative;height:1.2rem}.fw-names span{position:absolute;white-space:nowrap}
+.fw-under{grid-column:2;display:flex;gap:.3rem}.fw-under span{flex:1 1 0;min-width:0;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fw-legend{grid-column:1/-1;display:flex;flex-wrap:wrap;justify-content:center;gap:.4rem .65rem;font-size:.75rem}.fw-legend span{display:flex;align-items:center;gap:.5rem}
+.fw-key{width:.75rem;height:.75rem;border-radius:2px;border:2px solid var(--c,var(--color-500));background:var(--c,light-dark(var(--color-50),transparent))}
+.fw-round{display:flex;flex-direction:column;align-items:center;justify-content:space-between;gap:.75rem;width:100%;height:18.75rem}.fw-round svg{flex:1;min-height:0}
+.fw-round circle{fill:none;stroke:var(--c);stroke-width:10}
+.fw-c1{--c:light-dark(#257de0,#338ced)}.fw-c2{--c:light-dark(#f47230,#e76624)}.fw-c3{--c:light-dark(#00b894,#00a888)}.fw-c4{--c:light-dark(#f2a600,#d28e05)}
+.fw-c5{--c:light-dark(#ee7fac,#e24d8b)}.fw-c6{--c:light-dark(#008a17,#0aac23)}.fw-c7{--c:light-dark(#6a4ce2,#9887ef)}.fw-c8{--c:light-dark(#ec4647,#eb6263)}
+.fw-chart{display:grid;gap:1rem;max-height:18.75rem;overflow:auto;font-size:.875rem;color:light-dark(var(--gray-700),var(--gray-200))}
+.fw-chart>div{position:relative;display:flex;justify-content:space-between;padding-bottom:.9rem;gap:1rem}.fw-chart dd{font-weight:500}
+.fw-track,.fw-track>span{position:absolute;inset:0;border-radius:2px}.fw-track{top:auto;height:.5rem;background:light-dark(var(--gray-100),#ffffff0d)}.fw-track>span{background:currentColor;min-width:2px}
+.fi-wi-stats-overview-stat-chart>svg{display:block;width:100%;height:1.5rem;overflow:visible}
+@container(width<32rem){.fw-wide{display:none}.fw-many span{writing-mode:vertical-rl;max-height:7.5rem;margin:auto;margin-top:0;flex:none}.fw-many{justify-content:space-around;gap:0}}
+
 #main:focus,.ft-table:focus{outline:0}
 @media(max-width:590px){.ui-box,.ui-pop input,.ui-list li{font-size:1rem}.ui-box .ui-trigger,.ui-box .ui-entry{min-height:2.6rem}.ui-sheet{padding:1.1rem 1.1rem 1.2rem}}
 @media(prefers-reduced-motion:reduce){*,::before,::after,::backdrop{animation:none!important;transition:none!important}}

@@ -7,34 +7,31 @@ priv fn problem(panel: Panel, s: Session, status: u16, message: str) -> http.Res
         409 => "Changes blocked",
         _ => "Unable to complete request",
     }
-    let content = "<div role=\"alert\" class=\"notice bad\">${esc(message)}</div><a class=\"btn\" href=\"/admin\">Back to dashboard</a>"
+    let content = "<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">${esc(message)}</p></div></div></div><div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"/admin\">Back to dashboard</a></div>"
     page(status, shell(panel, s, "-", title, "", content))
 }
 
 priv fn create_link(r: Resource, s: Session, query: str) -> str {
     if !r.writable(s) { return "" }
-    "<a class=\"btn primary\" href=\"${r.base()}/create$query\">${icon("plus")} New ${esc(r.singular)}</a>"
+    "<a class=\"${btn("primary")}\" href=\"${r.base()}/create$query\">New ${esc(r.singular)}</a>"
 }
 
 priv fn dashboard(app: Application, s: Session, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    let top = ""
     let content = widget_area(app, s, app.panel.widgets, app.panel.filter, "/admin", params)?
-    let empty = content.is_empty()
-    for r in app.panel.resources {
-        if !r.allowed(s) { continue }
-        if top.is_empty() { top = create_link(r, s, "") }
-        if empty {
-            content.push("<div class=\"card\"><a href=\"${r.base()}\">${esc(r.plural)} (${visible(app, r, s).count()?})</a></div>")
-        }
+    if content.is_empty() {
+        let items: Vec<Widget> = []
+        for r in app.panel.resources { items.push(stat(r.slug, r.plural)) }
+        content = widgets(app, s, items, FilterValues {})?
     }
-    page(200, shell(app.panel, s, "", "Dashboard", top, content))
+    page(200, shell(app.panel, s, "", "Dashboard", "", content))
 }
 
+// The results keep the markup of the live list, which the script takes from this page.
 priv fn search_page(app: Application, s: Session, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let q = (params.get("q") ?? "").trim()
-    let out = ""
+    let groups = ""
     if !q.is_empty() {
         for r in app.panel.resources {
             if !r.allowed(s) { continue }
@@ -42,17 +39,22 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
             input.insert("q", q.clone())
             let matches = select_table(visible(app, r, s), r.columns, schema(app, r, s)?, input)?
             if matches.rows.is_empty() { continue }
-            out.push("<section class=\"card\"><h2>${esc(r.plural)} (${matches.total})</h2>")
+            groups.push("<li class=\"fi-global-search-result-group\"><h3 class=\"fi-global-search-result-group-header\">${esc(r.plural)}</h3><ul class=\"fi-global-search-result-group-results\">")
             for row in matches.rows {
-                out.push("<a class=\"item\" href=\"${r.base()}/${row.id}\">${esc(record_title(r,row))}</a>")
+                groups.push("<li class=\"fi-global-search-result\"><a href=\"${r.base()}/${row.id}\" class=\"fi-global-search-result-link\"><h4 class=\"fi-global-search-result-heading\">${esc(record_title(r,row))}</h4></a></li>")
             }
-            let url = "${r.base()}?"
-            std.url.push_query(mut url, "q", q)
-            out.push("<div class=\"item\"><a href=\"${esc(url)}\">View all results</a></div></section>")
+            if matches.total > matches.rows.len() {
+                let url = "${r.base()}?"
+                std.url.push_query(mut url, "q", q)
+                groups.push("<li class=\"fi-global-search-result\"><a href=\"${esc(url)}\" class=\"fi-global-search-result-link\"><h4 class=\"fi-global-search-result-heading\">View all ${matches.total} results</h4></a></li>")
+            }
+            groups.push("</ul></li>")
         }
     }
-    if out.is_empty() { out = "<p class=\"card\">No matches. Try a different term.</p>" }
-    page(200, shell(app.panel, s, "search", "Results for “$q”", "", out))
+    let results = if groups.is_empty() { "<p class=\"fi-global-search-no-results-message\">No search results found.</p>" }
+        else { "<ul class=\"fi-global-search-results\">$groups</ul>" }
+    let content = "<section class=\"fi-section\"><div class=\"fi-section-content-ctn\" data-results>$results</div></section>"
+    page(200, shell(app.panel, s, "search", if q.is_empty() { "Global search" } else { "Results for “$q”" }, "", content))
 }
 
 priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str>)
@@ -62,29 +64,29 @@ priv fn list_page(app: Application, r: Resource, s: Session, params: Map<str,str
     }
     let content = render_table(visible(app, r, s), r.columns, params, r.base(), s.csrf, access, schema(app, r, s)?)?
     let tools = trash_link(app, r, s)?
-    if r.importable && r.writable(s) { tools.push("<a class=\"btn\" href=\"${r.base()}/import\">Import</a>") }
+    if r.importable && r.writable(s) { tools.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/import\">Import</a>") }
     tools.push(create_link(r, s, ""))
-    page(200, shell(app.panel, s, r.slug, r.plural, tools, content))
+    page(200, shell(app.panel, s, r.slug, r.plural, tools, content, [("List", "")]))
 }
 
 priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let path = "${r.base()}/${row.id}"
-    let tools = if s.role == "Administrator" { "<a class=\"btn\" href=\"$path/history\">History</a>" } else { "" }
+    let tools = if s.role == "Administrator" { "<a class=\"${btn("gray")}\" href=\"$path/history\">History</a>" } else { "" }
     if r.writable(s) {
         for action in r.actions {
             if action.admins_only && s.role != "Administrator" { continue }
             if !applies(action, row) { continue }
-            let tone = if action.danger { "btn red" } else { "btn" }
-            tools.push("<a class=\"$tone\" href=\"$path/action/${action.name}\" data-modal>${esc(action.label)}</a>")
+            let tone = if action.danger { "danger" } else { "gray" }
+            tools.push("<a class=\"${btn(tone)}\" href=\"$path/action/${action.name}\" data-modal>${esc(action.label)}</a>")
         }
-        if r.replicable { tools.push("<a class=\"btn\" href=\"$path/replicate\">Replicate</a>") }
-        if r.deletable(s) { tools.push("<a class=\"btn red\" href=\"$path/delete\" data-modal>Delete</a>") }
-        tools.push("<a class=\"btn primary\" href=\"$path/edit\">Edit</a>")
+        if r.replicable { tools.push("<a class=\"${btn("gray")}\" href=\"$path/replicate\">Replicate</a>") }
+        if r.deletable(s) { tools.push("<a class=\"${btn("danger")}\" href=\"$path/delete\" data-modal>Delete</a>") }
+        tools.push("<a class=\"${btn("primary")}\" href=\"$path/edit\">Edit</a>")
     }
-    let body = "<section class=\"card\">${infolist(schema(app,r,s)?,row.values)}</section>"
+    let body = infolist(schema(app, r, s)?, row.values)
     body.push(related(app, r, s, row, params)?)
-    page(200, shell(app.panel, s, r.slug, record_title(r,row), tools, body))
+    page(200, shell(app.panel, s, r.slug, "View ${record_title(r,row)}", tools, body, [(record_title(r,row), path.clone()), ("View", "")]))
 }
 
 priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record, input: Map<str,str>, errors: Map<str,str>)
@@ -93,11 +95,14 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record,
     let base = r.base()
     let cancel = if creating { base.clone() } else { "$base/${row.id}" }
     let target = if creating { "$base/create" } else { "$cancel/edit" }
-    let heading = if creating { "New ${r.singular}" } else { "Edit ${record_title(r,row)}" }
+    let heading = if creating { "Create ${r.singular}" } else { "Edit ${record_title(r,row)}" }
     let submit = if creating { "Create" } else { "Save changes" }
-    let html = "<form class=\"card\" novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}"
-    if !errors.is_empty() { html.push("<p role=\"alert\" class=\"notice bad\">Check the highlighted fields.</p>") }
+    let html = "<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}"
+    if !errors.is_empty() { html.push("<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">Check the highlighted fields.</p></div></div></div>") }
     html.push(render_fields(schema(app, r, s)?, input, errors))
-    html.push("<div class=\"controls\"><button class=\"btn primary\">$submit</button><a class=\"btn\" href=\"$cancel\">Cancel</a></div></form>")
-    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, heading, "", html))
+    html.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">$submit</button><a class=\"${btn("gray")}\" href=\"$cancel\">Cancel</a></div></div></form>")
+    let trail: Vec<(str, str)> = []
+    if !creating { trail.push((record_title(r,row), cancel.clone())) }
+    trail.push((if creating { "Create" } else { "Edit" }, ""))
+    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, heading, "", html, trail))
 }

@@ -21,7 +21,7 @@ test "inbox changes stay inside the role and the messages that were shown" {
         assert page.contains("&lt;One&gt;") && page.contains("&lt;b&gt;") && !page.contains("Private")
         assert !page.contains("evil.example") && page.contains("href=\"/admin/posts/1\"")
         assert page.contains("2027-01-01 00:00 UTC") && page.contains("2 unread")
-        assert (page.find("<strong>Two") ?? 99999) < (page.find("&lt;One&gt;") ?? 0)
+        assert (page.find("</span>Two</h3>") ?? 99999) < (page.find("&lt;One&gt;") ?? 0)
         assert served(mut app, editor, "/admin/notifications/read", true, panel_values("through=1")).status == 303
         assert unread_count(app.inbox, "Editor") == 1
         assert served(mut app, editor, "/admin/notifications/unread", true, panel_values("id=1")).status == 303

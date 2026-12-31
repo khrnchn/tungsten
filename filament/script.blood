@@ -9,6 +9,12 @@ priv fn panel_script() -> str {
 const page = document.documentElement;
 page.classList.add('js');
 
+// The server cannot know the setting of the system, so this follows it before anything shows.
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+const followSystem = () => { if (page.dataset.theme === 'system') page.classList.toggle('dark', systemDark.matches); };
+systemDark.addEventListener('change', followSystem);
+followSystem();
+
 // ---------------------------------------------------------------- Elements
 
 let ids = 0;
@@ -109,7 +115,7 @@ document.addEventListener('keydown', event => {
 
 document.addEventListener('toggle', event => {
   const menu = event.target;
-  if (!(menu instanceof HTMLDetailsElement) || !menu.matches('.user, .mobile, .ft-menu')) return;
+  if (!(menu instanceof HTMLDetailsElement) || !menu.matches('[data-menu], .ft-menu')) return;
   const at = layers.findIndex(layer => layer.anchor === menu);
   if (!menu.open && at >= 0) closeTo(at);
   if (!menu.open || at >= 0) return;
@@ -772,7 +778,7 @@ async function load(url, keep, replace) {
 // Put new tables in place of the old ones. `keep` is a form that someone may still
 // be using, so only its marked parts change.
 function swap(doc, keep) {
-  const selector = keep?.matches('.fw-filter') ? '#main' : '#main .ft-table';
+  const selector = keep?.matches('[data-filter]') ? '.fi-page-content' : '#main .ft-table';
   const olds = all(document, selector), news = all(doc, selector);
   if (!olds.length || olds.length !== news.length) return location.reload();
   const refocus = keep?.contains(document.activeElement) || !document.activeElement?.closest('#main') ? () => {} : rememberFocus(document.activeElement);
@@ -809,8 +815,8 @@ function swap(doc, keep) {
     if (scroll) scroll.scrollLeft = kept[i].left;
     countRows(table);
   });
-  const links = all(doc, '.bell, .navlink');
-  all(document, '.bell, .navlink').forEach((link, i, list) => { if (list.length === links.length) link.replaceChildren(...links[i].childNodes); });
+  const links = all(doc, '[data-inbox], .fi-sidebar-item-btn');
+  all(document, '[data-inbox], .fi-sidebar-item-btn').forEach((link, i, list) => { if (list.length === links.length) link.replaceChildren(...links[i].childNodes); });
   refocus();
   const table = keep?.matches('.ft-tools') && keep.parentElement;
   if (table) say(table.querySelector('.ft-page > span, .ft-empty')?.textContent || '');
@@ -860,14 +866,17 @@ function saveCell(control, value) {
         // The table may have moved on while this was saving. Then ask for it again.
         if (loads !== at) await load(loading?.url || location.href, null, true);
         else swap(fresh.doc);
-        return toasts(all(fresh.doc, '.toasts .notice'));
+        return toasts(all(fresh.doc, '[data-toast]'));
       }
-      problem = fresh.doc.querySelector('#main .fi-error[role=alert], #main .notice.bad')?.textContent || problem;
+      problem = fresh.doc.querySelector('#main .fi-error[role=alert], #main .fi-callout, #main .notice.bad')?.textContent || problem;
       stale = fresh.status !== 422;
     } catch {}
     const here = document.getElementById(id) && document.querySelector(`#main [name=value][form="${id}"]`);
     if (here) here.sent = undefined;
-    toasts([make('div', { class: 'notice fn-Error', role: 'alert' }, make('strong', null, 'Not saved. '), make('span', { class: 'muted' }, problem))]);
+    const note = document.importNode(document.querySelector('[data-toast-template]').content, true).firstElementChild;
+    note.querySelector('.fi-no-notification-title').append('Not saved.');
+    note.querySelector('.fi-no-notification-body').textContent = problem;
+    toasts([note]);
     if (!here) return;
     if (stale || here.tagName === 'SELECT') {
       // Show what is stored instead of a choice that was refused.
@@ -921,7 +930,7 @@ async function openDialog(trigger, url, options, giveUp) {
 
 function fillDialog(dialog, fresh) {
   const main = fresh.doc.getElementById('main');
-  const parts = [...main.children].filter(child => !child.matches('.head, .toasts, a.btn'));
+  const parts = [...main.querySelector('.fi-page-content').children].filter(child => !child.matches('.fi-ac'));
   dialog.querySelector('h2').textContent = main.querySelector('h1').textContent;
   const content = dialog.querySelector('.ui-content');
   content.replaceChildren(...parts.map(part => document.adoptNode(part)));
@@ -954,7 +963,7 @@ async function submitDialog(dialog, form, submitter) {
 // Show the page a finished action leads to. The list a person came from keeps its filters.
 async function finish(fresh, trigger, dialog) {
   const next = new URL(fresh.url);
-  const notes = all(fresh.doc, '.toasts .notice');
+  const notes = all(fresh.doc, '[data-toast]');
   if (next.pathname === location.pathname && location.search && !next.search) {
     const same = await newest(location.href);
     if (!same) return;
@@ -1000,32 +1009,117 @@ async function changeRows(form, submitter) {
 // ---------------------------------------------------------------- Messages
 
 function toasts(notes) {
-  let region = document.querySelector('.toasts');
-  if (!region) document.querySelector('#main .head').after(region = make('div', { class: 'toasts' }));
+  let region = document.querySelector('[data-toasts]');
+  if (!region) document.getElementById('main').prepend(region = make('div', { class: 'fi-no fi-align-end fi-vertical-align-start', 'data-toasts': '' }));
   region.append(...notes.map(note => document.adoptNode(note)));
-  all(region, '.notice:not(.ui-toast)').forEach(note => {
+  all(region, '[data-toast]').filter(note => !note.shown).forEach(note => {
     let timer = 0;
     const wait = () => {
       clearTimeout(timer);
       // Warnings and errors stay until someone closes them.
-      if (note.matches('.fn-Success') && !note.matches(':hover, :focus-within')) timer = setTimeout(() => note.remove(), 6000);
+      if (note.matches('.fi-status-success') && !note.matches(':hover, :focus-within')) timer = setTimeout(() => note.remove(), 6000);
     };
-    note.classList.add('ui-toast');
-    note.append(button({ class: 'ui-dismiss', 'aria-label': 'Dismiss', click: () => note.remove() }, icon('close')));
+    note.shown = true;
+    note.classList.add('fi-transition-enter-start');
+    setTimeout(() => note.classList.remove('fi-transition-enter-start'), 20);
+    note.querySelector('[data-dismiss]').addEventListener('click', () => note.remove());
     for (const type of ['mouseenter', 'mouseleave', 'focusin']) note.addEventListener(type, wait);
     note.addEventListener('focusout', () => setTimeout(wait));
     wait();
-    if (!note.matches('[role=alert]')) say(all(note, 'strong, .muted').map(part => part.textContent).join(' '));
+    if (!note.matches('[role=alert]')) say(all(note, '.fi-no-notification-title, .fi-no-notification-body').map(part => part.textContent).join(' '));
   });
   while (region.children.length > 5) region.firstElementChild.remove();
 }
+
+// Show the notifications page in a slide-over, and again after each change made in it.
+function openInbox(link, fresh) {
+  const dialog = document.importNode(document.querySelector('[data-inbox-template]').content, true).firstElementChild;
+  dialog.addEventListener('close', () => { dialog.remove(); link.focus({ preventScroll: true }); });
+  dialog.addEventListener('click', event => {
+    if (event.target.closest('[data-close], .fi-modal-close-overlay') || event.target.matches('.fi-modal-window-ctn')) dialog.close();
+  });
+  dialog.trigger = link;
+  document.body.append(dialog);
+  fillInbox(dialog, fresh);
+  dialog.showModal();
+}
+
+function fillInbox(dialog, { doc }) {
+  const bell = doc.querySelector('[data-inbox]'), badge = bell.querySelector('.fi-badge')?.cloneNode(true);
+  dialog.querySelector('h2').replaceChildren('Notifications', badge || '');
+  dialog.querySelector('.fi-modal-header .fi-ac')?.remove();
+  const actions = doc.querySelector('[data-inbox-actions]');
+  if (actions) dialog.querySelector('h2').after(document.adoptNode(actions));
+  dialog.querySelector('.fi-modal-content').replaceChildren(document.adoptNode(doc.querySelector('[data-inbox-list]')));
+  document.querySelector('[data-inbox]').replaceChildren(...bell.childNodes);
+}
+
+async function changeInbox(dialog, form, submitter) {
+  if (dialog.busy) return;
+  dialog.busy = true;
+  try {
+    fillInbox(dialog, await fetchPage(form.getAttribute('action'), post(form, submitter)));
+    dialog.querySelector('.fi-modal-window').focus();
+  } catch { location.assign('/admin/notifications'); } finally { dialog.busy = false; }
+}
+
+// ---------------------------------------------------------------- Search from every page
+
+let searching = 0;
+function searchAll(input) {
+  clearTimeout(searching);
+  const field = input.closest('.fi-global-search');
+  const mine = searching = setTimeout(async () => {
+    const query = input.value.trim();
+    if (!query) return closeTo(around(field) - 1);
+    let fresh;
+    try { fresh = await fetchPage(`${field.getAttribute('action')}?q=${encodeURIComponent(query)}`); } catch { return; }
+    if (mine !== searching || !field.contains(document.activeElement)) return;
+    let list = field.querySelector('[data-search-results]');
+    if (!list) {
+      field.append(list = make('div', { class: 'fi-global-search-results-ctn', 'data-search-results': '' }));
+      layers.push({
+        anchor: field,
+        owns: node => field.contains(node),
+        close(refocus) { list.remove(); if (refocus) input.focus(); },
+      });
+    }
+    list.replaceChildren(...fresh.doc.querySelector('[data-results]').childNodes);
+    const count = all(list, 'a').length;
+    say(count ? `${count} results` : list.textContent);
+  }, 500);
+}
+
+document.addEventListener('keydown', event => {
+  const field = event.target.closest?.('.fi-global-search'), step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!field || !step) return;
+  const stops = [field.querySelector('input'), ...all(field, '[data-search-results] a')];
+  event.preventDefault();
+  stops[Math.max(0, Math.min(stops.indexOf(document.activeElement) + step, stops.length - 1))].focus();
+});
 
 // ---------------------------------------------------------------- Events
 
 document.addEventListener('click', event => {
   const link = event.target.closest?.('a[href]');
+  const sidebar = document.getElementById('fi-main-sidebar');
   if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.target || link.hasAttribute('download')) return;
   if (link.closest('dialog') && link.matches('.controls .btn')) link.closest('dialog').close();
+  else if (link.dataset.sidebar === 'open') {
+    sidebar.classList.add('fi-sidebar-open');
+    link.setAttribute('aria-expanded', 'true');
+    layers.push({
+      anchor: link,
+      owns: node => sidebar.contains(node),
+      close(refocus) {
+        sidebar.classList.remove('fi-sidebar-open');
+        link.setAttribute('aria-expanded', 'false');
+        if (refocus) link.focus();
+      },
+    });
+    sidebar.querySelector('a').focus();
+  } else if (link.dataset.sidebar === 'close') closeTo(0);
+  else if (link.hasAttribute('data-inbox')) fetchPage(link.href).then(fresh => openInbox(link, fresh), () => location.assign(link.href));
   else if (link.hasAttribute('data-modal')) openDialog(link, link.href, {}, () => location.assign(link.href));
   else if (link.closest('.ft-table') && link.pathname === location.pathname) load(link.href);
   else return;
@@ -1036,9 +1130,10 @@ document.addEventListener('submit', event => {
   const form = event.target, submitter = event.submitter, dialog = form.closest('dialog');
   if (native || event.defaultPrevented) return;
   if (submitter?.name === '@rows') changeRows(form, submitter);
+  else if (dialog?.matches('.fi-no-database')) changeInbox(dialog, form, submitter);
   else if (dialog) submitDialog(dialog, form, submitter);
   else if (submitter?.hasAttribute('data-modal')) openDialog(submitter, targetOf(form, submitter), post(form, submitter), () => submitNatively(form, submitter));
-  else if (form.matches('.ft-tools, .fw-filter')) applyForm(form);
+  else if (form.matches('.ft-tools, [data-filter]')) applyForm(form);
   else if (form.matches('.ft-table > [id^="cell-"]')) {
     const control = submitter?.matches('.ft-toggle') ? submitter : document.querySelector(`.ft-inline [name=value][form="${form.getAttribute('id')}"]`);
     saveCell(control, control.value);
@@ -1054,6 +1149,7 @@ document.addEventListener('submit', event => {
 addEventListener('pageshow', () => all(document, 'form').forEach(form => { form.sent = false; }));
 
 document.addEventListener('input', ({ target }) => {
+  if (target.closest('.fi-global-search')) searchAll(target);
   if (target.type !== 'search' || !target.form?.matches('.ft-tools')) return;
   clearTimeout(pause);
   pause = setTimeout(() => { if (target.isConnected) applyForm(target.form, target.name); }, 300);
@@ -1064,7 +1160,7 @@ document.addEventListener('change', ({ target }) => {
   if (table && target.matches('thead .ft-select input')) all(table, 'tbody .ft-select input').forEach(box => { box.checked = target.checked; });
   if (table && target.matches('.ft-select input')) return countRows(table);
   if (target.name === 'value' && target.closest('.ft-inline')) return saveCell(target, target.value);
-  if (target.name && target.type !== 'search' && target.form?.matches('.ft-tools, .fw-filter')) applyForm(target.form);
+  if (target.name && target.type !== 'search' && target.form?.matches('.ft-tools, [data-filter]')) applyForm(target.form);
 });
 
 // Text restored after a table update fires no change event of its own.
@@ -1101,7 +1197,7 @@ function upgrade(scope) {
   all(scope, 'thead .ft-select:not(:has(input))').forEach(cell => cell.replaceChildren(make('input', { type: 'checkbox', 'aria-label': 'Select all rows on this page' })));
   all(scope, '.ft-selected:not(:has(.ui-count))').forEach(bar => bar.prepend(make('span', { class: 'ui-count', role: 'status' })));
   all(scope, '.ft-table').forEach(countRows);
-  if (scope.querySelector('.toasts')) toasts([]);
+  if (scope.querySelector('[data-toasts]')) toasts([]);
 }
 
 document.addEventListener('DOMContentLoaded', () => upgrade(document.body));

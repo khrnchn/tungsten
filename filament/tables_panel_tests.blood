@@ -61,7 +61,7 @@ test "option labels reach cells, search, filters, groups, CSV and widgets" {
         assert panel_body(served(mut app, admin, "/admin/items/export", false, panel_values("filter_owner=Hidden+Owner"))).contains("Two")
         assert !panel_body(served(mut app, admin, "/admin/items/export", false, panel_values("filter_owner=1"))).contains("Two")
         let home = panel_body(served(mut app, viewer, "/admin", false, []))
-        assert home.contains("Drafts</dt><dd>1</dd>") && home.contains("In draft") && home.contains("Live now")
+        assert home.contains("Drafts</span></div><div class=\"fi-wi-stats-overview-stat-value\">1</div>") && home.contains("In draft") && home.contains("Live now")
         assert served(mut app, admin, "/admin/items/1/action/publish", true, panel_values("revision=1")).status == 303
         assert rows(app, "items")?[0].values.get("state")? == "live"
     }

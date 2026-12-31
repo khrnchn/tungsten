@@ -112,3 +112,15 @@ priv fn profile_page(who: SignedIn, form: ProfileForm, errors: Map<str, str>, se
     out.push("</div></section>")
     simple_page("Profile", "", "", out)
 }
+
+/// The only page for someone who signed in with a temporary password.
+priv fn new_password_page(panel: Panel, who: SignedIn, errors: Map<str, str>) -> str {
+    let form = "<form class=\"fi-sc-form\" method=\"post\" action=\"/admin/password\">${hidden("csrf", who.csrf)}<input type=\"hidden\" autocomplete=\"username\" value=\"${esc(who.account.email)}\"><div class=\"fi-sc fi-sc-has-gap fi-grid\">"
+    for f in [
+        AccountInput { name: "password", label: "New password", fills: "new-password", hint: "Use at least $PASSWORD_LENGTH characters.", focused: true },
+        AccountInput { name: "confirmation", label: "Confirm new password", fills: "new-password" },
+    ] { form.push(account_input(f, errors)) }
+    form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn("primary")}\">Save password</button></div></div></form>")
+    form.push("<form method=\"post\" action=\"/logout\">${hidden("csrf", who.csrf)}<div class=\"fi-ac fi-width-full\"><button class=\"${btn("gray")}\">Sign out</button></div></form>")
+    simple_page("Choose a password", "Your password was set by an administrator. Choose one that only you know.", panel.brand, form)
+}

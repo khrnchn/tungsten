@@ -40,6 +40,14 @@ priv struct Grant {
     abilities: Vec<Ability> = []
 }
 
+/// What a column must hold for a limit to let a record through.
+pub enum Match {
+    Is(str),
+    Not(str),
+    /// The ID of the person's own account.
+    Me,
+}
+
 // Limits are data and not functions: the server shares its panel between
 // threads, which stored functions may not cross, and queries need them in SQL.
 priv struct Limit {
@@ -47,9 +55,7 @@ priv struct Limit {
     // Without one, the limit covers everything, including what lists show.
     ability: Option<Ability> = .None
     column: str
-    // Without one, the column must hold the ID of the account.
-    value: Option<str>
-    inverted: bool = false
+    value: Match
 }
 
 pub fn policy() -> Policy { Policy {} }
@@ -64,36 +70,18 @@ pub fn Policy.allow(move p: Policy, role: str, abilities: Vec<Ability>) -> Polic
     p
 }
 
-/// Limit a role to records with this stored value, in every list, count, export
-/// and page. When a role has several limits, all of them must hold.
-pub fn Policy.only(move p: Policy, role: str, column: str, value: str) -> Policy {
-    p.limits.push(Limit { role: role.clone(), column: column.clone(), value: .Some(value.clone()) })
+/// Limit a role to the records that match, in every list, count, export and
+/// page. When a role has several limits, all of them must hold.
+pub fn Policy.only(move p: Policy, role: str, column: str, value: Match) -> Policy {
+    p.limits.push(Limit { role: role.clone(), column: column.clone(), value: value.clone() })
     p
 }
 
-/// Limit a role to records that hold the ID of the person's account in this column.
-pub fn Policy.own(move p: Policy, role: str, column: str) -> Policy {
-    p.limits.push(Limit { role: role.clone(), column: column.clone(), value: .None })
-    p
-}
-
-/// Let a role do this only to records with this stored value. For Create, that
-/// is the submitted value. Hide records with `only` or `own` instead of limiting
-/// List, View or Export.
-pub fn Policy.when(move p: Policy, role: str, ability: Ability, column: str, value: str) -> Policy {
-    p.limits.push(Limit { role: role.clone(), ability: .Some(ability.clone()), column: column.clone(), value: .Some(value.clone()) })
-    p
-}
-
-/// Like `when`, but for records with any other value.
-pub fn Policy.unless(move p: Policy, role: str, ability: Ability, column: str, value: str) -> Policy {
-    p.limits.push(Limit { role: role.clone(), ability: .Some(ability.clone()), column: column.clone(), value: .Some(value.clone()), inverted: true })
-    p
-}
-
-/// Like `when`, but for records that hold the ID of the person's account.
-pub fn Policy.when_own(move p: Policy, role: str, ability: Ability, column: str) -> Policy {
-    p.limits.push(Limit { role: role.clone(), ability: .Some(ability.clone()), column: column.clone(), value: .None })
+/// Let a role do this only to records that match. For Create, that is the
+/// submitted value. Hide records with `only` instead of limiting List, View or
+/// Export.
+pub fn Policy.when(move p: Policy, role: str, ability: Ability, column: str, value: Match) -> Policy {
+    p.limits.push(Limit { role: role.clone(), ability: .Some(ability.clone()), column: column.clone(), value: value.clone() })
     p
 }
 
@@ -116,8 +104,12 @@ pub fn Policy.can(p: Policy, who: Account, ability: Ability, row: marrow.Record)
     if !p.offers(who, ability) { return false }
     for limit in p.limits {
         if limit.role != who.role || (limit.ability.is_some() && limit.ability != .Some(ability.clone())) { continue }
-        let holds = row.values.lookup(limit.column) == .Some(limit.value.clone() ?? "${who.id}")
-        if holds == limit.inverted { return false }
+        let holds = match limit.value {
+            .Is(value) => row.values.lookup(limit.column) == .Some(value.clone()),
+            .Not(value) => row.values.lookup(limit.column) != .Some(value.clone()),
+            .Me => row.values.lookup(limit.column) == .Some("${who.id}"),
+        }
+        if !holds { return false }
     }
     true
 }
@@ -128,7 +120,13 @@ pub fn Policy.guard(p: Policy, move q: marrow.Query, who: Account, table: str) -
     if !p.offers(who, .List) { return q.guard(table, .Nothing) }
     for limit in p.limits {
         if limit.role != who.role || limit.ability.is_some() { continue }
-        q = q.guard(table, .Only { column: limit.column.clone(), value: limit.value.clone() ?? "${who.id}" })
+        let value = match limit.value {
+            .Is(value) => value.clone(),
+            .Me => "${who.id}",
+            // `valid` refuses this, since a guard can only require a value.
+            .Not(_) => return q.guard(table, .Nothing),
+        }
+        q = q.guard(table, .Only { column: limit.column.clone(), value })
     }
     q
 }
@@ -142,7 +140,10 @@ pub fn Policy.valid(p: Policy, r: Resource) -> bool {
     }
     for limit in p.limits {
         if !known_roles([limit.role.clone()]) || !r.fields.any({ f => f.saved && f.name == limit.column }) { return false }
-        let .Some(ability) = limit.ability else { continue }
+        let .Some(ability) = limit.ability else {
+            if limit.value is .Not(_) { return false }
+            continue
+        }
         if ability is .List | .View | .Export { return false }
         abilities.push(ability.clone())
     }
@@ -173,7 +174,7 @@ pub fn Resource.default_policy(r: Resource) -> Policy {
             }
         }
         p = p.allow(role, abilities)
-        if !admin && !r.scope_key.is_empty() { p = p.only(role, r.scope_key, r.scope_value) }
+        if !admin && !r.scope_key.is_empty() { p = p.only(role, r.scope_key, .Is(r.scope_value.clone())) }
     }
     p
 }

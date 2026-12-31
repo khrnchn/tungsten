@@ -114,7 +114,34 @@ priv fn task_resource() -> Resource {
             action("start", "Start").set("status", "In progress").only_when("status", "To do").bulk(),
             action("complete", "Mark done").set("status", "Done").bulk(),
         ],
+        policy: .Some(policy().allow_all("Administrator")
+            .allow("Editor", [.List, .View, .Create, .Edit, .Delete, .Export, .Run("start"), .Run("complete")])
+            .when("Editor", .Delete, "status", .Is("Done"))
+            .allow("Viewer", [.List, .View, .Export])),
     }
+}
+
+/// One account for each role, with a password made for this database. Returns a line for each.
+priv fn demo_accounts(accounts: Accounts) -> str needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let out = ""
+    let done: Vec<PasswordHash> = []
+    for role in ["Administrator", "Editor", "Viewer"] {
+        let password = std.enc.hex_str(std.sys.Random.bytes(10) catch { _ => fail .Io })
+        let email = "${std.text.lower(role)}@example.com"
+        let new = NewAccount { name: "Demo ${std.text.lower(role)}", email: email.clone(), role: role.clone(), password: password.clone() }
+        loop {
+            let needed = try {
+                let _ = accounts.create(new, done)?
+                break
+            } catch {
+                HashNeeded { password, against } => HashNeeded { password, against },
+                e => fail e,
+            }
+            done.push(needed.hash()?)
+        }
+        out.push("  $email  $password\n")
+    }
+    out
 }
 
 pub fn demo_panel() -> Panel {

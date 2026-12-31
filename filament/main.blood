@@ -1,8 +1,8 @@
 namespace filament
 
 /// Bind to loopback and serve the example. Embedders may instead pass their own panel to serve().
-pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, marrow.Error, sql.Error, http.RouteConflict } {
-    provide { std.sys.Host } {
+pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, marrow.Error, sql.Error, http.RouteConflict, http.WorkerLimitExceeded } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let path = std.sys.Env.var("FILAMENT_DATA") ?? "panel.db"
         let number = std.num.parse_u64(std.sys.Env.var("FILAMENT_PORT") ?? "8789") ?? 0
         if number == 0 || number > 65535 {
@@ -20,6 +20,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, marrow.Error, sql.Err
             let app = demo_panel().start()?
             if !exists && (std.sys.Env.var("FILAMENT_SEED") ?? "1") == "1" {
                 let _ = app.schema.save_all(demo_data())?
+                std.sys.Stdio.write_out("Demo accounts. Their passwords are shown only now.\n${demo_accounts(app.accounts)?}")?
             }
             let key = setup_key(app)?
             std.sys.Stdio.write_out("Tungsten · http://127.0.0.1:$number/admin\n")?

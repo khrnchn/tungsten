@@ -1,0 +1,108 @@
+namespace filament
+
+// Only an administrator gets here. Every change ends with a message on the next page.
+priv fn users(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>, done: Vec<PasswordHash>)
+    -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
+    let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id)?, ..session.clone() }
+    if s.account.role != "Administrator" { return denied(app.panel, s) }
+    let roles: Vec<str> = ["Administrator", "Editor", "Viewer"]
+    let role = field("role", "Role", "select").options(roles).required().default_value("Viewer").full()
+    let temporary = field("password", "Temporary password", "text").required().full()
+        .hint("At least $PASSWORD_LENGTH characters. Give it to this person yourself. They must choose their own at the next sign-in.")
+    let parts = path.split("/")
+    if parts.len() == 3 {
+        if post { return http.Response.status(405) }
+        let columns: Vec<Column> = [
+            column("name", "Name").searchable().sortable(), column("email", "Email address").searchable().sortable(),
+            column("role", "Role").badge().filterable().sortable(), column("disabled", "Disabled").boolean().ternary_filter(),
+        ]
+        let access = TableAccess { singular: "user", plural: "users" }
+        let list = render_table(app.accounts.schema.query("panel_accounts"), columns, params, "/admin/users", s.csrf, access, [role])?
+        return page(200, shell(app.panel, s, "users", "Users", "<a class=\"${btn("primary")}\" href=\"/admin/users/create\">New user</a>", list))
+    }
+    if parts[3] == "create" && parts.len() == 4 {
+        let fields: Vec<Field> = [field("name", "Name", "text").required().limit(255), field("email", "Email address", "email").required().limit(254), role, temporary]
+        let input: Map<str,str> = []
+        let errors: Map<str,str> = []
+        if post {
+            input = form_input(fields, params, "")
+            errors = validate(fields, input)
+            if errors.is_empty() {
+                let new = NewAccount {
+                    name: input.get("name") ?? "", email: input.get("email") ?? "", role: input.get("role") ?? "",
+                    password: input.get("password") ?? "", temporary: true,
+                }
+                errors = app.accounts.create(new, done)?
+                if errors.is_empty() {
+                    app.outbox.push(Notification { title: "User created.", body: new.name.trim(), url: "/admin/users" })
+                    return redirect("/admin/users")
+                }
+            }
+        }
+        let form = "<form class=\"fi-sc-form\" novalidate autocomplete=\"off\" method=\"post\" action=\"/admin/users/create\">${hidden("csrf", s.csrf)}${render_fields(fields, input, errors)}"
+        form.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Create</button><a class=\"${btn("gray")}\" href=\"/admin/users\">Cancel</a></div></div></form>")
+        return page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, "users", "Create user", "", form))
+    }
+    let id = std.num.parse_u64(parts[3]) ?? 0
+    let base = "/admin/users/$id"
+    let act = parts.get_cloned(4) ?? ""
+    if parts[3] != "$id" || parts.len() > 5 || (post && act.is_empty()) { return http.Response.status(404) }
+    let .Some(row) = app.accounts.schema.query("panel_accounts").find(id)? else { return problem(app.panel, s, 404, "User unavailable.") }
+    let person = account_from(row)
+    let disabled = row.values.lookup("disabled") == .Some("1")
+    let last = last_administrator(app.accounts, row)?
+    let errors: Map<str,str> = []
+    let input: Map<str,str> = []
+    input.insert("role", person.role.clone())
+    if act == "disable" && !post && !disabled && !last {
+        return page(200, shell(app.panel, s, "users", "Disable user", "", modal(Modal {
+            target: "$base/disable", cancel: base.clone(), heading: "Disable ${person.name}?", inputs: hidden("csrf", s.csrf),
+            description: "They are signed out everywhere and cannot sign in until you enable them again.", submit: "Disable", danger: true, symbol: "lock-closed",
+        })))
+    }
+    if !act.is_empty() {
+        if !post { return if act is "disable" | "role" | "password" { redirect(base) } else { http.Response.status(404) } }
+        let title = ""
+        if act == "role" || act == "disable" {
+            let chosen = params.get("role") ?? ""
+            if act == "role" && !roles.contains(chosen) { errors.insert("role", "Choose one of the options.") }
+            else if last && (act == "disable" || chosen != "Administrator") {
+                errors.insert("role", "This is the last active administrator. Make someone else an administrator first.")
+            } else if act == "role" {
+                app.accounts.set_role(id, chosen)?
+                title = "Role saved."
+            } else {
+                app.accounts.set_disabled(id, true)?
+                title = "User disabled."
+            }
+        } else if act == "enable" {
+            app.accounts.set_disabled(id, false)?
+            title = "User enabled."
+        } else if act == "password" && id != s.account.id {
+            input.insert("password", params.get("password") ?? "")
+            errors = app.accounts.set_temporary_password(id, params.get("password") ?? "", done)?
+            title = "Temporary password set."
+        } else { return http.Response.status(404) }
+        if errors.is_empty() {
+            app.outbox.push(Notification { title, body: person.name.clone(), url: base.clone() })
+            return redirect(base)
+        }
+    }
+    let state = if disabled { "Disabled" } else if row.values.lookup("temporary") == .Some("1") { "Active, with a temporary password" } else { "Active" }
+    let about: Map<str,str> = []
+    about.insert("email", person.email.clone())
+    about.insert("state", state)
+    let body = infolist([field("email", "Email address", "text"), field("state", "Status", "text")], about)
+    let note = if last { "This is the last active administrator, so the role stays and the account cannot be disabled." }
+        else { "Another role signs this person out everywhere." }
+    body.push(page_section("Role", note, "", "<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"$base/role\">${hidden("csrf", s.csrf)}${render_fields([role], input, errors)}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Save role</button></div></div></form>"))
+    if id == s.account.id {
+        body.push(page_section("Password", "Change your own password in your profile.", "<a class=\"${btn("gray")}\" href=\"/admin/profile\">Open profile</a>", ""))
+    } else {
+        body.push(page_section("Password", "A temporary password signs this person out everywhere.", "", "<form class=\"fi-sc-form\" novalidate autocomplete=\"off\" method=\"post\" action=\"$base/password\">${hidden("csrf", s.csrf)}${render_fields([temporary], input, errors)}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Set password</button></div></div></form>"))
+    }
+    let tools = if disabled { "<form method=\"post\" action=\"$base/enable\">${hidden("csrf", s.csrf)}<button class=\"${btn("primary")}\">Enable</button></form>" }
+        else if last { "" }
+        else { "<a class=\"${btn("danger")}\" href=\"$base/disable\" data-modal>Disable</a>" }
+    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, "users", person.name, tools, body))
+}

@@ -37,7 +37,7 @@ priv fn role_allowed(roles: Vec<str>, s: Session) -> bool {
 }
 
 priv fn reserved_slug(slug: str) -> bool {
-    slug is "search" | "notifications" | "theme" | "profile" || slug.starts_with("panel_")
+    slug is "search" | "notifications" | "theme" | "profile" | "password" | "users" || slug.starts_with("panel_")
 }
 
 priv fn known_roles(roles: Vec<str>) -> bool {
@@ -115,6 +115,7 @@ priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
         let html = nav_link(p.slug, p.title, p.icon, active)
         entries.push(NavEntry { slug: p.slug.clone(), html, group: p.group.clone(), sort: p.sort })
     }
+    if s.account.role == "Administrator" { entries.push(NavEntry { slug: "users", html: nav_link("users", "Users", "o-users", active), group: "", sort: 1000 }) }
     for l in panel.links {
         if !role_allowed(l.roles, s) { continue }
         let (away, hint) = if l.url.starts_with("/admin/") { ("", "") } else {

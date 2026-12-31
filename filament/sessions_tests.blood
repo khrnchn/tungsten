@@ -65,7 +65,7 @@ test "an ended session cannot be used again" {
         assert a.session(tokens[2], 1010)?.is_none() && a.session(other, 1010)?.is_some()
         // Signing in again on the same browser ends its earlier session.
         let sent = Credentials { email: "ben@example.com", password: OWNER_PASSWORD, session: other.clone() }
-        assert a.sign_in(sent, 1010)? is .Open { .. }
+        assert sign_in(a, sent, 1010)? is .Open { .. }
         assert a.session(other, 1010)?.is_none() && a.open_sessions(ben, 1010)?.len() == 1
     }
 }
@@ -76,12 +76,12 @@ test "a session follows its account: role, password and removal" {
         let ben = add_account(a, "Ben", "Editor")?
         let (token, _) = enter(a, "ben@example.com", 1000)?
         let r = Resource { slug: "posts", singular: "post", plural: "Posts", title: "title", fields: [field("title", "Title", "text")], columns: [] }
-        let editor = a.session(token, 1000)?.get()?
-        assert r.default_policy().offers(editor.account, .Edit)
+        assert r.default_policy().offers((a.session(token, 1000)?.get()?).account, .Edit)
         a.set_role(ben, "Viewer")?
-        let viewer = a.session(token, 1000)?.get()?
-        assert viewer.id == editor.id && viewer.account.role == "Viewer"
-        assert !r.default_policy().offers(viewer.account, .Edit)
+        assert a.session(token, 1000)?.is_none()
+        let (viewing, _) = enter(a, "ben@example.com", 1000)?
+        token = viewing
+        assert !r.default_policy().offers((a.session(token, 1000)?.get()?).account, .Edit)
         // A changed password alone is enough, even while the row still exists.
         let row = a.schema.query("panel_accounts").find(ben)?.get()?
         let kept = row.values.get("password") ?? ""

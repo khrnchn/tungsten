@@ -55,8 +55,8 @@ test "limits by value and by owner hold for records and in queries" {
         }
         let app = seeded_app(Panel { brand: "Notes", resources: [note_resource()] }, seeds)?
         let all: Vec<Ability> = every_ability()
-        let p = policy().allow_all("Administrator").allow("Editor", all).own("Editor", "owner").only("Editor", "team", "Open")
-            .allow("Viewer", [.List, .View]).only("Viewer", "team", "Open")
+        let p = policy().allow_all("Administrator").allow("Editor", all).only("Editor", "owner", .Me).only("Editor", "team", .Is("Open"))
+            .allow("Viewer", [.List, .View]).only("Viewer", "team", .Is("Open"))
         assert p.valid(note_resource())
         for (role, expected) in [("Administrator", 4u64), ("Editor", 1u64), ("Viewer", 3u64), ("Owner", 0u64)] {
             let who = person(role)
@@ -80,10 +80,10 @@ test "limits by value and by owner hold for records and in queries" {
 
 test "a limit on one ability follows the record, for its own role only" {
     let p = policy().allow_all("Administrator").allow("Editor", every_ability())
-        .unless("Editor", .Edit, "locked", "1")
-        .unless("Administrator", .Delete, "locked", "1")
-        .when("Editor", .Delete, "team", "Open").when_own("Editor", .Delete, "owner")
-        .when_own("Editor", .Run("publish"), "owner")
+        .when("Editor", .Edit, "locked", .Not("1"))
+        .when("Administrator", .Delete, "locked", .Not("1"))
+        .when("Editor", .Delete, "team", .Is("Open")).when("Editor", .Delete, "owner", .Me)
+        .when("Editor", .Run("publish"), "owner", .Me)
     assert p.valid(note_resource())
     let mine = note_row("title=A&owner=7&team=Open&locked=0")
     let locked = note_row("title=A&owner=8&team=Open&locked=1")
@@ -97,7 +97,7 @@ test "a limit on one ability follows the record, for its own role only" {
     // Buttons that do not know the record yet follow the role alone.
     assert p.offers(person("Editor"), .Delete)
     // A limit cannot grant what the role lacks.
-    assert !policy().when("Viewer", .Edit, "team", "Open").can(person("Viewer"), .Edit, mine)
+    assert !policy().when("Viewer", .Edit, "team", .Is("Open")).can(person("Viewer"), .Edit, mine)
 }
 
 test "a policy names only roles, columns and actions that exist" {
@@ -105,11 +105,12 @@ test "a policy names only roles, columns and actions that exist" {
     assert policy().valid(r) && r.default_policy().valid(r)
     assert !policy().allow("Owner", [.List]).valid(r) && !policy().allow_all("editor").valid(r)
     assert !policy().allow("Editor", [.Run("erase")]).valid(r)
-    assert !policy().when_own("Editor", .Run("erase"), "owner").valid(r)
-    assert !policy().only("Editor", "missing", "x").valid(r) && !policy().own("Editor", "again").valid(r)
-    assert !policy().unless("Owner", .Edit, "team", "Open").valid(r) && !policy().unless("Editor", .Edit, "missing", "x").valid(r)
+    assert !policy().when("Editor", .Run("erase"), "owner", .Me).valid(r)
+    assert !policy().only("Editor", "missing", .Is("x")).valid(r) && !policy().only("Editor", "again", .Me).valid(r)
+    assert !policy().when("Owner", .Edit, "team", .Not("Open")).valid(r) && !policy().when("Editor", .Edit, "missing", .Not("x")).valid(r)
     // Lists, counts and exports are read in SQL, where such a rule would be missed.
-    for ability in [Ability.List, Ability.View, Ability.Export] { assert !policy().when("Editor", ability, "team", "Open").valid(r) }
+    for ability in [Ability.List, Ability.View, Ability.Export] { assert !policy().when("Editor", ability, "team", .Is("Open")).valid(r) }
+    assert !policy().only("Editor", "team", .Not("Open")).valid(r)
 }
 
 test "the default policy matches the options of the resource in every combination" {

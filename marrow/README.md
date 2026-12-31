@@ -20,7 +20,7 @@ let db = marrow.Schema {
 
 provide { sql.sqlite.Open("library.db", .{}) } {
     db.create_tables()?
-    let ana = db.save("authors", 0, 0, ["name": "Ana"])?
+    let ana = db.save("authors", 0, 0, marrow.values([("name", "Ana")]))?
     let cheap = db.query("books").filter("author", "${ana.id}").between("price", "", "20").sort("title").limit(25).get()?
     let authors = db.query("authors").parents_of(cheap, "author")?
 }

@@ -21,7 +21,7 @@ priv fn form(text: str) -> Map<str, str> {
     let out: Map<str, str> = []
     let at: u64 = 0
     while at < text.len() {
-        let pair = std.url.next_param(text, mut at) catch { _ => break }
+        let pair = std.url.next_param(text, mut at) catch { NotFound {} => break, std.Malformed { .. } => break }
         out.insert(pair.key, pair.value)
     }
     out
@@ -255,5 +255,25 @@ test "a database file survives closing and reopening" {
             assert db.history("books", 1)?.len() == 1
         }
         std.sys.Fs.remove_tree(folder)?
+    }
+}
+
+test "the example in the README works" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = Schema {
+            models: [
+                Model { table: "authors", title: "name", columns: [column("name")] },
+                Model {
+                    table: "books", title: "title", history: true,
+                    columns: [column("title"), column("isbn").unique(), column("price", .Number), column("author", .Link("authors"))],
+                },
+            ],
+        }
+        db.create_tables()?
+        let ana = db.save("authors", 0, 0, values([("name", "Ana")]))?
+        let _ = db.save("books", 0, 0, values([("title", "Trees"), ("price", "12.5"), ("author", "${ana.id}")]))?
+        let cheap = db.query("books").filter("author", "${ana.id}").between("price", "", "20").sort("title").limit(25).get()?
+        let authors = db.query("authors").parents_of(cheap, "author")?
+        assert cheap.len() == 1 && authors.get(ana.id)?.values.get("name")? == "Ana"
     }
 }

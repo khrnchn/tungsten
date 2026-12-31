@@ -11,6 +11,13 @@ pub struct Write {
     pub at: str = ""
 }
 
+/// The values of a record, from pairs of a column and its value.
+pub fn values(pairs: Vec<(str, str)>) -> Map<str, str> {
+    let out: Map<str, str> = []
+    for (name, value) in pairs { out.insert(name.clone(), value.clone()) }
+    out
+}
+
 priv fn write_time(at: str) -> sql.Query fails { Error } {
     if at.is_empty() { return sql"strftime('%Y-%m-%dT%H:%M:%SZ', 'now')" }
     if at.len() != 20 || !at.ends_with("Z") || (try std.time.parse_rfc3339(at)).is_err() { fail .Invalid }

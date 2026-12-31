@@ -24,7 +24,7 @@ priv fn served(mut app: Application, s: Session, path: str, post: bool, params: 
 
 /// A fresh "items" table with exactly these records, whatever they hold.
 priv fn table_of(fields: Vec<Field>, records: Vec<marrow.Record>) -> Application
-    needs { sql.Db } fails { marrow.Error, std.sys.IoError, sql.Error } {
+    needs { sql.Db } fails { std.sys.IoError, sql.Error } {
     sql.exec_script("drop table if exists items")?
     let r = Resource { slug: "items", title: fields[0].name.clone(), singular: "Item", plural: "Items", fields: fields.clone(), columns: [] }
     let app = Panel { brand: "Items", resources: [r] }.start()?

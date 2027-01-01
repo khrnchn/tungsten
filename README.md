@@ -188,14 +188,14 @@ Operations per second on SQLite, on an Apple M5 in Docker. Higher is better, and
 
 | | Eloquent | Drizzle | Marrow | Marrow with C SQLite |
 | --- | ---: | ---: | ---: | ---: |
-| Find by ID | 71,459 | 601,788 | 271,898 | **675,447** |
-| 25 records with their parents | 7,551 | 31,709 | 37,202 | **55,666** |
-| Read 1,000 records | 725 | 3,644 | 4,144 | **4,904** |
-| Update one | 65,471 | **342,330** | 108,572 | 290,327 |
-| Insert one | 40,304 | **233,572** | 97,961 | 179,335 |
-| Insert 1,000 | 47 | **848** | 233 | 402 |
-| Filtered, sorted page | 907 | **939** | 569 | 783 |
-| Count with a filter | 2,087 | **2,139** | 874 | 1,878 |
+| Find by ID | 66,152 | 542,912 | 292,505 | **670,369** |
+| 25 records with their parents | 7,279 | 29,537 | 39,231 | **60,246** |
+| Read 1,000 records | 688 | 3,365 | 3,869 | **4,848** |
+| Update one | 64,061 | **319,489** | 106,151 | 293,149 |
+| Insert one | 39,586 | **219,733** | 100,209 | 187,839 |
+| Insert 1,000 | 122 | **880** | 345 | 645 |
+| Filtered, sorted page | 815 | **866** | 565 | **871** |
+| Count with a filter | **1,937** | 1,900 | 802 | 1,764 |
 
 The panel uses the driver of the plain Marrow column, which needs no C code. It also reads records as string maps and keeps a history of every change, so it is slower than this table. [How this was measured](bench/README.md), and how to repeat it.
 

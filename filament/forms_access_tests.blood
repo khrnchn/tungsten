@@ -14,6 +14,7 @@ priv fn staff_resource() -> Resource {
             field("grade", "Grade", "select").options(["A", "B"]).default_value("B").editable_by(["Administrator"]).required(),
             field("reason", "Reason", "text").visible_when("grade", "A").required(),
             field("city", "City", "text"),
+            field("band", "Pay band", "select").options(["low", "high"]).default_value("low").visible_to(["Administrator"]),
         ],
         columns: [
             column("name", "Name").searchable().sortable().description("remark"),
@@ -26,6 +27,7 @@ priv fn staff_resource() -> Resource {
             action("raise", "Raise").set("salary", "90000").bulk(),
             action("rich", "Thank the well paid").set("city", "Paris").only_when("salary", "74219"),
             action("rate", "Rate").ask(field("grade", "Grade", "select").options(["A", "B"])),
+            action("slip", "Payslip").url("https://pay.example.com/{salary}?{city}"),
             action("promote", "Promote").set("grade", "A").set("reason", "Promoted").bulk(),
         ],
     }
@@ -35,7 +37,7 @@ priv fn staff_app() -> Application needs { sql.Db } fails { marrow.Error, std.sy
     seeded_app(Panel {
         brand: "Staff", resources: [staff_resource()],
         widgets: [stat("staff", "Payroll").sum("salary", ""), stat("staff", "Heads"), latest("staff", "Newest", "name").subtitle("remark")],
-        pages: [Page { slug: "pay", title: "Pay", roles: ["Administrator", "Editor"], content: "", widgets: [bar_chart("staff", "Pay by grade", "grade").measure("salary", "")] }],
+        pages: [Page { slug: "pay", title: "Pay", roles: ["Administrator", "Editor"], content: "", widgets: [bar_chart("staff", "Pay by grade", "grade").measure("salary", ""), bar_chart("staff", "Heads by grade", "grade").filter("band")] }],
     }, [
         marrow.Write { table: "staff", values: panel_values("name=Mia&salary=74219&remark=probation&grade=A&reason=Lead&city=Rome") },
         marrow.Write { table: "staff", values: panel_values("name=Noor&salary=52417&remark=steady&grade=B&city=Oslo") },
@@ -43,14 +45,14 @@ priv fn staff_app() -> Application needs { sql.Db } fails { marrow.Error, std.sy
 }
 
 priv fn secret(text: str) -> bool {
-    ["Salary", "salary", "74219", "52417", "Remark", "remark", "probation", "steady", "Well paid", "well paid", "Payroll", "Pay by grade", "Raise"].to_vec().any { word => text.contains(word) }
+    ["Salary", "salary", "74219", "52417", "Remark", "remark", "probation", "steady", "Well paid", "well paid", "Payroll", "Pay by grade", "Heads by grade", "Pay band", "pay.example.com", "Payslip", "Raise"].to_vec().any { word => text.contains(word) }
 }
 
 test "a field for some roles shows nowhere to the others" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let app = staff_app()?
         let admin = panel_actor("Administrator")
-        let own = Session { own_role: .Some(StoredRole { name: "Clerk", base: "Editor", rights: rights("staff", ["list", "view", "create", "edit", "delete", "export", "history", "run:raise", "run:rich", "run:rate", "run:promote"]), pages: ["pay"] }), ..panel_actor("Editor") }
+        let own = Session { own_role: .Some(StoredRole { name: "Clerk", base: "Editor", rights: rights("staff", ["list", "view", "create", "edit", "delete", "export", "history", "run:raise", "run:slip", "run:rich", "run:rate", "run:promote"]), pages: ["pay"] }), ..panel_actor("Editor") }
         let _ = served(mut app, admin, "/admin/staff/1/edit", true, panel_values("revision=1&name=Mia&salary=74219&remark=probation+over&grade=A&reason=Lead&city=Bern"))
         let pages = ["/admin", "/admin/pay", "/admin/staff", "/admin/staff/create", "/admin/staff/1", "/admin/staff/1/edit", "/admin/staff/1/history", "/admin/staff/1/history/2",
             "/admin/staff/1/replicate", "/admin/staff/import", "/admin/staff/export", "/admin/staff/export/options", "/admin/staff/data", "/admin/staff/1/action/promote"]
@@ -64,7 +66,7 @@ test "a field for some roles shows nowhere to the others" {
         }
         // An administrator still gets all of it, so the pages above would have shown it.
         for path in ["/admin", "/admin/pay", "/admin/staff", "/admin/staff/1", "/admin/staff/1/edit", "/admin/staff/1/history", "/admin/staff/export"] { assert secret(panel_body(served(mut app, admin, path, false, []))) }
-        assert app.panel.resources[0].fields.len() == 6
+        assert app.panel.resources[0].fields.len() == 7
 
         let editor = panel_actor("Editor")
         let plain = panel_body(served(mut app, editor, "/admin/staff", false, panel_values("sort=name")))

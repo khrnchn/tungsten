@@ -33,6 +33,7 @@ priv fn icon_key(name: str) -> str {
 /// The drawing of a Heroicon, or nothing for an unknown name. The prefix picks the set:
 /// `o-` outlined, `m-` mini, `c-` micro.
 priv fn icon_shape(name: str) -> str {
+    if name.starts_with("<") { return own_icon(name).1 }
     match icon_key(name) {
         "o-home" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="m2.25 12 8.954-8.955c.44-.439 1.152-.439 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75M8.25 21h8.25"/>"#,
         "o-rectangle-stack" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M6 6.878V6a2.25 2.25 0 0 1 2.25-2.25h7.5A2.25 2.25 0 0 1 18 6v.878m-12 0c.235-.083.487-.128.75-.128h10.5c.263 0 .515.045.75.128m-12 0A2.25 2.25 0 0 0 4.5 9v.878m13.5-3A2.25 2.25 0 0 1 19.5 9v.878m0 0a2.246 2.246 0 0 0-.75-.128H5.25c-.263 0-.515.045-.75.128m15 0A2.25 2.25 0 0 1 21 12v6a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 18v-6c0-.98.626-1.813 1.5-2.122"/>"#,
@@ -95,17 +96,65 @@ priv fn icon_shape(name: str) -> str {
         "m-square-2-stack" => r#"<path d="M2 4.25A2.25 2.25 0 0 1 4.25 2h6.5A2.25 2.25 0 0 1 13 4.25V5.5H9.25A3.75 3.75 0 0 0 5.5 9.25V13H4.25A2.25 2.25 0 0 1 2 10.75v-6.5Z"/><path d="M9.25 7A2.25 2.25 0 0 0 7 9.25v6.5A2.25 2.25 0 0 0 9.25 18h6.5A2.25 2.25 0 0 0 18 15.75v-6.5A2.25 2.25 0 0 0 15.75 7h-6.5Z"/>"#,
         "m-cog-6-tooth" => r#"<path fill-rule="evenodd" d="M7.84 1.804A1 1 0 0 1 8.82 1h2.36a1 1 0 0 1 .98.804l.331 1.652a6.993 6.993 0 0 1 1.929 1.115l1.598-.54a1 1 0 0 1 1.186.447l1.18 2.044a1 1 0 0 1-.205 1.251l-1.267 1.113a7.047 7.047 0 0 1 0 2.228l1.267 1.113a1 1 0 0 1 .206 1.25l-1.18 2.045a1 1 0 0 1-1.187.447l-1.598-.54a6.993 6.993 0 0 1-1.929 1.115l-.33 1.652a1 1 0 0 1-.98.804H8.82a1 1 0 0 1-.98-.804l-.331-1.652a6.993 6.993 0 0 1-1.929-1.115l-1.598.54a1 1 0 0 1-1.186-.447l-1.18-2.044a1 1 0 0 1 .205-1.251l1.267-1.114a7.05 7.05 0 0 1 0-2.227L1.821 7.773a1 1 0 0 1-.206-1.25l1.18-2.045a1 1 0 0 1 1.187-.447l1.598.54A6.992 6.992 0 0 1 7.51 3.456l.33-1.652ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" clip-rule="evenodd"/>"#,
         "m-plus" => r#"<path d="M10.75 4.75a.75.75 0 0 0-1.5 0v4.5h-4.5a.75.75 0 0 0 0 1.5h4.5v4.5a.75.75 0 0 0 1.5 0v-4.5h4.5a.75.75 0 0 0 0-1.5h-4.5v-4.5Z"/>"#,
+        "o-chevron-left" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5"/>"#,
         "o-check" => r#"<path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5"/>"#,
         "m-arrow-up" => r#"<path fill-rule="evenodd" d="M10 17a.75.75 0 0 1-.75-.75V5.612L5.29 9.77a.75.75 0 0 1-1.08-1.04l5.25-5.5a.75.75 0 0 1 1.08 0l5.25 5.5a.75.75 0 1 1-1.08 1.04l-3.96-4.158V16.25A.75.75 0 0 1 10 17Z" clip-rule="evenodd"/>"#,
         _ => "",
     }
 }
 
+/// The attributes and shapes of an SVG icon from the application, or nothing if it holds anything
+/// but plain shapes. What a page shows is put together again from the parts that passed.
+priv fn own_icon(source: str) -> (str, str) {
+    let refused = ("", "")
+    let data = std.bytes.of_str(source)
+    let scanner = xml.Scanner.new()
+    if (try scanner.try_push(data)) is .Err(_) { return refused }
+    scanner.finish()
+    let root = ""
+    let shapes = ""
+    let open: Vec<str> = []
+    loop {
+        let step = scanner.next() ?? { return refused }
+        if step is .Eof { break }
+        let .Token { token: t } = step else { return refused }
+        if t.kind is .Text && (std.text.from_utf8_slice(t.content(data)) ?? "-").trim().is_empty() { continue }
+        let tag = std.text.from_utf8_slice(t.qualified(data)) ?? { return refused }
+        if t.kind is .EndTag {
+            if (open.pop() ?? "") != tag { return refused }
+            if !open.is_empty() { shapes.push("</$tag>") }
+            continue
+        }
+        let first = root.is_empty()
+        if !(t.kind is .StartTag | .EmptyTag) || open.is_empty() != first { return refused }
+        if !(if first { tag == "svg" } else { tag is "g" | "path" | "circle" | "ellipse" | "rect" | "line" | "polyline" | "polygon" }) { return refused }
+        let kept = ""
+        let attributes = t.attrs(data)
+        while attributes.next(data) is .Some(a) {
+            let name = std.text.from_utf8_slice(a.qualified(data)) ?? { return refused }
+            let value = a.value(data)
+            // The panel names and sizes its icons itself.
+            if first && name is "class" | "width" | "height" | "aria-hidden" | "data-slot" { continue }
+            if first && name == "xmlns" && value == "http://www.w3.org/2000/svg" { continue }
+            let known = name is "fill" | "stroke" | "stroke-width" | "stroke-linecap" | "stroke-linejoin" | "stroke-miterlimit" | "stroke-dasharray" | "fill-rule" | "clip-rule" | "opacity" | "fill-opacity" | "stroke-opacity" | "transform"
+            let shape = name is "d" | "points" | "x" | "y" | "x1" | "y1" | "x2" | "y2" | "cx" | "cy" | "r" | "rx" | "ry" | "width" | "height"
+            if !known && !(if first { name == "viewBox" } else { shape }) { return refused }
+            // No url(), entity or quote gets through.
+            if std.text.lower(value).contains("url") || !std.bytes.of_str(value).all({ b => std.text.is_ascii_alnum(b) || b is ' ' | '\n' | '.' | ',' | '-' | '+' | '(' | ')' | '#' | '%' }) { return refused }
+            kept.push(" $name=\"$value\"")
+        }
+        if first { root = kept } else { shapes.push("<$tag$kept${if t.kind is .EmptyTag { "/" } else { "" }}>") }
+        if t.kind is .StartTag { open.push(tag.clone()) }
+    }
+    if !open.is_empty() || !root.contains(" viewBox=") || shapes.is_empty() { return refused }
+    (root, shapes)
+}
+
 /// An icon in Filament's markup. `size` is xs, sm, md, lg or xl.
 priv fn icon(name: str, size: str = "md", class: str = "") -> str {
     let key = icon_key(name)
     let shape = icon_shape(name)
-    let paint = if key.starts_with("o-") { "fill=\"none\" viewBox=\"0 0 24 24\" stroke-width=\"1.5\" stroke=\"currentColor\"" }
+    let paint = if name.starts_with("<") { own_icon(name).0 } else if key.starts_with("o-") { "fill=\"none\" viewBox=\"0 0 24 24\" stroke-width=\"1.5\" stroke=\"currentColor\"" }
         else if key.starts_with("m-") { "fill=\"currentColor\" viewBox=\"0 0 20 20\"" }
         else if key.starts_with("c-") { "fill=\"currentColor\" viewBox=\"0 0 16 16\"" }
         else { "fill=\"currentColor\" viewBox=\"0 0 24 24\"" }
@@ -113,10 +162,10 @@ priv fn icon(name: str, size: str = "md", class: str = "") -> str {
     "<svg class=\"fi-icon fi-size-$size$extra\" xmlns=\"http://www.w3.org/2000/svg\" $paint aria-hidden=\"true\" data-slot=\"icon\">$shape</svg>"
 }
 
-priv fn document(title: str, class: str, body: str, theme_name: str, accent: str) -> str {
+priv fn document(title: str, class: str, body: str, theme_name: str, panel: Panel) -> str {
     let mode = if theme_name == "dark" { "fi dark" } else { "fi" }
     let page = "<!doctype html><html lang=\"en\" dir=\"ltr\" class=\"$mode\" data-theme=\"${esc(theme_name)}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><script src=\"/panel.js\"></script><title>${esc(title)}</title>"
-    page.push("<link rel=\"stylesheet\" href=\"/filament.css\"><style>${palette_css()}${accent_css(accent)}${control_css()}</style></head>")
+    page.push("<link rel=\"stylesheet\" href=\"/filament.css\"><style>${theme_css(panel)}${control_css()}</style>${if panel.theme_css.is_empty() { "" } else { "<link rel=\"stylesheet\" href=\"/theme.css\">" }}</head>")
     page.push("<body class=\"fi-body fi-panel-admin$class\">$body</body></html>")
     page
 }
@@ -126,13 +175,18 @@ priv fn hidden(name: str, value: str) -> str {
 }
 
 // `trail` lists the breadcrumbs after the resource as (label, URL). The page itself comes last, without a URL.
-priv fn shell(panel: Panel, s: Session, active: str, title: str, controls: str, content: str, trail: Vec<(str, str)> = []) -> str {
+priv fn shell(panel: Panel, s: Session, active: str, title: str, controls: str, content: str, trail: Vec<(str, str)> = [], subheading: str = "") -> str {
     // Navigation leads nowhere without a team.
-    if panel.tenancy.is_some() && s.team == 0 { return document("$title - ${panel.brand}", "", simple_page(title, "", panel.brand, "${flash_html(s.flash)}$content"), s.theme, panel.accent) }
-    let brand = "<div class=\"fi-logo\">${esc(panel.brand)}</div>"
+    if panel.tenancy.is_some() && s.team == 0 { return document("$title - ${panel.brand}", "", simple_page(title, "", logo_html(panel), "${flash_html(s.flash)}$content"), s.theme, panel) }
+    let brand = logo_html(panel)
     let out = "<a href=\"#main\" class=\"fi-skip-link fi-sr-only\">Skip to content</a><div class=\"fi-topbar-ctn\"><nav aria-label=\"Top\" class=\"fi-topbar\">"
     out.push("<a href=\"#fi-main-sidebar\" aria-label=\"Open sidebar\" class=\"fi-icon-btn fi-size-md fi-topbar-open-sidebar-btn\" data-sidebar=\"open\">${icon("o-bars-3", "lg")}</a>")
-    out.push("<div class=\"fi-topbar-start\"><a href=\"${root(s)}\">$brand</a></div><div class=\"fi-topbar-end\">")
+    let collapse = ""
+    if panel.collapsible_sidebar {
+        let (label, open) = if s.sidebar_collapsed { ("Expand sidebar", "false") } else { ("Collapse sidebar", "true") }
+        collapse = "<div class=\"fi-topbar-collapse-sidebar-btn-ctn\"><button type=\"button\" class=\"fi-icon-btn fi-size-md fi-topbar-close-collapse-sidebar-btn\" aria-label=\"$label\" aria-controls=\"fi-main-sidebar\" aria-expanded=\"$open\" data-collapse-sidebar>${icon("o-chevron-left", "lg")}</button></div>"
+    }
+    out.push("<div class=\"fi-topbar-start\">$collapse<a href=\"${root(s)}\">$brand</a></div><div class=\"fi-topbar-end\">")
     out.push("<div class=\"fi-global-search-ctn\"><form class=\"fi-global-search\" action=\"${root(s)}/search\" role=\"search\"><div class=\"fi-global-search-field\"><label class=\"fi-sr-only\" for=\"fi-global-search-input\">Global search</label><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-inline\">${icon("m-magnifying-glass")}</div><div class=\"fi-input-wrp-content-ctn\"><input id=\"fi-global-search-input\" type=\"search\" name=\"q\" class=\"fi-input fi-input-has-inline-prefix\" placeholder=\"Search\" autocomplete=\"off\" maxlength=\"1000\" required></div></div></div></form></div>")
     let unread = if s.unread == 0 { "" } else {
         "<div class=\"fi-icon-btn-badge-ctn\"><span class=\"fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400 fi-badge fi-size-xs\">${s.unread}<span class=\"fi-sr-only\"> unread</span></span></div>"
@@ -155,10 +209,15 @@ priv fn shell(panel: Panel, s: Session, active: str, title: str, controls: str, 
         crumbs.push("</ol></nav>")
     }
     let kind = if crumbs.is_empty() { "fi-header" } else { "fi-header fi-header-has-breadcrumbs" }
+    let about = ""
+    if !subheading.is_empty() {
+        kind.push(" fi-header-has-subheading")
+        about = "<p class=\"fi-header-subheading\">${esc(subheading)}</p>"
+    }
     let actions = if controls.is_empty() { "" } else { "<div class=\"fi-header-actions-ctn\"><div class=\"fi-ac fi-align-start\">$controls</div></div>" }
-    out.push("<header class=\"$kind\"><div>$crumbs<h1 class=\"fi-header-heading\">${esc(title)}</h1></div>$actions</header>")
+    out.push("<header class=\"$kind\"><div>$crumbs<h1 class=\"fi-header-heading\">${esc(title)}</h1>$about</div>$actions</header>")
     out.push("<div class=\"fi-page-main\"><div class=\"fi-page-content\">$content</div></div></div></div></main></div></div>")
     // The slide-over that the script fills with the notifications page.
     out.push("<template data-inbox-template><dialog aria-label=\"Notifications\" class=\"fi-modal fi-modal-slide-over fi-modal-slide-over-from-end fi-modal-open fi-modal-has-sticky-header fi-no-database\"><div class=\"fi-modal-close-overlay\"></div><div class=\"fi-modal-window-ctn\"><div class=\"fi-modal-window fi-modal-window-has-close-btn fi-width-md\" tabindex=\"-1\" autofocus><div class=\"fi-modal-header\"><button type=\"button\" aria-label=\"Close\" title=\"Close\" class=\"fi-icon-btn fi-size-lg fi-modal-close-btn\" data-close>${icon("m-x-mark", "lg")}</button><div><h2 class=\"fi-modal-heading\">Notifications</h2></div></div><div class=\"fi-modal-content\"></div></div></div></dialog></template>")
-    document("$title - ${panel.brand}", " fi-body-has-navigation fi-body-has-topbar", out, s.theme, panel.accent)
+    document("$title - ${panel.brand}", " fi-body-has-navigation fi-body-has-topbar${if panel.collapsible_sidebar && s.sidebar_collapsed { " fi-body-has-sidebar-collapsible-on-desktop" } else { "" }}", out, s.theme, panel)
 }

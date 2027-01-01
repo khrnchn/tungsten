@@ -88,19 +88,18 @@ priv fn bulk_item(target: str, label: str, tone: str, symbol: str, ask: bool) ->
     menu_item("button type=\"submit\" formaction=\"${esc(target)}\"${if ask { " data-modal" } else { "" }}", label, tone, symbol)
 }
 
-priv fn row_menu(r: Resource, s: Session, base: str, row: marrow.Record, writable: bool) -> str {
+/// A button with a menu. `look` is the class of the button and any attributes after it.
+priv fn record_menu(id: str, look: str, content: str, items: str) -> str {
+    "<div class=\"fi-dropdown\" data-record-menu><button type=\"button\" popovertarget=\"$id\" class=\"fi-dropdown-trigger $look\">$content</button><div class=\"fi-dropdown-panel fi-scrollable\" id=\"$id\" popover><div class=\"fi-dropdown-list\">$items</div></div></div>"
+}
+
+priv fn row_menu(r: Resource, s: Session, base: str, row: marrow.Record, writable: bool, fields: Vec<Field>) -> str {
     let path = "${esc(base)}/${row.id}"
     let items = menu_item("a href=\"$path\"", "View", "gray", "eye")
     if writable { items.push(menu_item("a href=\"$path/edit\"", "Edit", "gray", "pencil")) }
-    for a in r.actions {
-        if !r.can(s, .Run(a.name.clone()), row) || !applies(a, row) { continue }
-        let title = if a.hint.is_empty() { "" } else { " title=\"${esc(a.hint)}\"" }
-        let tag = if disabled(a, row) { "button type=\"button\" disabled$title" } else { "a href=\"$path/action/${a.name}\" data-modal$title" }
-        items.push(menu_item(tag, a.label, a.color, a.symbol))
-    }
+    items.push(action_items(r, s, fields, row, loose_actions(r)))
     if r.can(s, .Delete, row) { items.push(menu_item("a href=\"$path/delete\" data-modal", "Delete", "danger", "m-trash")) }
-    let id = "actions-${r.slug}-${row.id}"
-    "<div class=\"fi-dropdown\" data-record-menu><button class=\"fi-dropdown-trigger fi-icon-btn fi-size-md\" type=\"button\" popovertarget=\"$id\" aria-label=\"Actions for record ${row.id}\">${icon("m-ellipsis-vertical")}</button><div class=\"fi-dropdown-panel fi-scrollable\" id=\"$id\" popover><div class=\"fi-dropdown-list\">$items</div></div></div>"
+    record_menu("actions-${r.slug}-${row.id}", "fi-icon-btn fi-size-md\" aria-label=\"Actions for record ${row.id}", icon("m-ellipsis-vertical"), items)
 }
 
 priv fn table_search(name: str, label: str, value: str) -> str {
@@ -203,7 +202,7 @@ priv fn table_header(cols: Vec<Column>, page: TableSelection, base: str, selecta
 
 priv fn table_row(
     cols: Vec<Column>, row: marrow.Record, base: str, viewable: bool, writable: bool, selectable: bool,
-    menu: str, edit: bool, fields: Vec<Field>, hidden_inputs: str, mut forms: str,
+    groups: str, menu: str, edit: bool, fields: Vec<Field>, hidden_inputs: str, mut forms: str,
 ) -> str {
     let path = "${esc(base)}/${row.id}"
     let target = if edit && writable { "$path/edit" } else { path.clone() }
@@ -232,10 +231,10 @@ priv fn table_row(
         }
     }
     if !viewable { return "$html<td class=\"fi-ta-cell\"></td></tr>" }
-    if !menu.is_empty() { return "$html<td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\">$menu</div></td></tr>" }
+    if !menu.is_empty() { return "$html<td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\">$groups$menu</div></td></tr>" }
     html.push("<td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\"><a class=\"fi-link fi-size-sm\" href=\"$path\">${icon("c-eye", "sm")}<span class=\"fi-link-label\">View<span class=\"fi-sr-only\"> record ${row.id}</span></span></a>")
     if writable { html.push("<a class=\"${table_colors("primary", "link")}fi-link fi-size-sm\" href=\"$path/edit\">${icon("c-pencil-square", "sm")}<span class=\"fi-link-label\">Edit<span class=\"fi-sr-only\"> record ${row.id}</span></span></a>") }
-    html.push("</div></td></tr>")
+    html.push("$groups</div></td></tr>")
     html
 }
 
@@ -396,14 +395,16 @@ pub fn render_table(
             let viewable = true
             let writable = access.writable
             let menu = ""
+            let groups = ""
             if access.context is .Some(context) {
                 // Policies and rules look at stored values, not at the labels in the list.
                 let original = page.originals[i]
                 viewable = context.0.can(context.1, .View, original)
                 writable = access.writable && context.0.can(context.1, .Edit, original)
-                if context.0.group_actions { menu = row_menu(context.0, context.1, base, original, writable) }
+                groups = action_menus(context.0, context.1, fields, original, true)
+                if context.0.group_actions { menu = row_menu(context.0, context.1, base, original, writable, fields) }
             }
-            html.push(table_row(visible, row, base, viewable, writable, selectable, menu, edit, fields, hidden_inputs, mut forms))
+            html.push(table_row(visible, row, base, viewable, writable, selectable, groups, menu, edit, fields, hidden_inputs, mut forms))
             if !page.group.is_empty() && (i + 1 == page.rows.len() || group_key(page, page.rows[i + 1]) != group) {
                 html.push(table_sums(visible, TableSelection { amounts: sums.get(group) ?? [] }, selectable, plural, "$title summary"))
             }

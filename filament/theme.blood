@@ -50,12 +50,11 @@ priv fn blood_css() -> str {
 "#
 }
 
-/// The palette Filament generates for a custom primary color: fixed lightness and chroma, and
-/// the hue of the accent in OKLCH. Markup names the shades that suit the default amber, so the
-/// rules after it name those that stay readable for every generated palette.
-priv fn accent_css(accent: str) -> str {
-    if accent == "blood" { return blood_css() }
-    let .Some(color) = parse_hex(accent) else { return "" }
+/// The palette Filament generates for a custom color: fixed lightness and chroma, and the hue of
+/// the color in OKLCH. Markup names the shades that suit the default palettes, so the rules after
+/// it name those that stay readable for every generated one. Gray keeps its own faint chroma.
+priv fn color_css(name: str, hex: str) -> str {
+    let .Some(color) = parse_hex(hex) else { return "" }
     let linear: Vec<f64> = []
     for channel in [color.r, color.g, color.b] {
         let v = channel / 255.0
@@ -68,6 +67,22 @@ priv fn accent_css(accent: str) -> str {
     let b = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
     let hue = std.f64.atan2(b, a) * 180.0 / 3.141592653589793
     if hue < 0.0 { hue += 360.0 }
+    let out = ":root{"
+    if name == "gray" {
+        // Tailwind's slate, the strongest of its grays, which a duller color fades.
+        let share = std.f64.min(std.f64.hypot(a, b) / 0.046, 1.0)
+        let faint: Vec<(str, str, f64)> = [
+            ("50", "0.984", 0.003), ("100", "0.968", 0.007), ("200", "0.929", 0.013), ("300", "0.869", 0.022),
+            ("400", "0.704", 0.04), ("500", "0.552", 0.046), ("600", "0.446", 0.043), ("700", "0.372", 0.044),
+            ("800", "0.279", 0.041), ("900", "0.208", 0.042), ("950", "0.129", 0.042),
+        ]
+        for shade in faint {
+            let (step, light, chroma) = shade
+            out.push("--gray-$step:oklch($light ${std.f64.round(chroma * share * 1000.0) / 1000.0} ${std.f64.round(hue).to_u64()});")
+        }
+        out.push("}")
+        return out
+    }
     let gray = std.f64.hypot(a, b) < 0.03
     // Teal and cyan look brighter than their lightness says, so their text shade is darker.
     let text = if hue > 150.0 && hue < 240.0 { "0.49" } else { "0.515" }
@@ -76,13 +91,42 @@ priv fn accent_css(accent: str) -> str {
         ("400", "0.754", "0.15"), ("500", "0.683", "0.17"), ("600", "0.598", "0.169"), ("700", text, "0.149"),
         ("800", "0.446", "0.123"), ("900", "0.395", "0.1"), ("950", "0.278", "0.071"),
     ]
-    let out = ":root{"
     for shade in shades {
-        let (name, light, chroma) = shade
-        out.push("--primary-$name:oklch($light ${if gray { "0" } else { chroma }} ${std.f64.round(hue).to_u64()});")
+        let (step, light, chroma) = shade
+        out.push("--$name-$step:oklch($light ${if gray { "0" } else { chroma }} ${std.f64.round(hue).to_u64()});")
     }
-    out.push("}.fi-btn.fi-color-primary{--bg:var(--primary-400);--hover-bg:var(--primary-300);--text:var(--primary-950);--hover-text:var(--primary-900);--dark-bg:var(--primary-700);--dark-hover-bg:var(--primary-800);--dark-text:#fff;--dark-hover-text:#fff}")
-    out.push(".fi-badge.fi-color-primary{--text:var(--primary-700);--dark-text:var(--primary-300)}")
-    out.push(":is(.fi-link,.fi-icon-btn,.fi-dropdown-list-item,.fi-wi-stats-overview-stat-description).fi-color-primary{--text:var(--primary-700);--hover-text:var(--primary-700);--dark-text:var(--primary-400);--dark-hover-text:var(--primary-400)}")
+    // The button that deletes is solid, as in Filament. The others are bright with dark text.
+    let bright = if name == "danger" { "--bg:var(--danger-700);--hover-bg:var(--danger-800);--text:#fff;--hover-text:#fff" } else { "--bg:var(--$name-400);--hover-bg:var(--$name-300);--text:var(--$name-950);--hover-text:var(--$name-900)" }
+    out.push("}.fi-btn.fi-color-$name{$bright;--dark-bg:var(--$name-700);--dark-hover-bg:var(--$name-800);--dark-text:#fff;--dark-hover-text:#fff}")
+    out.push(".fi-badge.fi-color-$name{--text:var(--$name-700);--dark-text:var(--$name-300)}")
+    out.push(":is(.fi-link,.fi-icon-btn,.fi-dropdown-list-item,.fi-wi-stats-overview-stat-description).fi-color-$name{--text:var(--$name-700);--hover-text:var(--$name-700);--dark-text:var(--$name-400);--dark-hover-text:var(--$name-400)}")
+    // The messages below a field name the shade before this one.
+    if name == "danger" { out.push(":is([class*=error-message],[class*=required-mark],[class*=items-message]){--danger-600:var(--danger-700)}") }
     out
+}
+
+/// The palettes of a panel, which the stylesheet of Filament expects in the page.
+priv fn theme_css(panel: Panel) -> str {
+    let out = palette_css()
+    out.push(if panel.accent == "blood" { blood_css() } else { color_css("primary", panel.accent) })
+    for item in panel.colors { out.push(color_css(item.0, item.1)) }
+    out
+}
+
+/// The name of the panel, or its logo. Both logos are in the page and the stylesheet hides one.
+priv fn logo_html(panel: Panel) -> str {
+    if panel.brand_logo.is_empty() { return "<div class=\"fi-logo\">${esc(panel.brand)}</div>" }
+    let image = "alt=\"${esc(panel.brand)} logo\" style=\"height: ${esc(panel.brand_logo_height)}\""
+    if panel.dark_brand_logo.is_empty() { return "<img class=\"fi-logo\" src=\"/logo\" $image>" }
+    "<img class=\"fi-logo fi-logo-light\" src=\"/logo\" $image><img class=\"fi-logo fi-logo-dark\" src=\"/logo-dark\" $image>"
+}
+
+/// What kind of image these bytes start, for browsers, or nothing for an unknown kind.
+priv fn logo_type(data: Vec<u8>) -> str {
+    let hex = std.enc.hex_str(data[0..std.num.min(data.len(), 12)])
+    if hex.starts_with("89504e470d0a1a0a") { return "image/png" }
+    if hex.starts_with("ffd8ff") { return "image/jpeg" }
+    if hex.starts_with("52494646") && hex.ends_with("57454250") { return "image/webp" }
+    let text = std.text.from_utf8_slice(data) ?? ""
+    if (text.starts_with("<svg") || text.starts_with("<?xml")) && text.contains("<svg") { "image/svg+xml" } else { "" }
 }

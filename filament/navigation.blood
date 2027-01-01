@@ -30,10 +30,28 @@ pub struct Page {
     pub content: str = ""
     pub widgets: Vec<Widget> = []
     pub filter: Option<DashboardFilter> = .None
+    /// The slug of a resource or page to show this link under, while one of the two is open.
+    pub nav_parent: str = ""
+    pub subheading: str = ""
+    /// Buttons at the top that lead elsewhere. Their group and sort mean nothing.
+    pub header_links: Vec<NavLink> = []
 }
 
 priv fn reserved_slug(slug: str) -> bool {
     slug is "search" | "notifications" | "theme" | "profile" | "password" | "users" | "assistant" || slug.starts_with("panel_")
+}
+
+/// An address on the web or inside the panel, which is all that links may open.
+priv fn panel_address(url: str) -> bool {
+    web_address(url) || (url.starts_with("/admin/") && !url.contains("\\"))
+}
+
+/// Whether an address of this panel names a list or a page that this person may open. Others always pass.
+priv fn may_open(panel: Panel, s: Session, url: str) -> bool {
+    if !url.starts_with("/admin/") { return true }
+    let slug = url.split("?")[0].split("#")[0].split("/")[2].clone()
+    if panel.resource(slug) is .Some(r) { return r.offers(s, .List) }
+    !panel.pages.any({ p => p.slug == slug && !page_allowed(p, s) })
 }
 
 // Everything around the resources: pages, links, groups, widgets and the accent.
@@ -49,10 +67,20 @@ priv fn extras_valid(panel: Panel) -> bool {
         if p.title.trim().is_empty() || !known_roles(p.roles, panel.roles) || icon_shape(p.icon).is_empty() { return false }
         if (p.content.is_empty() && p.widgets.is_empty()) || !widgets_valid(panel, p.widgets) { return false }
     }
-    for list in [panel.links.clone(), panel.user_links.clone()] {
+    let parents: Map<str, str> = []
+    for r in panel.resources { parents.insert(r.slug.clone(), r.nav_parent.clone()) }
+    for p in panel.pages { parents.insert(p.slug.clone(), p.nav_parent.clone()) }
+    for slug in parents.keys_view() {
+        // One level, as in Filament. This also rules out a circle.
+        let parent = parents.get(slug) ?? ""
+        if !parent.is_empty() && parents.lookup(parent) != .Some("") { return false }
+    }
+    let lists = [panel.links.clone(), panel.user_links.clone()].to_vec()
+    for p in panel.pages { lists.push(p.header_links.clone()) }
+    for list in lists {
         for l in list {
             if l.label.trim().is_empty() || !known_roles(l.roles, panel.roles) || icon_shape(l.icon).is_empty() { return false }
-            if !web_address(l.url) && !(l.url.starts_with("/admin/") && !l.url.contains("\\")) { return false }
+            if !panel_address(l.url) { return false }
         }
     }
     let groups: Set<str> = Set.new()
@@ -60,6 +88,16 @@ priv fn extras_valid(panel: Panel) -> bool {
         if g.label.is_empty() || !groups.insert(g.label.clone()) { return false }
     }
     if !panel.accent.is_empty() && panel.accent != "blood" && parse_hex(panel.accent).is_none() { return false }
+    let colors: Set<str> = Set.new()
+    for item in panel.colors {
+        if !(item.0 is "danger" | "gray" | "info" | "success" | "warning") || parse_hex(item.1).is_none() || !colors.insert(item.0.clone()) { return false }
+    }
+    if panel.brand_logo.is_empty() && !panel.dark_brand_logo.is_empty() { return false }
+    for image in [panel.brand_logo.clone(), panel.dark_brand_logo.clone()] {
+        if !image.is_empty() && logo_type(image).is_empty() { return false }
+    }
+    let height = panel.brand_logo_height
+    if height.is_empty() || !std.text.is_ascii_digit(height.byte(0)) || !std.bytes.of_str(height).all({ b => b == '.' || std.text.is_ascii_alnum(b) }) { return false }
     widgets_valid(panel, panel.widgets)
 }
 
@@ -75,65 +113,94 @@ priv fn nav_badges(app: Application, s: Session) -> Map<str,u64> needs { sql.Db 
     badges
 }
 
+// A link of the sidebar. `slug` is also the page that makes it active.
 priv struct NavEntry {
     slug: str
-    html: str
-    group: str
-    sort: i64
+    label: str
+    url: str
+    icon: str
+    group: str = ""
+    sort: i64 = 0
+    parent: str = ""
+    count: Option<u64> = .None
 }
 
-priv fn nav_link(s: Session, slug: str, label: str, symbol: str, active: str, count: Option<u64> = .None) -> str {
-    let (state, current) = if active == slug { (" fi-active", " aria-current=\"page\"") } else { ("", "") }
-    let path = if slug == "" { root(s) } else { "${root(s)}/$slug" }
-    let badge = if count is .Some(n) { "<span class=\"fi-sidebar-item-badge-ctn\"><span class=\"fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400 fi-badge fi-size-md\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">$n</span></span></span></span>" } else { "" }
-    "<li class=\"fi-sidebar-item$state fi-sidebar-item-has-url\"><a href=\"$path\" class=\"fi-sidebar-item-btn\"$current>${icon(symbol, "lg", "fi-sidebar-item-icon")}<span class=\"fi-sidebar-item-label\">${esc(label)}</span>$badge</a></li>"
+/// `line` draws the link below another one: its shapes stand in for the icon.
+priv fn nav_item(e: NavEntry, active: str, children: str = "", line: str = "") -> str {
+    let class = "fi-sidebar-item"
+    let current = ""
+    if e.slug == active {
+        class.push(" fi-active")
+        current = " aria-current=\"page\""
+    } else if !children.is_empty() { class.push(" fi-sidebar-item-has-active-child-items") }
+    let (away, hint) = if e.url == "/admin" || e.url.starts_with("/admin/") { ("", "") } else {
+        (" target=\"_blank\" rel=\"noopener noreferrer\"", "<span class=\"fi-sr-only\"> (opens in a new tab)</span>")
+    }
+    let badge = if e.count is .Some(n) { "<span class=\"fi-sidebar-item-badge-ctn\"><span class=\"fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400 fi-badge fi-size-md\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">$n</span></span></span></span>" } else { "" }
+    let below = if children.is_empty() { "" } else { "<ul class=\"fi-sidebar-sub-group-items\">$children</ul>" }
+    "<li class=\"$class fi-sidebar-item-has-url\"><a href=\"${esc(e.url)}\" class=\"fi-sidebar-item-btn\"$current$away>${icon(e.icon, "lg", "fi-sidebar-item-icon")}$line<span class=\"fi-sidebar-item-label\">${esc(e.label)}$hint</span>$badge</a>$below</li>"
 }
 
 priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
     let entries: Vec<NavEntry> = []
+    let base = root(s)
     for r in panel.resources {
         if !r.offers(s, .List) { continue }
-        let html = nav_link(s, r.slug, r.plural, r.icon, active, s.badges.lookup(r.slug))
-        entries.push(NavEntry { slug: r.slug.clone(), html, group: r.group.clone(), sort: r.nav_sort })
+        entries.push(NavEntry { slug: r.slug.clone(), label: r.plural.clone(), url: r.base(s), icon: r.icon.clone(), group: r.group.clone(), sort: r.nav_sort, parent: r.nav_parent.clone(), count: s.badges.lookup(r.slug) })
     }
     for p in panel.pages {
         if !page_allowed(p, s) { continue }
-        let html = nav_link(s, p.slug, p.title, p.icon, active)
-        entries.push(NavEntry { slug: p.slug.clone(), html, group: p.group.clone(), sort: p.sort })
+        entries.push(NavEntry { slug: p.slug.clone(), label: p.title.clone(), url: "$base/${p.slug}", icon: p.icon.clone(), group: p.group.clone(), sort: p.sort, parent: p.nav_parent.clone() })
     }
     if s.account.role == "Administrator" {
-        entries.push(NavEntry { slug: "users", html: nav_link(s, "users", "Users", "o-users", active), group: "", sort: 1000 })
-        entries.push(NavEntry { slug: "users/roles", html: nav_link(s, "users/roles", "Roles", "o-shield-check", active), group: "", sort: 1000 })
+        entries.push(NavEntry { slug: "users", label: "Users", url: "$base/users", icon: "o-users", sort: 1000 })
+        entries.push(NavEntry { slug: "users/roles", label: "Roles", url: "$base/users/roles", icon: "o-shield-check", sort: 1000 })
     }
-    if s.assistant { entries.push(NavEntry { slug: "assistant", html: nav_link(s, "assistant", "Assistant", "o-sparkles", active), group: "", sort: -1000 }) }
+    if s.assistant { entries.push(NavEntry { slug: "assistant", label: "Assistant", url: "$base/assistant", icon: "o-sparkles", sort: -1000 }) }
     for l in panel.links {
         if !link_allowed(l, s) { continue }
-        let (away, hint) = if l.url.starts_with("/admin/") { ("", "") } else {
-            (" target=\"_blank\" rel=\"noopener noreferrer\"", "<span class=\"fi-sr-only\"> (opens in a new tab)</span>")
-        }
-        let html = "<li class=\"fi-sidebar-item fi-sidebar-item-has-url\"><a href=\"${esc(team_url(s, l.url))}\" class=\"fi-sidebar-item-btn\"$away>${icon(l.icon, "lg", "fi-sidebar-item-icon")}<span class=\"fi-sidebar-item-label\">${esc(l.label)}$hint</span></a></li>"
-        entries.push(NavEntry { slug: "", html, group: l.group.clone(), sort: l.sort })
-    }
-    let groups = panel.groups.clone()
-    for e in entries {
-        if !e.group.is_empty() && !groups.any({ g => g.label == e.group }) { groups.push(NavGroup { label: e.group.clone() }) }
+        let url = team_url(s, l.url)
+        entries.push(NavEntry { slug: url.clone(), label: l.label.clone(), url, icon: l.icon.clone(), group: l.group.clone(), sort: l.sort })
     }
     entries.sort_by_key { e => e.sort }
-    let nav = "<ul class=\"fi-sidebar-nav-groups\"><li class=\"fi-sidebar-group${if active.is_empty() { " fi-active" } else { "" }}\"><ul class=\"fi-sidebar-group-items\">${nav_link(s, "", "Dashboard", "home", active)}"
+    // A link whose parent this person cannot open stands on its own.
+    let shown = entries.map { e => e.slug.clone() }
+    for e in mut entries { if !shown.contains(e.parent) { e.parent = "" } }
+    let groups = panel.groups.clone()
     for e in entries {
-        if e.group.is_empty() { nav.push(e.html) }
+        if e.parent.is_empty() && !e.group.is_empty() && !groups.any({ g => g.label == e.group }) { groups.push(NavGroup { label: e.group.clone() }) }
     }
-    nav.push("</ul></li>")
+    groups.insert(0, NavGroup { label: "" }) ?? {}
+    let nav = "<ul class=\"fi-sidebar-nav-groups\">"
     for g in groups {
         let links = ""
         let here = false
+        if g.label.is_empty() {
+            links = nav_item(NavEntry { slug: "", label: "Dashboard", url: base.clone(), icon: "home" }, active)
+            here = active.is_empty()
+        }
         for e in entries {
-            if e.group != g.label { continue }
-            links.push(e.html)
-            if !e.slug.is_empty() && e.slug == active { here = true }
+            if !e.parent.is_empty() || e.group != g.label { continue }
+            let mine = entries.filter { child => child.parent == e.slug }
+            let open = e.slug == active || mine.any({ child => child.slug == active })
+            let children = ""
+            for i in 0..mine.len() {
+                if !open { break }
+                let line = "<div class=\"fi-sidebar-item-grouped-border\">"
+                if i > 0 { line.push("<div class=\"fi-sidebar-item-grouped-border-part-not-first\"></div>") }
+                if i + 1 < mine.len() { line.push("<div class=\"fi-sidebar-item-grouped-border-part-not-last\"></div>") }
+                line.push("<div class=\"fi-sidebar-item-grouped-border-part\"></div></div>")
+                children.push(nav_item(mine[i], active, "", line))
+            }
+            links.push(nav_item(e, active, children))
+            if open { here = true }
         }
         if links.is_empty() { continue }
         let state = if here { " fi-active" } else { "" }
+        if g.label.is_empty() {
+            nav.push("<li class=\"fi-sidebar-group$state\"><ul class=\"fi-sidebar-group-items\">$links</ul></li>")
+            continue
+        }
         let label = "<span class=\"fi-sidebar-group-label\">${esc(g.label)}</span>"
         if !g.collapsible {
             nav.push("<li class=\"fi-sidebar-group$state\"><div class=\"fi-sidebar-group-btn\">$label</div><ul class=\"fi-sidebar-group-items\">$links</ul></li>")
@@ -183,5 +250,13 @@ priv fn custom_page(app: Application, s: Session, p: Page, params: Map<str,str>)
     if !page_allowed(p, s) { return denied(app.panel, s) }
     let body = p.content.clone()
     body.push(widget_area(app, s, p.widgets, p.filter, "${root(s)}/${p.slug}", params)?)
-    page(200, shell(app.panel, s, p.slug, p.title, "", body))
+    let links = ""
+    for l in p.header_links {
+        if !link_allowed(l, s) || !may_open(app.panel, s, l.url) { continue }
+        let (away, hint) = if l.url.starts_with("/admin/") { ("", "") } else {
+            (" target=\"_blank\" rel=\"noopener noreferrer\"", "<span class=\"fi-sr-only\"> (opens in a new tab)</span>")
+        }
+        links.push("<a class=\"${btn("gray")}\" href=\"${esc(team_url(s, l.url))}\"$away>${icon(l.icon)}<span>${esc(l.label)}$hint</span></a>")
+    }
+    page(200, shell(app.panel, s, p.slug, p.title, links, body, [], p.subheading))
 }

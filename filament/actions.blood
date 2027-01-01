@@ -1,7 +1,7 @@
 namespace filament
 
 /// A one-step change offered on a record, and on a table selection after
-/// `bulk()`. `key` and `value` are shorthand for a single `set`.
+/// `bulk()`. `key` and `value` are shorthand for a single `set`. With `url` it is a link instead.
 pub struct Action {
     pub name: str
     pub label: str
@@ -20,6 +20,17 @@ pub struct Action {
     pub hidden_if: Option<(str, str)> = .None
     pub disabled_if: Option<(str, str)> = .None
     pub for_selection: bool = false
+    pub address: str = ""
+    pub width: str = ""
+    pub from_side: bool = false
+}
+
+/// A menu of its own for some actions, on the record page and on its row.
+/// `actions` holds their names. They leave the other buttons and the row menu.
+pub struct ActionGroup {
+    pub label: str
+    pub actions: Vec<str>
+    pub icon: str = "m-ellipsis-vertical"
 }
 
 pub fn action(name: str, label: str) -> Action { Action { name: name.clone(), label: label.clone() } }
@@ -45,6 +56,14 @@ pub fn Action.bulk(move a: Action) -> Action { Action { for_selection: true, ..a
 pub fn Action.icon(move a: Action, name: str) -> Action { Action { symbol: name.clone(), ..a } }
 pub fn Action.tone(move a: Action, color: str) -> Action { Action { color: color.clone(), ..a } }
 pub fn Action.tooltip(move a: Action, hint: str) -> Action { Action { hint: hint.clone(), ..a } }
+/// Open an address made from the record, such as "https://example.com/orders/{number}", instead of
+/// changing it. A pattern that is one name alone, such as "{website}", takes the whole address from
+/// that field. Everyone who can view the record gets it, unless a policy or admin_only() says otherwise.
+pub fn Action.url(move a: Action, pattern: str) -> Action { Action { address: pattern.clone(), ..a } }
+/// How wide the dialog may get: xs, sm, md, lg, xl, 2xl to 7xl, or screen for all of it.
+pub fn Action.modal_width(move a: Action, width: str) -> Action { Action { width: width.clone(), ..a } }
+/// Open the dialog at the side of the screen, over its whole height.
+pub fn Action.slide_over(move a: Action) -> Action { Action { from_side: true, ..a } }
 /// Leave the action out while the record holds this value.
 pub fn Action.hidden_when(move a: Action, key: str, value: str) -> Action {
     Action { hidden_if: .Some((key.clone(), value.clone())), ..a }
@@ -74,12 +93,54 @@ pub fn Action.changes(a: Action) -> Map<str, str> {
 priv fn applies(a: Action, row: marrow.Record) -> bool {
     if a.hidden_if is .Some(rule) && (row.values.get(rule.0) ?? "") == rule.1 { return false }
     if !a.when_key.is_empty() && (row.values.get(a.when_key) ?? "") != a.when_value { return false }
-    if !a.inputs.is_empty() { return true }
+    if !a.inputs.is_empty() || !a.address.is_empty() { return true }
     let changes = a.changes()
     for key in changes.keys_view() {
         if (row.values.get(key) ?? "") != (changes.get(key) ?? "") { return true }
     }
     false
+}
+
+/// The element that offers an action on this record, without its class, or nothing if this person cannot use it now.
+priv fn action_tag(r: Resource, s: Session, fields: Vec<Field>, a: Action, row: marrow.Record) -> str {
+    if !r.can(s, .Run(a.name.clone()), row) || !applies(a, row) { return "" }
+    let title = if a.hint.is_empty() { "" } else { " title=\"${esc(a.hint)}\"" }
+    if disabled(a, row) { return "button type=\"button\" disabled$title" }
+    if a.address.is_empty() { return "a href=\"${r.base(s)}/${row.id}/action/${a.name}\" data-modal$title" }
+    let address = column_address(r, s, fields, Column { link: a.address.clone(), ..column("", "") }, row, true)
+    if address.is_empty() { return "" }
+    "a href=\"${esc(address)}\"${if address.starts_with("/") { "" } else { " rel=\"noreferrer\"" }}$title"
+}
+
+/// The actions with these names as items of a menu, in this order.
+priv fn action_items(r: Resource, s: Session, fields: Vec<Field>, row: marrow.Record, names: Vec<str>) -> str {
+    let items = ""
+    for name in names {
+        let .Some(a) = r.actions.find({ a => a.name == name }) else { continue }
+        let tag = action_tag(r, s, fields, a, row)
+        if !tag.is_empty() { items.push(menu_item(tag, a.label, a.color, a.symbol)) }
+    }
+    items
+}
+
+/// The actions outside every group.
+priv fn loose_actions(r: Resource) -> Vec<str> {
+    r.actions.filter({ a => !r.action_groups.any({ g => g.actions.contains(a.name) }) }).map({ a => a.name.clone() })
+}
+
+// A group without an action for this person is left out. A row has only space for the icon.
+priv fn action_menus(r: Resource, s: Session, fields: Vec<Field>, row: marrow.Record, on_row: bool) -> str {
+    let out = ""
+    for i in 0..r.action_groups.len() {
+        let g = r.action_groups[i]
+        let items = action_items(r, s, fields, row, g.actions)
+        if items.is_empty() { continue }
+        let label = esc(g.label)
+        out.push(record_menu("actions-${r.slug}-${row.id}-$i",
+            if on_row { "fi-icon-btn fi-size-md\" title=\"$label\" aria-label=\"$label for record ${row.id}" } else { btn("gray") },
+            "${icon(g.icon)}${if on_row { "" } else { "<span>$label</span>" }}", items))
+    }
+    out
 }
 
 priv fn valid_action(a: Action, names: Set<str>) -> bool {
@@ -89,6 +150,11 @@ priv fn valid_action(a: Action, names: Set<str>) -> bool {
     for rule in [a.hidden_if.clone(), a.disabled_if.clone()] {
         if rule is .Some(pair) && !names.contains(pair.0) { return false }
     }
+    if !a.when_key.is_empty() && !names.contains(a.when_key) { return false }
+    // A link has no dialog and changes nothing.
+    if !a.address.is_empty() { return changes.is_empty() && a.inputs.is_empty() && a.prompt.is_empty() && !a.for_selection && !a.danger && a.width.is_empty() && !a.from_side }
+    if !a.width.is_empty() && !["xs", "sm", "md", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl", "screen"].to_vec().contains(a.width) { return false }
+    if a.width == "screen" && a.from_side { return false }
     if changes.is_empty() && a.inputs.is_empty() { return false }
     for key in changes.keys_view() {
         if !names.contains(key) { return false }
@@ -101,7 +167,7 @@ priv fn valid_action(a: Action, names: Set<str>) -> bool {
         if f.name == "csrf" || f.name == "revision" || f.name.starts_with("row_") { return false }
         if f.saved && !names.contains(f.name) { return false }
     }
-    a.when_key.is_empty() || names.contains(a.when_key)
+    true
 }
 
 priv fn sent_revision(params: Map<str, str>) -> u64 {
@@ -249,9 +315,21 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
             if !kept.contains(file.key) { app.loose.push(StoredFile { slug: r.slug.clone(), record: row.id, key: file.key.clone() }) }
         }
     }
-    let result = finish(mut app, r, s, event, "${r.singular} #${saved.id}", if r.can(s, .View, saved) { "${r.base(s)}/${saved.id}" } else { r.base(s) })
+    let (title, next) = match event {
+        "created" => (r.created_title.clone(), r.after_create),
+        "saved" => (r.saved_title.clone(), r.after_save),
+        _ => ("", AfterSave.View),
+    }
+    // The message leads to the record, wherever the form itself goes on to.
+    let result = finish(mut app, r, s, event, "${r.singular} #${saved.id}", if r.can(s, .View, saved) { "${r.base(s)}/${saved.id}" } else { r.base(s) }, title)
     if creating_another { return redirect("${r.base(s)}/create") }
-    result
+    // A form in a dialog needs the record that it made.
+    if params.contains("@dialog") { return result }
+    match next {
+        .List => redirect(r.base(s)),
+        .Edit => if r.can(s, .View, saved) && r.can(s, .Edit, saved) { redirect("${r.base(s)}/${saved.id}/edit") } else { result },
+        .View => result,
+    }
 }
 
 /// The classes of a button. The shades follow Filament's own contrast rules for its default palettes.
@@ -282,13 +360,18 @@ priv struct Modal {
     danger: bool = false
     // An outlined icon. A modal with one is a question and is centered.
     symbol: str = ""
+    width: str = ""
+    from_side: bool = false
 }
 
 priv fn modal(m: Modal) -> str {
     let question = !m.symbol.is_empty()
-    let class = if question { "fi-modal-window-has-icon fi-align-center fi-width-md" } else { "fi-align-start fi-width-4xl" }
+    let width = if !m.width.is_empty() { m.width.clone() } else if question { "md" } else { "4xl" }
+    let class = if question { "fi-modal-window-has-icon fi-align-center" } else { "fi-align-start" }
+    class.push(" fi-width-$width")
+    let place = if m.from_side { " fi-modal-slide-over fi-modal-slide-over-from-end" } else if width == "screen" { " fi-width-screen" } else { "" }
     if !m.content.is_empty() { class.push(" fi-modal-window-has-content") }
-    let out = "<div class=\"fi-modal fi-modal-open\"><div class=\"fi-modal-window-ctn\"><form class=\"fi-modal-window fi-modal-window-has-footer $class\" novalidate method=\"post\" action=\"${m.target}\">${m.inputs}<div class=\"fi-modal-header\">"
+    let out = "<div class=\"fi-modal fi-modal-open$place\"><div class=\"fi-modal-window-ctn\"><form class=\"fi-modal-window fi-modal-window-has-footer $class\" novalidate method=\"post\" action=\"${m.target}\">${m.inputs}<div class=\"fi-modal-header\">"
     if question {
         out.push("<div class=\"fi-modal-icon-ctn\"><div class=\"fi-modal-icon-bg fi-color fi-color-${if m.danger { "danger" } else { "primary" }}\">${icon("o-${m.symbol}", "lg")}</div></div>")
     }
@@ -427,7 +510,7 @@ priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, sel
     let form = modal(Modal {
         target, cancel, inputs, description, content, danger: a.danger, heading: a.label.clone(), submit: a.label.clone(),
         eyebrow: if bulk { "${selection.len()} $noun" } else { record_title(r, selection[0]) },
-        symbol: if a.inputs.is_empty() { "exclamation-triangle" } else { "" },
+        symbol: if a.inputs.is_empty() { "exclamation-triangle" } else { "" }, width: a.width.clone(), from_side: a.from_side,
     })
     page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, r.slug, a.label, "", form))
 }
@@ -456,6 +539,7 @@ priv fn run_action(mut app: Application, r: Resource, s: Session, row: marrow.Re
     -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     for a in r.actions {
         if a.name != key { continue }
+        if !a.address.is_empty() { return http.Response.status(404) }
         if !r.can(s, .Run(key.clone()), row) { return denied(app.panel, s) }
         if !applies(a, row) || disabled(a, row) { return problem(app.panel, s, 409, "This action does not apply to the record's current state.") }
         if !post { return confirm_action(app, r, s, a, [row.clone()], false, row.values, [])? }

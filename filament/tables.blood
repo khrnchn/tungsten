@@ -32,6 +32,7 @@ pub struct Column {
     pub tones: Map<str,str> = []
     pub icons: Map<str,str> = []
     pub heading: str = ""
+    pub link: str = ""
 }
 
 pub fn column(name: str, label: str) -> Column {

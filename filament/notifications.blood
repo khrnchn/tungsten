@@ -11,10 +11,10 @@ pub struct Notification {
     pub url: str = ""
 }
 
-// Finish a successful write. The server moves the outbox into the session, where
+// Finish a successful write. `title` replaces the usual text of the message. The server moves the outbox into the session, where
 // the next page shows it once, and into the list of the account.
-priv fn finish(mut app: Application, r: Resource, s: Session, event: str, subject: str, path: str) -> http.Response {
-    let title = match event {
+priv fn finish(mut app: Application, r: Resource, s: Session, event: str, subject: str, path: str, title: str = "") -> http.Response {
+    let usual = match event {
         "created" => "Record created.",
         "saved" | "cell" => "Changes saved.",
         "deleted" => "Selection deleted.",
@@ -28,7 +28,7 @@ priv fn finish(mut app: Application, r: Resource, s: Session, event: str, subjec
         _ => "Action completed.",
     }
     app.changed.push(r.topic(s))
-    app.outbox.push(Notification { title: title.clone(), body: subject.clone(), url: path.clone() })
+    app.outbox.push(Notification { title: if title.is_empty() { usual } else { title.clone() }, body: subject.clone(), url: path.clone() })
     redirect(path)
 }
 

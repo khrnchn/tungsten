@@ -362,10 +362,11 @@ priv fn chart_html(w: Widget, rows: Vec<marrow.Record>, all: Vec<marrow.Record>)
 
 priv fn trend_html(w: Widget, rows: Vec<marrow.Record>) -> str {
     let data = dated_points(Widget { key: w.trend_key.clone(), ..w.clone() }, rows, .Month)
+    let tone = table_colors(w.color, "link")
     let n = data.points.len()
-    if !data.problem.is_empty() || n == 0 { return "<div class=\"fi-wi-stats-overview-stat-description\"><span>No trend available</span></div></div>" }
+    if !data.problem.is_empty() || n == 0 { return "<div class=\"${tone}fi-wi-stats-overview-stat-description\"><span>No trend available</span></div></div>" }
     let last = data.points[n - 1]
-    if n == 1 { return "<div class=\"fi-wi-stats-overview-stat-description\"><span>All in ${last.label}</span></div></div>" }
+    if n == 1 { return "<div class=\"${tone}fi-wi-stats-overview-stat-description\"><span>All in ${last.label}</span></div></div>" }
     let before = data.points[n - 2]
     let text = "Unavailable"
     let symbol = ""
@@ -382,7 +383,7 @@ priv fn trend_html(w: Widget, rows: Vec<marrow.Record>) -> str {
         shown.push(data.points[i].clone())
         spoken.push("${data.points[i].label} ${widget_number(w, data.points[i].value)}")
     }
-    let .Some(axis) = chart_axis(shown) else { return "<div class=\"fi-wi-stats-overview-stat-description\"><span>$text</span>$symbol</div></div>" }
+    let .Some(axis) = chart_axis(shown) else { return "<div class=\"${tone}fi-wi-stats-overview-stat-description\"><span>$text</span>$symbol</div></div>" }
     let xs: Vec<f64> = []
     let ys: Vec<f64> = []
     for i in 0..shown.len() {
@@ -398,6 +399,6 @@ priv fn trend_html(w: Widget, rows: Vec<marrow.Record>) -> str {
         line.push("C${tenths(xs[i - 1] + step / 2.0)} ${tenths(std.f64.clamp(ys[i - 1] + from / 4.0, 0.0, 1000.0))} ${tenths(xs[i] - step / 2.0)} ${tenths(std.f64.clamp(ys[i] - to / 4.0, 0.0, 1000.0))} ${tenths(xs[i])} ${tenths(ys[i])}")
     }
     let label = std.text.join(spoken, ", ")
-    "<div class=\"fi-wi-stats-overview-stat-description\"><span>$text</span>$symbol</div></div><div class=\"fi-wi-stats-overview-stat-chart\"><svg role=\"img\" aria-label=\"Trend: ${esc(label)}\" viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\"><path class=\"chart-fill fi-wi-stats-overview-stat-chart-bg-color\" d=\"${line}V1000H0Z\"/><path class=\"chart-line fi-wi-stats-overview-stat-chart-border-color\" d=\"$line\"/></svg></div>"
+    "<div class=\"${tone}fi-wi-stats-overview-stat-description\"><span>$text</span>$symbol</div></div><div class=\"${tone}fi-wi-stats-overview-stat-chart\"><svg role=\"img\" aria-label=\"Trend: ${esc(label)}\" viewBox=\"0 0 1000 1000\" preserveAspectRatio=\"none\"><path class=\"chart-fill fi-wi-stats-overview-stat-chart-bg-color\" d=\"${line}V1000H0Z\"/><path class=\"chart-line fi-wi-stats-overview-stat-chart-border-color\" d=\"$line\"/></svg></div>"
 }
 

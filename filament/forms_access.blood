@@ -117,7 +117,7 @@ priv fn panel_for(panel: Panel, s: Session) -> Option<Panel> {
 
 priv fn widget_reads(w: Widget, key: str) -> bool {
     w.key == key || w.detail == key || w.amount == key || w.trend_key == key || w.filter_key == key
-        || w.filter_date == key || w.filter_select == key || w.columns.any({ c => c.name == key || c.detail_key == key })
+        || w.filter_date == key || w.filter_select == key || w.choice_key == key || w.columns.any({ c => c.name == key || c.detail_key == key })
 }
 
 /// Why the fields of a form, page or role cannot work as configured, and what to do about it.

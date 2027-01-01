@@ -606,6 +606,11 @@ priv fn render_choice(f: Field, id: str, name: str, attrs: str, value: str) -> s
     }
 }
 
+// The script shows this button, which is no use without it.
+priv fn reveal_button(id: str, label: str) -> str {
+    "<div class=\"fi-input-wrp-suffix\" data-reveal hidden><div class=\"fi-input-wrp-actions\"><button type=\"button\" class=\"fi-icon-btn fi-size-md fi-ac-icon-btn-action\" aria-pressed=\"false\" aria-controls=\"$id\" aria-label=\"Show ${esc(label)}\" title=\"Show password\">${icon("o-eye")}${icon("o-eye-slash")}</button></div></div>"
+}
+
 priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> str {
     let attrs = field_attrs(f, id, error)
     if f.upload() {
@@ -851,7 +856,7 @@ priv fn render_cells(all: Vec<Field>, input: Map<str, str>, errors: Map<str, str
             wrapped.push("<div class=\"fi-input-wrp-content-ctn\">$control</div>")
             if !f.after_text.is_empty() { wrapped.push("<div class=\"fi-input-wrp-suffix fi-input-wrp-suffix-has-label\"><span id=\"$id-after\" class=\"fi-input-wrp-label\">${esc(f.after_text)}</span></div>") }
             if !f.locked && f.revealed {
-                wrapped.push("<div class=\"fi-input-wrp-suffix\" data-reveal hidden><div class=\"fi-input-wrp-actions\"><button type=\"button\" class=\"fi-icon-btn fi-size-md fi-ac-icon-btn-action\" aria-pressed=\"false\" aria-controls=\"$id\" aria-label=\"Show ${esc(f.label)}\" title=\"Show password\">${icon("o-eye")}${icon("o-eye-slash")}</button></div></div>")
+                wrapped.push(reveal_button(id, f.label))
             }
             if !f.locked && !f.create_path.is_empty() {
                 wrapped.push("<div class=\"fi-input-wrp-suffix\"><div class=\"fi-input-wrp-actions\"><a class=\"fi-icon-btn fi-size-md fi-ac-icon-btn-action\" href=\"${esc(f.create_path)}\" target=\"_blank\" data-create=\"$name\" title=\"Create\" aria-label=\"Create ${esc(f.label)}\">${icon("m-plus")}</a></div></div>")

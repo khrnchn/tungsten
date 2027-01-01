@@ -1,0 +1,80 @@
+namespace filament
+
+// Plain text and the names between braces by turns, starting and ending with text.
+priv fn link_parts(pattern: str) -> Option<Vec<str>> {
+    let parts: Vec<str> = []
+    for piece in pattern.split("{") {
+        let halves = piece.split("}")
+        if halves.len() != (if parts.is_empty() { 1 } else { 2 }) { return .None }
+        for half in halves { parts.push(half.clone()) }
+    }
+    .Some(parts)
+}
+
+priv fn link_valid(r: Resource, pattern: str) -> bool {
+    let .Some(parts) = link_parts(pattern) else { return false }
+    if parts.len() == 1 { return safe_address(pattern) }
+    for i in 0..parts.len() {
+        if i % 2 == 0 || parts[i] is "id" | "revision" | "created_at" | "updated_at" { continue }
+        if !r.fields.any({ f => f.name == parts[i] && f.saved && !f.multi() && !f.upload() && f.children.is_empty()
+            && !(f.kind is "password" | "hidden" | "tags" | "markdown" | "rich") }) { return false }
+    }
+    let whole = parts.len() == 3 && parts[0].is_empty() && parts[2].is_empty()
+    whole || ["http://", "https://", "mailto:", "tel:", "/admin/"].any({ start => parts[0].starts_with(start) })
+}
+
+/// Whether a link may lead here: a website, an email address, a phone number or a page of this panel.
+priv fn safe_address(url: str) -> bool {
+    for i in 0..url.len() {
+        // Browsers drop some of these and read a backslash as a slash.
+        if url.byte(i) <= ' ' || url.byte(i) == 127 || url.byte(i) == '\\' { return false }
+    }
+    let lower = std.text.ascii_lower_str(url)
+    if lower.starts_with("mailto:") { return url.len() > 7 }
+    if lower.starts_with("tel:") { return url.len() > 4 }
+    if !url.starts_with("/") { return web_address(url) }
+    let path = lower.split("?")[0].split("#")[0].replace("%2e", ".")
+    (path == "/admin" || path.starts_with("/admin/")) && !path.split("/").any({ step => step == "." || step == ".." })
+}
+
+/// Where a column of this record leads, or nothing if a value is missing, unsafe or
+/// not for this person. Who cannot open the record knows no more than its columns.
+priv fn column_address(r: Resource, s: Session, fields: Vec<Field>, c: Column, row: marrow.Record, opened: bool) -> str {
+    if c.link.is_empty() { return "" }
+    let .Some(parts) = link_parts(c.link) else { return "" }
+    let state = form_state(fields, row.values, false)
+    let out = team_url(s, parts[0])
+    for i in 1..parts.len() {
+        if i % 2 == 0 {
+            out.push(parts[i])
+            continue
+        }
+        let name = parts[i]
+        let value = match name { "id" => "${row.id}", "revision" => "${row.revision}", _ => row.values.get(name) ?? "" }
+        if !(name is "id" | "revision") {
+            let listed = r.columns.any { other => other.name == name || other.detail_key == name }
+            if !listed && !opened { return "" }
+            // A field that this person may not know is not among them.
+            if !(name is "created_at" | "updated_at") && !fields.any({ f => f.name == name }) { return "" }
+            for f in fields {
+                if f.name != name { continue }
+                if (f.linked && !f.choices.contains(value)) || (!listed && !field_active(f, state)) { return "" }
+            }
+        }
+        value = value.trim()
+        if value.is_empty() { return "" }
+        if c.link == "{$name}" { out.push(value) }
+        else if out.starts_with("tel:") {
+            value = value.replace(" ", "")
+            for at in 0..value.len() {
+                if !std.text.is_ascii_digit(value.byte(at)) && !"+-.()*".contains(value[at..at + 1]) { return "" }
+            }
+            out.push(value)
+        } else {
+            let encoded = ""
+            std.url.encode_component(mut encoded, value)
+            out.push(if out.starts_with("mailto:") && !out.contains("?") { encoded.replace("%40", "@") } else { encoded })
+        }
+    }
+    if safe_address(out) { out } else { "" }
+}

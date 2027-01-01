@@ -1635,7 +1635,7 @@ function swap(doc, keep) {
   remember(doc);
   olds.forEach((old, i) => {
     const fresh = document.adoptNode(news[i]);
-    const twin = keep && old.contains(keep) && fresh.querySelector(keep.matches('[data-filter]') ? '[data-filter]' : '[data-toolbar]');
+    const twin = keep && old.contains(keep) && fresh.querySelector(keep.matches('[data-filter]') ? `[data-filter="${keep.dataset.filter}"]` : '[data-toolbar]');
     if (!twin) return old.replaceWith(fresh);
     all(keep, '[data-sync]').forEach(part => {
       if (!part.contains(document.activeElement)) part.replaceWith(twin.querySelector(`[data-sync="${part.dataset.sync}"]`));
@@ -1874,6 +1874,7 @@ function fillDialog(dialog, fresh) {
     renameIds(page, page.dataset.prefix = `ui-${++ids}-`);
     // The field or table that asked takes one new record.
     page.querySelector('[name="@another"]')?.remove();
+    page.append(make('input', { type: 'hidden', name: '@dialog', value: '1' }));
     all(page, '.fi-sc-actions a, .fi-sc-wizard-footer a').forEach(link => { link.dataset.close = ''; });
     // A wizard has its buttons inside.
     const actions = page.querySelector('.fi-sc-actions');
@@ -2204,6 +2205,15 @@ document.addEventListener('click', event => {
   if (row && !event.defaultPrevented && !event.target.closest('a, button, summary, label, input, select, textarea, [data-box], [popover], .fi-ta-selection-cell') && !getSelection().toString()) {
     if (event.ctrlKey || event.metaKey) window.open(row.dataset.record, '_blank', 'noopener');
     else visit(new URL(row.dataset.record, location.href).href);
+    return;
+  }
+  const shrink = event.target.closest?.('[data-collapse-sidebar]');
+  if (shrink) {
+    // The server reads the cookie, so the next page already comes in this state.
+    const small = document.body.classList.toggle('fi-body-has-sidebar-collapsible-on-desktop');
+    document.cookie = `filament_sidebar=${small ? 'collapsed' : 'open'}; Path=/; Max-Age=31536000; SameSite=Strict`;
+    shrink.setAttribute('aria-expanded', String(!small));
+    shrink.setAttribute('aria-label', small ? 'Expand sidebar' : 'Collapse sidebar');
     return;
   }
   const link = event.target.closest?.('a[href]');

@@ -68,7 +68,7 @@ priv fn pair_table(app: Application, r: Resource, s: Session, row: marrow.Record
     -> str needs { sql.Db } fails { marrow.Error } {
     let .Some(link) = f.relation else { fail .Invalid }
     let path = "${r.base(s)}/${row.id}"
-    let edit = !f.locked && r.can(s, .Edit, row) && target.offers(s, .View)
+    let edit = !f.locked && !relation_table(r, f.name).read_only && r.can(s, .Edit, row) && target.offers(s, .View)
     let tools = if edit { "<a class=\"${btn("gray")}\" href=\"$path/attach/@${f.name}\">Attach</a>" } else { "" }
     let pairs = visible(app, r, s).filter("id", "${row.id}").linked(f.name)?.get(row.id) ?? []
     let name = if target.fields.find({ field => field.name == target.title }) is .Some(title) { title.label } else { target.singular.clone() }
@@ -109,10 +109,12 @@ priv fn pair_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let .Some(f) = r.fields.find({ field => field.name == parts[0] }) else { return http.Response.status(404) }
     let .Some(link) = f.relation else { return http.Response.status(404) }
     let .Some(target) = app.panel.resource(link.target) else { return http.Response.status(404) }
+    let setup = relation_table(r, f.name)
+    if setup.read_only || (!setup.on_view && !setup.on_edit) { return denied(app.panel, s) }
     if f.locked || !r.can(s, .Edit, row) || !target.offers(s, .View) { return denied(app.panel, s) }
     if post && sent_revision(params) != row.revision { return failed_write(app.panel, s, .Conflict) }
     let path = "${r.base(s)}/${row.id}"
-    let back = "$path?relation=${target.slug}.@${f.name}#relations"
+    let back = "$path${if setup.on_view { "" } else { "/edit" }}?relation=${target.slug}.@${f.name}#relations"
     let ids = list_of(row.values.get(f.name) ?? "")
     let query = visible(app, target, s)
     let pairs: Vec<marrow.Pair> = []

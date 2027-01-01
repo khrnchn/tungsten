@@ -168,3 +168,23 @@ test "many links round trip a workbook with commas in titles" {
         assert saved.len() == 2 && found.len() == 2
     }
 }
+
+test "a read only or hidden table of many links refuses changes" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = tagged()?
+        let admin = asker("Administrator")
+        let tries = [("attach/@tags", "revision=1&row_3=1"), ("detach/@tags.1", "revision=1&row_1=1"), ("pair/@tags.1", "revision=1&row_1=1&note=New")]
+        for setup in [RelationTable { name: "tags", read_only: true }, RelationTable { name: "tags", on_view: false, on_edit: false }] {
+            app.panel.resources[0].relations = [setup.clone()]
+            assert app.panel.valid()
+            let html = panel_body(served(mut app, admin, "/admin/projects/1", false, []))
+            assert html.contains("id=\"relations\"") == setup.read_only && !html.contains("/attach/") && !html.contains("/detach/") && !html.contains("/pair/")
+            for item in tries { assert served(mut app, admin, "/admin/projects/1/${item.0}", true, panel_values(item.1)).status == 403 }
+        }
+        app.panel.resources[0].relations = [RelationTable { name: "tags", on_view: false }]
+        assert !panel_body(served(mut app, admin, "/admin/projects/1", false, [])).contains("id=\"relations\"")
+        assert panel_body(served(mut app, admin, "/admin/projects/1/edit", false, [])).contains("/attach/@tags")
+        let linked = served(mut app, admin, "/admin/projects/1/attach/@tags", true, panel_values("revision=1&row_3=1"))
+        assert linked.status == 303 && led_to(linked).starts_with("/admin/projects/1/edit?relation=")
+    }
+}

@@ -80,3 +80,46 @@ test "widget empty states and unrepresentable sums" {
         assert widgets(bad, admin, totals, FilterValues {})?.contains("Unavailable")
     }
 }
+
+test "a stat has its own icon and color and may be a link" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = table_of(widget_fields(), [widget_record(1, "Open", "5")])?
+        let admin = panel_actor("Administrator")
+        let plain = widgets(app, admin, [stat("items", "Items").describe("All")], FilterValues {})?
+        assert plain.contains("<div class=\"fi-wi-stats-overview-stat\">") && plain.contains("<div class=\"fi-wi-stats-overview-stat-description\">")
+        let own = stat("items", "Items").describe("All").icon("bolt").tone("danger").url("/admin/items?a=1&b=2")
+        let html = widgets(app, admin, [own], FilterValues {})?
+        assert html.contains("<a href=\"/admin/items?a=1&amp;b=2\" class=\"fi-wi-stats-overview-stat\">") && html.contains(icon("bolt")) && !html.contains(icon("list"))
+        assert html.contains("fi-color-danger") && !plain.contains("fi-color-danger")
+        assert widgets(app, admin, [stat("items", "Items").url("https://example.com")], FilterValues {})?.contains("href=\"https://example.com\" target=\"_blank\" rel=\"noopener noreferrer\"")
+        for bad in [stat("items", "A").icon("gone"), stat("items", "A").tone("pink"), stat("items", "A").url("javascript:x"), stat("items", "A").url("//x.example"),
+            chart("items", "A", "status").icon("bolt"), chart("items", "A", "status").tone("danger"), chart("items", "A", "status").url("/admin/items")] {
+            app.panel.widgets = [bad.clone()]
+            assert !app.panel.valid()
+        }
+    }
+}
+
+test "a chart has a filter of its own that keeps to what this person can see" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        app.panel.widgets = [chart("posts", "Posts by state", "state").filter("board"), chart("posts", "Posts by board", "board").filter("state")]
+        app.panel.filter = .Some(DashboardFilter { date_label: "Day" })
+        assert app.panel.valid()
+        let editor = panel_actor("Editor")
+        let all = panel_body(served(mut app, editor, "/admin", false, []))
+        assert all.contains("<select name=\"filter_0\"") && all.contains(">Town Hall</option>") && !all.contains("Secret Board")
+        assert all.contains("<dt>Draft</dt><dd>2")
+        let one = panel_body(served(mut app, editor, "/admin", false, panel_values("filter_0=1&filter_1=Published")))
+        assert one.contains("<dt>Draft</dt><dd>1") && one.contains("<option value=\"1\" selected>Town Hall</option>")
+        // Each form carries the choice of the other chart along.
+        assert one.contains("type=\"hidden\" name=\"filter_1\" value=\"Published\"") && one.contains("type=\"hidden\" name=\"filter_0\" value=\"1\"")
+        // Naming a board that is not for editors tells them nothing.
+        let secret = panel_body(served(mut app, editor, "/admin", false, panel_values("filter_0=2")))
+        assert secret.contains("<dt>Draft</dt><dd>2") && !secret.contains("selected>Secret")
+        for bad in [chart("posts", "A", "state").filter("title"), chart("posts", "A", "state").filter("gone"), stat("posts", "A").filter("state"), latest("posts", "A", "title").filter("state")] {
+            app.panel.widgets = [bad.clone()]
+            assert !app.panel.valid()
+        }
+    }
+}

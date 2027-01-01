@@ -17,7 +17,7 @@ priv fn membership(s: Session) -> Field {
         ids.push("${t.id}")
         names.push(t.name.clone())
     }
-    field("teams", "Teams", "checkboxes").options(ids).option_labels(names).full()
+    field("teams", "Teams", "checkboxes").options(ids).option_labels(names).full().searchable()
 }
 
 // Only an administrator gets here. Every change ends with a message on the next page.
@@ -29,12 +29,15 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
     if parts.get_cloned(3) == .Some("roles") { return roles_page(mut app, s, parts, post, params)? }
     let roles: Vec<str> = []
     let titles: Vec<str> = []
+    let origins: Vec<str> = []
     for (value, label) in role_choices(app)? {
         roles.push(value.clone())
         titles.push(label.clone())
+        origins.push(if value.starts_with("#") { "Made in the panel" } else { "In code" })
     }
     let role = field("role", "Role", "select").options(roles).option_labels(titles).required().default_value("Viewer").full()
-    let temporary = field("password", "Temporary password", "text").required().full()
+    if origins.contains("Made in the panel") { role = role.option_groups(origins) }
+    let temporary = field("password", "Temporary password", "password").revealable().required().full()
         .hint("At least $PASSWORD_LENGTH characters. Give it to this person yourself. They must choose their own at the next sign-in.")
     if parts.len() == 3 {
         if post { return http.Response.status(405) }

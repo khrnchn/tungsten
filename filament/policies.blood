@@ -162,7 +162,7 @@ pub fn Policy.valid(p: Policy, r: Resource, roles: Vec<str> = []) -> bool {
 
 /// The policy of a resource without one of its own. It follows the options of
 /// the resource: administrators do everything, editors work with records and
-/// viewers read them. Roles of your own get nothing.
+/// viewers read them and follow the links among the actions. Roles of your own get nothing.
 pub fn Resource.default_policy(r: Resource) -> Policy {
     let p = policy()
     for role in ["Administrator", "Editor", "Viewer"] {
@@ -170,10 +170,11 @@ pub fn Resource.default_policy(r: Resource) -> Policy {
         if r.admins_only && !admin { continue }
         let abilities: Vec<Ability> = [.List, .View, .Export]
         if admin { abilities.push(.History) }
-        if !r.read_only && role != "Viewer" {
+        let writes = !r.read_only && role != "Viewer"
+        for a in r.actions { if (admin || !a.admins_only) && (writes || !a.address.is_empty()) { abilities.push(.Run(a.name.clone())) } }
+        if writes {
             abilities.push(.Create)
             abilities.push(.Edit)
-            for a in r.actions { if admin || !a.admins_only { abilities.push(.Run(a.name.clone())) } }
             if admin && r.allow_delete {
                 abilities.push(.Delete)
                 abilities.push(.Restore)

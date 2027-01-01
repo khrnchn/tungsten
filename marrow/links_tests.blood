@@ -1,0 +1,125 @@
+namespace marrow
+
+test "many links apply both guards to reads, writes and sync" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = library()
+        db.models[1].many.push(Many { name: "writers", through: "credits", target: "authors", columns: [column("share", .Number)] })
+        db.create_tables()?
+        db.create_tables()?
+        let one = Pair { id: 1, extra: form("share=25") }
+        let two = Pair { id: 2, extra: form("share=75") }
+        let first = book("title=Trees")
+        first.links.push(LinkEdit { name: "writers", mode: .Attach, pairs: [one.clone(), two.clone()] })
+        let second = book("title=Birds")
+        second.links.push(LinkEdit { name: "writers", mode: .Sync, pairs: [one.clone()] })
+        let _ = db.save_all([author("name=Ana&team=A"), author("name=Bee&team=B"), first, second])?
+        let all = db.query("books")
+        let open = all.clone().guard("authors", .Only { column: "team", value: "A" })
+        let by_book = all.linked("writers")?
+        assert by_book.get(1)?.len() == 2 && by_book.get(2)?[0].record.values.get("name")? == "Ana"
+        assert open.link_counts("writers")?.get(1)? == 1 && all.link_counts("writers")?.get(1)? == 2
+        assert all.clone().filter("writers", "2").count()? == 1
+        assert all.clone().filter("writers", "2").guard("authors", .Nothing).count()? == 0
+        assert open.clone().containing(["writers"], "Bee").count()? == 0
+        assert open.clone().containing(["writers", "title"], "ana").count()? == 2
+        assert open.clone().guard("books", .Nothing).linked("writers")?.is_empty()
+        assert open.get()?[1].values.get("writers")? == "[\"1\"]"
+        let change = book("title=Wood", 1, 1)
+        change.links.push(LinkEdit { name: "writers", mode: .Sync, pairs: [two.clone()] })
+        assert (try db.save_all([open.protect(change.clone())])).is_err()
+        assert (try db.save_all([all.clone().guard("books", .Nothing).protect(change.clone())])).is_err()
+        change.links[0].mode = .Attach
+        assert (try db.save_all([change.clone()])).is_err()
+        assert db.history("books", 1)?.len() == 1
+        change.links[0].mode = .Sync
+        change.links[0].pairs = []
+        let _ = db.save_all([open.protect(change.clone())])?
+        assert (try db.save_all([change.clone()])).is_err()
+        let remaining = all.linked("writers")?.get(1)?
+        assert remaining.len() == 1 && remaining[0].extra.get("share")? == "75"
+        assert db.history("books", 1)?[1].values.get("writers")?.contains("75")
+        let row = all.sort("id").get()?[0]
+        db.trash("books", [row.clone()])?
+        assert db.query("books").linked("writers")?.len() == 1
+        let trashed = db.query("books").trashed().get()?[0]
+        db.restore("books", [trashed.clone()])?
+        assert db.query("books").linked("writers")?.len() == 2
+        db.delete("books", db.query("books").get()?)?
+        assert run(.Auto, .Query, sql"select * from credits")?.is_empty()
+    }
+}
+
+test "many links validate names, extend a join table and withhold past pairs" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = library()
+        let link = Many { name: "writers", target: "authors", through: "credits" }
+        db.models[1].many.push(link.clone())
+        db.create_tables()?
+        db.models[1].many[0].columns.push(column("note"))
+        db.create_tables()?
+        let item = book("title=Book")
+        item.links.push(LinkEdit { name: "writers", mode: .Attach, pairs: [Pair { id: 1, extra: form("note=Early") }] })
+        let _ = db.save_all([author("name=Ana"), item])?
+        assert db.history("books", 1)?[0].values.get("writers")?.contains("Early")
+        db.models[1].withheld.push("writers")
+        db.create_tables()?
+        assert !db.history("books", 1)?[0].values.contains("writers")
+        let _ = db.save("books", 1, 1, form("title=Edited"))?
+        assert !db.history("books", 1)?[1].values.contains("writers")
+        assert db.query("books").linked("writers")?.get(1)?[0].extra.get("note")? == "Early"
+        for bad in [
+            Many { name: "TITLE", ..link.clone() },
+            Many { through: "Books", ..link.clone() },
+            Many { target: "unknown", ..link.clone() },
+            Many { columns: [column("OWNER_id")], ..link.clone() },
+        ] {
+            let broken = db.clone()
+            broken.models[1].withheld = []
+            broken.models[1].many = [bad.clone()]
+            assert !broken.valid()
+        }
+    }
+}
+
+test "many links load for more records than one statement takes parameters" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let s = Schema { models: [
+            Model { table: "books", title: "name", columns: [column("name")], many: [Many { name: "writers", target: "authors", through: "credits" }] },
+            Model { table: "authors", title: "name", columns: [column("name")] },
+        ] }
+        s.create_tables()?
+        let _ = s.save("authors", 0, 0, values([("name", "Ann")]))?
+        let batch: Vec<Write> = []
+        for i in 0..33000 { batch.push(Write { table: "books", values: values([("name", "Book $i")]) }) }
+        batch[32999].links.push(LinkEdit { name: "writers", mode: .Attach, pairs: [Pair { id: 1 }] })
+        let _ = s.save_all(batch)?
+        let found = s.query("books").sort("id").get()?
+        assert found.len() == 33000
+        assert found[0].values.get("writers")? == "" && found[32999].values.get("writers")? == "[\"1\"]"
+    }
+}
+
+test "a batch with links and guards in its middle keeps its order" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = library()
+        db.models[1].many.push(Many { name: "writers", target: "authors", through: "credits" })
+        db.create_tables()?
+        let batch: Vec<Write> = []
+        for i in 0..52 { batch.push(author("name=Author+$i&team=A")) }
+        batch[22] = db.query("authors").guard("authors", .Only { column: "team", value: "A" }).protect(batch[22].clone())
+        let linked = book("title=Trees&price=007")
+        linked.links.push(LinkEdit { name: "writers", mode: .Attach, pairs: [Pair { id: 23 }] })
+        batch.push(linked)
+        for i in 53..75 { batch.push(author("name=Author+$i&team=A")) }
+        let saved = db.save_all(batch)?
+        assert saved.len() == batch.len()
+        for i in 0..batch.len() {
+            let read = db.query(batch[i].table).find(saved[i].id)?.get()?
+            for name in saved[i].values.keys_view() { assert read.values.lookup(name) == saved[i].values.lookup(name) }
+            assert read.revision == saved[i].revision && saved[i].values.lookup(if i == 52 { "title" } else { "name" }) == .Some(if i == 52 { "Trees" } else { "Author $i" })
+        }
+        assert db.history("books", 1)?[0].values.get("writers")?.contains("23")
+        batch[40] = db.query("authors").guard("authors", .Only { column: "team", value: "B" }).protect(batch[40].clone())
+        assert (try db.save_all(batch)).is_err() && db.query("authors").count()? == 74
+    }
+}

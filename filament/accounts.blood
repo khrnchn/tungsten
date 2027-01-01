@@ -12,7 +12,15 @@ pub struct Account {
 /// The people who may use the panel, with their sessions, known browsers and
 /// notifications. Passwords are kept as Argon2id and tokens as SHA-256, so the
 /// database holds nothing that signs anyone in. Times are seconds since 1970.
-pub struct Accounts { priv schema: marrow.Schema }
+pub struct Accounts {
+    priv schema: marrow.Schema
+    // Protects the secrets of authenticator apps. Empty until open_key.
+    priv key: Vec<u8> = []
+    /// How to reach people who forgot their password. Nobody can ask for a new one without it.
+    pub mail: MailConfig = MailConfig {}
+    // Addresses that asked for a new password, until the thread that sends email takes them.
+    priv asked: Vec<str> = []
+}
 
 /// Prepare the tables. A panel cannot have a resource with one of these names.
 pub fn Accounts.start() -> Accounts needs { sql.Db } fails { std.sys.IoError } {
@@ -30,7 +38,17 @@ pub fn Accounts.start() -> Accounts needs { sql.Db } fails { std.sys.IoError } {
             marrow.column("token").unique(), owner.clone(), marrow.column("expires", .Number),
         ] },
         marrow.Model { table: "panel_attempts", title: "subject", columns: [
-            marrow.column("subject").unique(), marrow.column("tries", .Number), marrow.column("resets", .Number),
+            marrow.column("subject").unique(), marrow.column("tries", .Number), marrow.column("resets", .Number), marrow.column("lasts", .Number),
+        ] },
+        marrow.Model { table: "panel_two_factor", title: "account", columns: [
+            owner.clone().unique(), marrow.column("secret"), marrow.column("step", .Number),
+        ] },
+        marrow.Model { table: "panel_recovery_codes", title: "token", columns: [marrow.column("token").unique(), owner.clone()] },
+        marrow.Model { table: "panel_pending", title: "token", columns: [
+            marrow.column("token").unique(), owner.clone(), marrow.column("credential"), marrow.column("expires", .Number),
+        ] },
+        marrow.Model { table: "panel_resets", title: "token", columns: [
+            marrow.column("token").unique(), owner.clone(), marrow.column("credential"), marrow.column("expires", .Number),
         ] },
         marrow.Model { table: "panel_notifications", title: "title", columns: [
             owner, marrow.column("title"), marrow.column("tone"), marrow.column("body"), marrow.column("url"),
@@ -109,14 +127,14 @@ const PANEL_TRIES: i64 = 300
 // Count one try against every subject before the slow password check, so that
 // parallel requests cannot slip past a limit. Returns how many seconds to wait
 // if one of them has no tries left, and counts nothing then.
-priv fn begin_try(a: Accounts, subjects: Vec<(str, i64)>, now: i64) -> i64 needs { sql.Db } fails { marrow.Error } {
+priv fn begin_try(a: Accounts, subjects: Vec<(str, i64)>, now: i64, window: i64 = TRY_WINDOW) -> i64 needs { sql.Db } fails { marrow.Error } {
     // A reset far ahead means that the clock was set back.
-    let old = a.schema.query("panel_attempts").where_sql(sql"t.resets <= $now or t.resets > ${now + TRY_WINDOW}").get()?
+    let old = a.schema.query("panel_attempts").where_sql(sql"t.resets <= $now or t.resets > $now + coalesce(t.lasts, 0)").get()?
     if !old.is_empty() { a.schema.delete("panel_attempts", old)? }
     let batch: Vec<marrow.Write> = []
     for (subject, most) in subjects {
         let row = a.schema.query("panel_attempts").filter("subject", subject).first()?
-            ?? marrow.Record { id: 0, revision: 0, values: marrow.values([("subject", subject.clone()), ("resets", "${now + TRY_WINDOW}")]) }
+            ?? marrow.Record { id: 0, revision: 0, values: marrow.values([("subject", subject.clone()), ("resets", "${now + window}"), ("lasts", "$window")]) }
         let tries = number_in(row, "tries")
         if tries >= most { return number_in(row, "resets") - now }
         row.values.insert("tries", "${tries + 1}")
@@ -148,6 +166,9 @@ pub struct Credentials {
 pub enum SignIn {
     /// Send both tokens to the browser in HttpOnly cookies. They cannot be read again.
     Open { session: str, device: str },
+    /// The password was right and the second factor is missing. Send this token
+    /// to the browser in an HttpOnly cookie and go on with Accounts.verify.
+    Verify(str),
     /// The email is unknown, the password is wrong or the account is disabled.
     /// Answer all three the same way.
     Refused,
@@ -157,17 +178,21 @@ pub enum SignIn {
 
 const DEVICE_AGE: i64 = 2592000
 
+// The ID of this browser, if it signed in to this account before.
+priv fn known_device(a: Accounts, token: str, account: u64, now: i64) -> Option<u64> needs { sql.Db } fails { marrow.Error } {
+    let .Some(row) = a.schema.query("panel_devices").filter("token", digest(token)).filter("account", "$account").first()? else { return .None }
+    if number_in(row, "expires") > now { .Some(row.id) } else { .None }
+}
+
 /// A browser that signed in to this account before has tries of its own, so
 /// failures from elsewhere cannot lock the owner out.
 pub fn Accounts.sign_in(a: Accounts, sent: Credentials, now: i64, done: Vec<PasswordHash>) -> SignIn
     needs { sql.Db, std.sys.Random } fails { marrow.Error, HashNeeded } {
     let email = std.text.lower(sent.email.trim())
     let found = a.schema.query("panel_accounts").filter("email", email).filter("disabled", "0").first()?
-    let device = a.schema.query("panel_devices").filter("token", digest(sent.device)).first()?
+    let device = known_device(a, sent.device, if found is .Some(row) { row.id } else { 0 }, now)?
     let subjects: Vec<(str, i64)> = [("panel", PANEL_TRIES), ("email ${digest(email)}", 5)]
-    if device is .Some(d) && found is .Some(row) && d.values.lookup("account") == .Some("${row.id}") && number_in(d, "expires") > now {
-        subjects = [("device ${d.id}", 5)]
-    }
+    if device is .Some(id) { subjects = [("device $id", 5)] }
     // Counted once, before the slow part.
     let wait = if done.is_empty() { begin_try(a, subjects, now)? } else { 0 }
     if wait > 0 { return .Wait(wait) }
@@ -178,6 +203,7 @@ pub fn Accounts.sign_in(a: Accounts, sent: Credentials, now: i64, done: Vec<Pass
     let .Some(row) = found else { return .Refused }
     if !matches { return .Refused }
     forgive_try(a, subjects)?
+    if a.two_factor(row.id)?.is_some() { return .Verify(begin_second_step(a, row, now)?) }
     admit(a, row.id, sent, now)?
 }
 

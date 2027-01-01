@@ -138,7 +138,7 @@ priv fn changed(s: Session, fields: Vec<Field>, row: marrow.Record, values: Map<
 }
 
 priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Record,
-    params: Map<str, str>, event: str, ability: Ability, only: str = "") -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
+    params: Map<str, str>, event: str, ability: Ability, only: str = "", move restored: Map<str,Vec<marrow.Pair>> = []) -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     if !(if row.id == 0 { r.offers(s, ability) } else { r.can(s, ability, row) }) { return denied(app.panel, s) }
     let submitted = event == "saved" || event == "created"
     let input = if submitted { form_input(r.fields, params, "") } else { params.clone() }
@@ -154,7 +154,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     if !command.is_empty() { input = change_rows(fields, input, command) }
     if submitted && row.id > 0 && sent_revision(params) < row.revision {
         for f in fields { if f.kind == "hidden" { input.insert(f.name.clone(), row.values.get(f.name) ?? "") } }
-        return edit_page(app, r, s, row, input, [], newer_version(app, r, fields, row, input, sent_revision(params))?)?
+        return edit_page(app, r, s, row, input, [], newer_version(app, r, schema(app, r, s)?, row, input, sent_revision(params))?)?
     }
     if !command.is_empty() { return edit_page(app, r, s, row, input, [])? }
     if submitted {
@@ -200,9 +200,32 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         return if errors.is_empty() { denied(app.panel, s) } else { edit_page(app, r, s, row, input, errors)? }
     }
     let creating_another = event == "created" && params.lookup("@another") == .Some("1")
-    let saved = app.schema.save(r.slug, row.id, row.revision, updated.values, s.account.email, s.now) catch {
-        e => return failed_write(app.panel, s, e),
+    // Read pair details from the original again. The form carries only its
+    // identity and revision, never a second copy of the extra values.
+    if event == "created" && r.replicable && input.lookup("@replica") is .Some(source) {
+        let id = std.num.parse_u64(source.split(".")[0]) ?? 0
+        let originals = visible(app, r, s).filter("id", "$id")
+        let .Some(original) = originals.first()? else { fail .Conflict }
+        if !r.can(s, .View, original) || source != "$id.${original.revision}" { fail .Conflict }
+        for f in r.fields {
+            let .Some(link) = f.relation else { continue }
+            if link.extra.is_empty() || f.locked || r.replicate_except.contains(f.name) { continue }
+            let pairs: Vec<marrow.Pair> = []
+            let current = originals.linked(f.name)?.get(id) ?? []
+            for key in list_of(updated.values.get(f.name) ?? "") {
+                let other = std.num.parse_u64(key) ?? { fail .Invalid }
+                let pair = marrow.Pair { id: other }
+                for item in current {
+                    if item.record.id == other { pair.extra = item.extra.clone() }
+                }
+                pairs.push(move pair)
+            }
+            restored.insert(f.name.clone(), pairs)
+        }
     }
+    let write = linked_write(app, r, s, row, updated.values, restored) catch { e => return failed_write(app.panel, s, e) }
+    let result_rows = app.schema.save_all([write]) catch { e => return failed_write(app.panel, s, e) }
+    let saved = result_rows[0]
     for f in r.fields {
         if !f.upload() { continue }
         let kept = saved.values.get(f.name) ?? ""
@@ -461,7 +484,7 @@ priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str, s
     for key in params.keys_view() {
         if !key.starts_with("row_") { continue }
         let id = std.num.parse_u64(key[4..]) ?? 0
-        let found = if key == "row_$id" { app.schema.query(r.slug).find(id)? } else { Option<marrow.Record>.None }
+        let found = if key == "row_$id" { visible(app, r, s).find(id)? } else { Option<marrow.Record>.None }
         let .Some(row) = found else {
             batch.refused.push(Refusal { label: "Selected record", reason: "It is no longer available." })
             continue
@@ -567,6 +590,7 @@ priv fn replica(app: Application, r: Resource, s: Session, row: marrow.Record) -
     needs { sql.Db } fails { marrow.Error } {
     let fields = schema(app, r, s)?
     let values = clean(fields, row.values)
+    if fields.any({ f => f.relation.is_some() }) { values.insert("@replica", "${row.id}.${row.revision}") }
     for f in fields {
         let value = values.get(f.name) ?? ""
         let chosen: Vec<str> = if f.multi() { list_of(value) } else { [value] }
@@ -654,11 +678,14 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     if key == "trash" && parts.len() < 6 { return trash(mut app, r, s, parts.get_cloned(4) ?? "", post, params)? }
     let id = std.num.parse_u64(key) ?? 0
     if id == 0 || key != "$id" { return http.Response.status(404) }
-    let .Some(row) = app.schema.query(r.slug).find(id)? else { return problem(app.panel, s, 404, "Record unavailable.") }
+    let .Some(row) = visible(app, r, s).find(id)? else { return problem(app.panel, s, 404, "Record unavailable.") }
     if !r.can(s, .View, row) { return problem(app.panel, s, 404, "Record unavailable.") }
     if parts.len() == 6 && !post && parts[4] == "files" { return download_upload(app, r, s, row, parts[5], params.lookup("preview") == .Some("1")) }
     if parts.len() == 4 && !post { return detail(app, r, s, row, params)? }
     if parts.len() > 4 && parts[4] == "history" { return history(mut app, r, s, row, parts.get_cloned(5) ?? "", post, params)? }
+    if parts.len() == 6 && parts[5].starts_with("@") && parts[4] is "attach" | "detach" | "pair" {
+        return pair_page(mut app, r, s, row, parts[4], parts[5], params, post)?
+    }
     if parts.len() == 6 && (parts[4] == "attach" || parts[4] == "detach") {
         return link_page(mut app, r, s, row, parts[5], parts[4] == "attach", params, post)?
     }

@@ -120,7 +120,7 @@ priv fn newer_version(app: Application, r: Resource, fields: Vec<Field>, row: ma
     let started: Map<str,str> = []
     let withheld: Vec<str> = []
     let people: Vec<str> = []
-    for version in app.schema.history(r.slug, row.id)? {
+    for version in visible_history(app, r, fields, row.id)? {
         if version.number == since { started = version.values.clone() }
         if version.number <= since { continue }
         for name in version.withheld { withheld.push(name.clone()) }
@@ -129,6 +129,10 @@ priv fn newer_version(app: Application, r: Resource, fields: Vec<Field>, row: ma
     }
     let changes: Vec<Change> = []
     for f in fields {
+        if f.relation.is_some() {
+            let pairs: Vec<marrow.Pair> = std.json.decode(started.get(f.name) ?? "") ?? []
+            if !pairs.is_empty() { started.insert(f.name.clone(), std.json.encode(pairs.map { pair => "${pair.id}" })) }
+        }
         if !disclosed(f) || (!withheld.contains(f.name) && field_value(f, started, false) == field_value(f, row.values, false)) { continue }
         changes.push(Change { label: f.label.clone(), before: history_value(r, f, row.values), after: history_value(r, f, input) })
     }
@@ -157,6 +161,7 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record,
         f.file_stored = row.values.get(f.name) ?? ""
     }
     let html = "<form class=\"fi-sc-form\" data-record-form$dirty novalidate method=\"post\"$encoding action=\"$target\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}$newer"
+    if creating && input.lookup("@replica") is .Some(source) { html.push(hidden("@replica", source)) }
     if !errors.is_empty() { html.push(alert("Check the highlighted fields.")) }
     for f in mut fields {
         if f.kind != "password" || f.locked { continue }

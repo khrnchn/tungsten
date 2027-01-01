@@ -1,0 +1,123 @@
+namespace filament
+
+// A code from the app or, behind a link, a recovery code. The server asks for
+// one of them, so neither is required on its own.
+priv fn second_factor_inputs(errors: Map<str, str>, focused: bool) -> str {
+    let open = if errors.contains("recovery_code") { " open" } else { "" }
+    let out = account_input(AccountInput { name: "code", label: "Enter the 6-digit code from the authenticator app", kind: "text", fills: "one-time-code", mode: "numeric", required: false, focused }, errors)
+    out.push("<details$open><summary class=\"fi-link fi-size-sm\">Use a recovery code instead</summary><div style=\"margin-top:.75rem\">${account_input(AccountInput { name: "recovery_code", label: "Or, enter a recovery code", kind: "text", required: false }, errors)}</div></details>")
+    out
+}
+
+/// The second step of a sign-in.
+priv fn verify_page(panel: Panel, errors: Map<str, str>) -> str {
+    simple_page("Verify your identity", "To continue signing in, you need to verify your identity.", panel.brand,
+        "<form class=\"fi-sc-form\" method=\"post\" action=\"/login/verify\"><div class=\"fi-sc fi-sc-has-gap fi-grid\">${second_factor_inputs(errors, true)}</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn("primary")}\">Confirm sign in</button><a href=\"/login\" class=\"${btn("gray")}\">Back to sign in</a></div></div></form>")
+}
+
+/// The part of the profile about the second factor. `codes` is the number of
+/// unused recovery codes, or nothing while it is off.
+priv fn two_factor_section(codes: Option<u64>) -> str {
+    let (state, color, note, links) = if codes is .Some(left) {
+        ("Enabled", "success", " ${if left == 1 { "1 recovery code is" } else { "$left recovery codes are" }} left.",
+            "<a class=\"fi-link fi-size-sm\" href=\"/admin/profile/two-factor/codes\">Regenerate recovery codes</a><a class=\"fi-link fi-size-sm fi-color fi-color-danger fi-text-color-700 dark:fi-text-color-400\" href=\"/admin/profile/two-factor/off\">Turn off</a>")
+    } else { ("Disabled", "danger", "", "<a class=\"fi-link fi-size-sm fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400\" href=\"/admin/profile/two-factor\">Set up</a>") }
+    "<section class=\"fi-section fi-section-has-header\" aria-labelledby=\"two-factor\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 id=\"two-factor\" class=\"fi-section-header-heading\">Two-factor authentication (2FA)</h2><p class=\"fi-section-header-description\">Use a secure app to generate a temporary code for login verification.$note</p></div></div></header><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><div class=\"fi-sc fi-sc-has-gap fi-sc-dense fi-grid\"><span class=\"fi-fo-field-label-content\">Authenticator app <span class=\"fi-badge fi-size-sm fi-color fi-color-$color fi-text-color-700 dark:fi-text-color-400\">$state</span></span><div class=\"fi-sc-flex fi-align-start\">$links</div></div></div></div></section>"
+}
+
+/// `secret` is what an app needs and `sealed` what the form sends back. The
+/// person cannot leave while the panel requires a second factor.
+priv fn two_factor_setup_page(panel: Panel, who: SignedIn, secret: Vec<u8>, sealed: str, errors: Map<str, str>) -> str {
+    let text = std.enc.base32_str(secret, .StandardNoPad)
+    let issuer = ""
+    std.url.encode_component(mut issuer, panel.brand)
+    let holder = ""
+    std.url.encode_component(mut holder, who.account.email)
+    let out = "<form class=\"fi-sc-form\" method=\"post\" action=\"/admin/profile/two-factor\">${hidden("csrf", who.csrf)}${hidden("secret", sealed)}<div class=\"fi-sc fi-sc-has-gap fi-grid\">"
+    let drawing = qr_svg("otpauth://totp/$issuer:$holder?secret=$text&issuer=$issuer", "QR code to scan with an authenticator app")
+    if !drawing.is_empty() { out.push("<p class=\"fi-sc-text fi-color-neutral\">Scan this QR code with your authenticator app:</p>$drawing") }
+    let groups: Vec<str> = []
+    for i in 0..text.len() / 4 { groups.push(text[i * 4..i * 4 + 4].clone()) }
+    out.push("<p class=\"fi-sc-text fi-color-neutral\">Or enter this code manually: <span class=\"fi-sc-text fi-font-mono fi-color-neutral\" style=\"font-family:ui-monospace,monospace\">${std.text.join(groups, " ")}</span> <button type=\"button\" hidden class=\"fi-copyable fi-link fi-size-sm\" data-copy=\"$text\" aria-label=\"Copy the code for your app\"><span class=\"fi-link-label\" aria-live=\"polite\">Copy</span></button></p>")
+    for f in [
+        AccountInput {
+            name: "code", label: "Enter the 6-digit code from the authenticator app", kind: "text", fills: "one-time-code", mode: "numeric", focused: true,
+            hint: "You will need to enter the 6-digit code from your authenticator app each time you sign in or perform sensitive actions.",
+        },
+        AccountInput { name: "current", label: "Current password", fills: "current-password", hint: "This signs out every other browser." },
+    ] { out.push(account_input(f, errors)) }
+    let cancel = if panel.require_two_factor { "" } else { "<a href=\"/admin/profile\" class=\"${btn("gray")}\">Cancel</a>" }
+    out.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn("primary")}\">Enable authenticator app</button>$cancel</div></div></form>")
+    if !panel.require_two_factor {
+        return simple_page("Set up authenticator app", "You'll need an app like Google Authenticator to complete this process.", "", out)
+    }
+    out.push("<form method=\"post\" action=\"/logout\">${hidden("csrf", who.csrf)}<div class=\"fi-ac fi-width-full\"><button class=\"${btn("gray")}\">Sign out</button></div></form>")
+    simple_page("Set up two-factor authentication", "2FA adds an extra layer of security to your account by requiring a second form of verification when signing in. You'll need an app like Google Authenticator.", panel.brand, out)
+}
+
+/// The only page that ever shows these codes.
+priv fn recovery_codes_page(codes: Vec<str>) -> str {
+    let list = ""
+    for code in codes { list.push("<li><span class=\"fi-sc-text fi-font-mono fi-color-neutral\" style=\"font-family:ui-monospace,monospace\">$code</span></li>") }
+    let out = "<div class=\"fi-sc fi-sc-has-gap fi-grid\"><p class=\"fi-sc-text fi-color-neutral\"><strong>Please save the following recovery codes in a safe place. They will only be shown once, but you'll need them if you lose access to your authenticator app:</strong></p><ul class=\"fi-sc-unordered-list\">$list</ul>"
+    out.push("<div class=\"fi-sc-flex fi-dense\"><a class=\"fi-link fi-size-sm\" download=\"recovery-codes.txt\" href=\"data:application/octet-stream,${std.text.join(codes, "%0A")}\">Download</a><button type=\"button\" hidden class=\"fi-copyable fi-link fi-size-sm\" data-copy=\"${std.text.join(codes, "\n")}\" aria-label=\"Copy all the codes\"><span class=\"fi-link-label\" aria-live=\"polite\">Copy</span></button></div></div>")
+    out.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><a href=\"/admin/profile\" class=\"${btn("primary")}\">Close</a></div></div>")
+    simple_page("New recovery codes", "", "", out)
+}
+
+priv fn profile_document(app: Application, s: Session, status: u16, title: str, content: str) -> http.Response {
+    page(status, document("$title - ${app.panel.brand}", "", "${flash_html(s.flash)}$content", s.theme, app.panel.accent))
+}
+
+// Everything under /admin/profile/two-factor.
+priv fn two_factor(mut app: Application, who: SignedIn, s: Session, path: str, post: bool, params: Map<str,str>, now: i64, done: Vec<PasswordHash>)
+    -> http.Response needs { std.sys.Random, sql.Db } fails { marrow.Error, HashNeeded } {
+    let act = path["/admin/profile/two-factor".len()..].clone()
+    if app.accounts.key.is_empty() || !(act is "" | "/off" | "/codes") { return http.Response.status(404) }
+    // Also after going back to a form that was sent already.
+    if app.accounts.two_factor(who.account.id)?.is_some() == act.is_empty() { return redirect("/admin/profile") }
+    let password = params.get("current") ?? ""
+    let sent = SecondFactor { code: params.get("code") ?? "", recovery: params.get("recovery_code") ?? "" }
+    let errors: Map<str,str> = []
+    if act.is_empty() {
+        let sealed = if post { params.get("secret") ?? "" } else { "" }
+        // The session may have changed since the form was made.
+        let stale = unseal(app.accounts.key, "setup ${who.id}", sealed).is_empty()
+        if stale { sealed = app.accounts.new_secret(who)? }
+        if post && stale { errors.insert("code", "This page was too old. Scan the new QR code.") }
+        else if post {
+            let result = app.accounts.turn_on_two_factor(who, sealed, password, sent.code, now, done)?
+            if result.errors.is_empty() {
+                app.outbox.push(Notification { title: "Authenticator app has been enabled" })
+                return profile_document(app, s, 200, "Recovery codes", recovery_codes_page(result.codes))
+            }
+            errors = result.errors.clone()
+        }
+        let secret = unseal(app.accounts.key, "setup ${who.id}", sealed)
+        return profile_document(app, s, if post { 422 } else { 200 }, "Set up two-factor authentication (2FA)", two_factor_setup_page(app.panel, who, secret, sealed, errors))
+    }
+    let off = act == "/off"
+    if post && off {
+        errors = app.accounts.turn_off_two_factor(who, password, sent, now, done)?
+        if errors.is_empty() {
+            app.outbox.push(Notification { title: "Authenticator app has been disabled" })
+            return redirect("/admin/profile")
+        }
+    } else if post {
+        let result = app.accounts.new_recovery_codes(who, password, sent, now, done)?
+        if result.errors.is_empty() {
+            app.outbox.push(Notification { title: "New authenticator app recovery codes have been generated" })
+            return profile_document(app, s, 200, "Recovery codes", recovery_codes_page(result.codes))
+        }
+        errors = result.errors.clone()
+    }
+    let (title, about, submit, color) = if off {
+        ("Disable authenticator app", "Are you sure you want to stop using the authenticator app? Disabling this will remove an extra layer of security from your account.", "Disable authenticator app", "danger")
+    } else {
+        ("Regenerate authenticator app recovery codes", "If you lose your recovery codes, you can regenerate them here. Your old recovery codes will be invalidated immediately.", "Regenerate recovery codes", "primary")
+    }
+    let form = "<form class=\"fi-sc-form\" method=\"post\" action=\"$path\">${hidden("csrf", who.csrf)}<div class=\"fi-sc fi-sc-has-gap fi-grid\">"
+    form.push(account_input(AccountInput { name: "current", label: "Current password", fills: "current-password", focused: true, hint: "This signs out every other browser." }, errors))
+    form.push("${second_factor_inputs(errors, false)}</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn(color)}\">$submit</button><a href=\"/admin/profile\" class=\"${btn("gray")}\">Cancel</a></div></div></form>")
+    profile_document(app, s, if post { 422 } else { 200 }, title, simple_page(title, about, "", form))
+}

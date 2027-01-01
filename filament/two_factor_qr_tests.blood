@@ -1,0 +1,49 @@
+namespace filament
+
+// Checked with the barcode reader of macOS, for the largest text of every version.
+test "a QR code holds the text in the smallest version that fits" {
+    let rows = qr_modules("hello")
+    let drawn = ""
+    for row in rows {
+        for module in row { drawn.push(if module == 1 { "#" } else { "." }) }
+        drawn.push("\n")
+    }
+    assert drawn == std.text.join([
+        "#######..##...#######",
+        "#.....#.##....#.....#",
+        "#.###.#..#.##.#.###.#",
+        "#.###.#...##..#.###.#",
+        "#.###.#.##..#.#.###.#",
+        "#.....#.....#.#.....#",
+        "#######.#.#.#.#######",
+        "..........###........",
+        "#.#.#.#..#.#....#..#.",
+        "..#.##....#...#....##",
+        ".#.#..#.###.#...#####",
+        "##..#.........#....#.",
+        ".##.#.##..#.#.#.#....",
+        "........####.#.#..###",
+        "#######...##.###..###",
+        "#.....#...####.##....",
+        "#.###.#.#.##.###...##",
+        "#.###.#..#....##..##.",
+        "#.###.#.###.#...#.#.#",
+        "#.....#..#....#.#..#.",
+        "#######.###.#.##...##",
+        "",
+    ], "\n")
+    for (length, size) in [(14u64, 21u64), (15, 25), (106, 41), (107, 45), (213, 57), (214, 61), (2331, 177)] {
+        assert qr_modules("x".repeat(length)).len() == size
+    }
+    assert qr_modules("x".repeat(2332)).is_empty() && qr_svg("x".repeat(2332), "").is_empty()
+    // Version 7 and later also carry their number, and this one has blocks of two sizes.
+    let large = ""
+    for row in qr_modules("otpauth://totp/".repeat(13)) { for module in row { large.push("$module") } }
+    assert digest(large) == "fa17e625aaa80d27c1b6b4ae9da83f0424d544702a19180ca19795a547d37345"
+}
+
+test "the image is drawn without other files and its label is escaped" {
+    let image = qr_svg("hello", "a \"code\"")
+    assert image.contains("aria-label=\"a &quot;code&quot;\"") && image.contains("viewBox=\"0 0 29 29\"") && !image.contains("url(")
+    assert image.contains("<path fill=\"#fff\"") && image.contains("<path d=\"M4 4h7v1H4z")
+}

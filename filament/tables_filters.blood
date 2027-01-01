@@ -79,6 +79,7 @@ priv fn table_closed(query: marrow.Query, name: str, fields: Vec<Field>) -> Opti
     for f in fields {
         if f.name == name && (query.links(name) || f.multi() || !f.choices.is_empty()) { return .Some(f.choices.clone()) }
     }
+    if query.links_many(name) { return .Some([]) }
     .None
 }
 
@@ -126,6 +127,7 @@ priv fn table_choices(query: marrow.Query, c: Column, fields: Vec<Field>, active
         }
         choices.sort_by { a, b => std.text.cmp(a.label, b.label) }
     }
+    if query.links_many(c.name) { return choices }
     for value in active {
         if !choices.any({ choice => choice.value == value }) {
             choices.push(TableChoice { value: value.clone(), label: value.clone() })

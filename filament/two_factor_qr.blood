@@ -1,0 +1,244 @@
+namespace filament
+
+// For versions 1 to 40 of a QR code with the error correction level M, from ISO/IEC 18004.
+const QR_CHECKS: Vec<u64> = [
+    10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26,
+    26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+]
+const QR_BLOCKS: Vec<u64> = [
+    1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16,
+    17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49,
+]
+
+// Multiply in the field that the error correction of QR codes uses.
+priv fn qr_times(a: u32, b: u32) -> u32 {
+    let out: u32 = 0
+    for i in 0..8 {
+        out = (out << 1) ^ ((out >> 7) * 0x11d)
+        if (b >> (7 - i.to_u32())) & 1 == 1 { out = out ^ a }
+    }
+    out
+}
+
+/// The modules of a QR code that holds this text, row by row, where 1 is dark.
+/// Empty if the text is longer than 2,331 bytes.
+priv fn qr_modules(text: str) -> Vec<Vec<u8>> {
+    let version: u64 = 0
+    let total: u64 = 0
+    let room: u64 = 0
+    let header: u64 = 0
+    while room < header + text.len() * 8 || version == 0 {
+        if version == 40 { return [] }
+        version += 1
+        let marks = version / 7 + 2
+        let free = (16 * version + 128) * version + 64
+        if version > 1 { free = free + 55 - (25 * marks - 10) * marks }
+        if version > 6 { free -= 36 }
+        total = free / 8
+        room = (total - QR_CHECKS[version - 1] * QR_BLOCKS[version - 1]) * 8
+        header = if version < 10 { 12 } else { 20 }
+    }
+    let checks = QR_CHECKS[version - 1]
+    let blocks = QR_BLOCKS[version - 1]
+
+    // Byte mode, the length, the text, and then padding.
+    let bits: Vec<u32> = [0, 1, 0, 0]
+    for i in 0..header - 4 { bits.push(((text.len() >> (header - 5 - i)) & 1).to_u32()) }
+    for i in 0..text.len() * 8 { bits.push((text.byte(i / 8).to_u32() >> (7 - i % 8).to_u32()) & 1) }
+    for _ in 0..std.num.min(4, room - bits.len()) { bits.push(0) }
+    while bits.len() % 8 != 0 { bits.push(0) }
+    let data: Vec<u32> = []
+    for i in 0..bits.len() / 8 {
+        let byte: u32 = 0
+        for j in 0..8 { byte = (byte << 1) | bits[i * 8 + j] }
+        data.push(byte)
+    }
+    let pad: u32 = 0xec
+    while data.len() < room / 8 {
+        data.push(pad)
+        pad = pad ^ 0xfd
+    }
+
+    let divisor: Vec<u32> = Vec.filled(checks, 0)
+    divisor[checks - 1] = 1
+    let root: u32 = 1
+    for _ in 0..checks {
+        for j in 0..checks {
+            divisor[j] = qr_times(divisor[j], root)
+            if j + 1 < checks { divisor[j] = divisor[j] ^ divisor[j + 1] }
+        }
+        root = qr_times(root, 2)
+    }
+    let parts: Vec<Vec<u32>> = []
+    let sums: Vec<Vec<u32>> = []
+    let short = total / blocks - checks
+    let at: u64 = 0
+    for i in 0..blocks {
+        let size = if i < blocks - total % blocks { short } else { short + 1 }
+        let part = data.slice(at, at + size)
+        at += size
+        let sum: Vec<u32> = Vec.filled(checks, 0)
+        for byte in part {
+            let factor = byte ^ sum[0]
+            for j in 0..checks { sum[j] = qr_times(divisor[j], factor) ^ (if j + 1 < checks { sum[j + 1] } else { 0 }) }
+        }
+        parts.push(part)
+        sums.push(sum)
+    }
+    let stream: Vec<u32> = []
+    for i in 0..short + 1 { for part in parts { if i < part.len() { stream.push(part[i]) } } }
+    for i in 0..checks { for sum in sums { stream.push(sum[i]) } }
+
+    // 2 and 3 are the light and dark modules of the fixed patterns, and 4 is still free.
+    let size = version * 4 + 17
+    let grid: Vec<Vec<u8>> = [Vec.filled(size, 4u8) for _ in 0..size]
+    for i in 0..size {
+        grid[6][i] = if i % 2 == 0 { 3 } else { 2 }
+        grid[i][6] = grid[6][i]
+    }
+    for (top, left) in [(0u64, 0u64), (0, size - 8), (size - 8, 0)] {
+        for y in 0..8 {
+            for x in 0..8 {
+                // The ring around a finder is light and lies on the inner side.
+                let (row, column) = (if top == 0 { y } else { 7 - y }, if left == 0 { x } else { 7 - x })
+                let edge = std.num.max(if row < 3 { 3 - row } else { row - 3 }, if column < 3 { 3 - column } else { column - 3 })
+                grid[top + y][left + x] = if edge == 2 || edge == 4 { 2 } else { 3 }
+            }
+        }
+    }
+    let centers: Vec<u64> = []
+    if version > 1 {
+        let marks = version / 7 + 2
+        let step = (version * 8 + marks * 3 + 5) / (marks * 4 - 4) * 2
+        centers.push(6)
+        for i in 0..marks - 1 { centers.push(size - 7 - (marks - 2 - i) * step) }
+    }
+    for y in centers {
+        for x in centers {
+            if (y == 6 && (x == 6 || x == size - 7)) || (y == size - 7 && x == 6) { continue }
+            for row in 0..5 {
+                for column in 0..5 {
+                    let ring = row == 0 || row == 4 || column == 0 || column == 4
+                    grid[y + row - 2][x + column - 2] = if ring || (row == 2 && column == 2) { 3 } else { 2 }
+                }
+            }
+        }
+    }
+    if version > 6 {
+        let rest = version.to_u32()
+        for _ in 0..12 { rest = (rest << 1) ^ ((rest >> 11) * 0x1f25) }
+        let mark = (version.to_u32() << 12) | rest
+        for i in 0..18 {
+            let bit: u8 = if (mark >> i.to_u32()) & 1 == 1 { 3 } else { 2 }
+            grid[size - 11 + i % 3][i / 3] = bit
+            grid[i / 3][size - 11 + i % 3] = bit
+        }
+    }
+    // The places of the two copies of the format, lowest bit first.
+    let first: Vec<(u64, u64)> = []
+    let second: Vec<(u64, u64)> = []
+    for i in 0..15 {
+        first.push(if i < 6 { (i, 8) } else if i < 8 { (i + 1, 8) } else if i == 8 { (8, 7) } else { (8, 14 - i) })
+        second.push(if i < 8 { (8, size - 1 - i) } else { (size - 15 + i, 8) })
+    }
+    for (y, x) in first { grid[y][x] = 2 }
+    for (y, x) in second { grid[y][x] = 2 }
+    grid[size - 8][8] = 3
+
+    let next: u64 = 0
+    for pair in 0..(size - 1) / 2 {
+        let right = size - 1 - pair * 2
+        if right <= 6 { right -= 1 }
+        for i in 0..size {
+            let y = if pair % 2 == 0 { size - 1 - i } else { i }
+            for x in [right, right - 1] {
+                if grid[y][x] != 4 { continue }
+                grid[y][x] = if next < stream.len() * 8 { ((stream[next / 8] >> (7 - next % 8).to_u32()) & 1).to_u8() } else { 0 }
+                next += 1
+            }
+        }
+    }
+
+    // Of the eight masks, take the one that is easiest to read.
+    let best: Vec<Vec<u8>> = []
+    let lowest = std.u64.MAX
+    for mask in 0..8 {
+        let out: Vec<Vec<u8>> = []
+        let dark: u64 = 0
+        for y in 0..size {
+            let row: Vec<u8> = []
+            for x in 0..size {
+                let flip = match mask {
+                    0 => (x + y) % 2,
+                    1 => y % 2,
+                    2 => x % 3,
+                    3 => (x + y) % 3,
+                    4 => (x / 3 + y / 2) % 2,
+                    5 => x * y % 2 + x * y % 3,
+                    6 => (x * y % 2 + x * y % 3) % 2,
+                    _ => ((x + y) % 2 + x * y % 3) % 2,
+                } == 0
+                let module = grid[y][x] % 2
+                row.push(if grid[y][x] < 2 && flip { 1 - module } else { module })
+            }
+            out.push(row)
+        }
+        let rest = mask.to_u32()
+        for _ in 0..10 { rest = (rest << 1) ^ ((rest >> 9) * 0x537) }
+        let format = ((mask.to_u32() << 10) | rest) ^ 0x5412
+        for i in 0..15 {
+            let bit = ((format >> i.to_u32()) & 1).to_u8()
+            out[first[i].0][first[i].1] = bit
+            out[second[i].0][second[i].1] = bit
+        }
+        let penalty: u64 = 0
+        for turned in [false, true] {
+            for i in 0..size {
+                let line = ""
+                let run: u64 = 0
+                for j in 0..size {
+                    let module = if turned { out[j][i] } else { out[i][j] }
+                    line.push(if module == 1 { "1" } else { "0" })
+                    if !turned { dark += module.to_u64() }
+                    run = if j > 0 && line.byte(j - 1) == line.byte(j) { run + 1 } else { 1 }
+                    if run == 5 { penalty += 3 } else if run > 5 { penalty += 1 }
+                }
+                // These look like the corners.
+                for start in 0..size - 10 {
+                    if line[start..start + 11] is "10111010000" | "00001011101" { penalty += 40 }
+                }
+            }
+        }
+        for y in 1..size {
+            for x in 1..size {
+                if out[y][x] == out[y - 1][x] && out[y][x] == out[y][x - 1] && out[y][x] == out[y - 1][x - 1] { penalty += 3 }
+            }
+        }
+        let half = size * size
+        penalty += (if dark * 2 > half { dark * 2 - half } else { half - dark * 2 }) * 10 / half * 10
+        if penalty < lowest {
+            lowest = penalty
+            best = out
+        }
+    }
+    best
+}
+
+/// The QR code as an image that needs no other file, or nothing if the text is too long.
+priv fn qr_svg(text: str, label: str) -> str {
+    let rows = qr_modules(text)
+    if rows.is_empty() { return "" }
+    let path = ""
+    for y in 0..rows.len() {
+        let x: u64 = 0
+        while x < rows.len() {
+            let start = x
+            while x < rows.len() && rows[y][x] == 1 { x += 1 }
+            if x > start { path.push("M${start + 4} ${y + 4}h${x - start}v1H${start + 4}z") }
+            x += 1
+        }
+    }
+    let side = rows.len() + 8
+    // Scanners need dark on light with a margin of four, in the dark theme too.
+    "<svg class=\"fi-sc-image fi-align-center\" role=\"img\" aria-label=\"${esc(label)}\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $side $side\" width=\"192\" height=\"192\" shape-rendering=\"crispEdges\"><path fill=\"#fff\" d=\"M0 0h${side}v${side}H0z\"/><path d=\"$path\"/></svg>"
+}

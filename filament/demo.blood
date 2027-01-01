@@ -33,7 +33,8 @@ priv fn project_resource() -> Resource {
             field("skills", "Skills", "select").multiple().tab("Scope").placeholder("Choose skills")
                 .options(["design", "code", "copy", "photo"]).option_labels(["Design", "Development", "Copywriting", "Photography"]),
             field("channels", "Channels", "checkboxes").options(["Web", "Print", "Social"]),
-            field("tags", "Tags", "tags").limit(24).items(0, 8).hint("Separate tags with commas."),
+            field("tags", "Keywords", "tags").limit(24).items(0, 8).hint("Separate keywords with commas."),
+            field("labels", "Tags", "select").belongs_to_many("tags", "project_tag", [field("note", "Note", "text").limit(120)]),
 
             field("milestones", "Milestones", "repeater").tab("Delivery").placeholder("Add milestone").titled_by("title").cloneable().repeat_grid(2).schema([
                 field("title", "Title", "text").required().limit(80),
@@ -54,7 +55,7 @@ priv fn project_resource() -> Resource {
             column("budget", "Budget").money("RM").sortable().summable().range_filter(),
             column("due_date", "Due date").sortable().date("%d %b %Y").date_filter().group_by_day(),
             column("featured", "Featured").boolean().ternary_filter().editable(),
-            column("tags", "Tags").tags().searchable().toggleable(),
+            column("labels", "Tags").tags().searchable().toggleable().multi_filter(),
         ],
         actions: [
             action("activate", "Set active").icon("bolt").hidden_when("status", "Completed").set("status", "Active").bulk(),
@@ -114,6 +115,8 @@ priv fn task_resource() -> Resource {
             field("waiting_on", "Waiting on", "select").placeholder("Nobody"),
             field("position", "Position", "number").readonly(),
             field("hours", "Estimate", "number").range(0, 999).decimal(2).multiple_of("0.25").suffix("hours"),
+            field("labels", "Tags", "select").belongs_to_many("tags", "task_tag").full(),
+            field("details", "Details", "rich").placeholder("What does done look like?").limit(2000),
         ],
         columns: [
             column("name", "Task").searchable().sortable().limit(60).editable(),
@@ -123,6 +126,7 @@ priv fn task_resource() -> Resource {
             column("position", "Position").numeric().sortable().toggleable(),
             column("hours", "Estimate").numeric().suffix(" h").sortable().summarize(),
             column("due_date", "Due date").sortable().date("%d %b %Y").date_filter().group_by_day(),
+            column("labels", "Tags").link_count().multi_filter().toggleable(),
         ],
         actions: [
             action("start", "Start").set("status", "In progress").only_when("status", "To do").bulk(),
@@ -204,7 +208,14 @@ pub fn demo_panel() -> Panel {
     Panel {
         brand: "Tungsten",
         accent: "blood",
-        resources: [project_resource(), client_resource(), task_resource(), invoice_resource()],
+        resources: [
+            project_resource(), client_resource(), task_resource(), invoice_resource(),
+            Resource {
+                slug: "tags", singular: "tag", plural: "Tags", title: "name", soft_delete: true,
+                fields: [field("name", "Tag", "text").required().unique().limit(40)],
+                columns: [column("name", "Tag").searchable().sortable()],
+            },
+        ],
         groups: [NavGroup { label: "Workspace" }, NavGroup { label: "Help", collapsed: true }],
         links: [NavLink { label: "Filament docs", url: "https://filamentphp.com/docs", group: "Help" }],
         user_links: [NavLink { label: "Tasks", url: "/admin/tasks", icon: "tasks" }],
@@ -288,6 +299,9 @@ priv fn demo_invoice(number: str, client: u64, project: u64, status: str, due: s
 /// each resource. All references below point to preceding writes.
 pub fn demo_data() -> Vec<marrow.Write> {
     let writes: Vec<marrow.Write> = [
+        marrow.Write { table: "tags", values: marrow.values([("name", "Pilot")]) },
+        marrow.Write { table: "tags", values: marrow.values([("name", "Public launch")]) },
+        marrow.Write { table: "tags", values: marrow.values([("name", "Internal")]) },
         demo_client("Pandan Studio", "pandan", "+1 202 555 0101"),
         demo_client("Teras Books", "teras", "+1 202 555 0102"),
         demo_client("Kinabalu Trails", "kinabalu", "+1 202 555 0103"),
@@ -345,6 +359,16 @@ pub fn demo_data() -> Vec<marrow.Write> {
             item.values.insert("code", if projects < 10 { "PRJ-00$projects" } else { "PRJ-0$projects" })
             let client = std.num.parse_u64(item.values.get("client_id") ?? "") ?? 1
             item.values.insert("tags", ["[\"brand\",\"web\"]", "[\"books\",\"print\"]", "[\"maps\",\"mobile\"]", "[\"booking\",\"web\"]", "[\"shop\",\"web\"]", "[\"crafts\",\"shop\"]"][client - 1].clone())
+            if projects is 3 | 8 | 15 {
+                item.links.push(marrow.LinkEdit { name: "labels", mode: .Attach, pairs: [
+                    marrow.Pair { id: 1, extra: marrow.values([("note", "Review after the first month")]) },
+                    marrow.Pair { id: 2 },
+                ] })
+            } else if projects is 4 | 11 {
+                item.links.push(marrow.LinkEdit { name: "labels", mode: .Attach, pairs: [marrow.Pair { id: 3 }] })
+            } else if projects % 2 == 0 {
+                item.links.push(marrow.LinkEdit { name: "labels", mode: .Attach, pairs: [marrow.Pair { id: 2 }] })
+            }
             item.values.insert("skills", if projects % 2 == 0 { "[\"design\",\"copy\"]" } else { "[\"design\",\"code\"]" })
             let status = item.values.get("status") ?? ""
             item.values.insert("health", if status == "On hold" { "risk" } else if projects == 4 || projects == 9 { "late" } else { "ok" })
@@ -357,8 +381,12 @@ pub fn demo_data() -> Vec<marrow.Write> {
             tasks += 1
             item.values.insert("position", "$tasks")
             item.values.insert("hours", "${2 + tasks * 5 % 11}")
+            if tasks == 2 {
+                item.values.insert("details", "<h3>Compare three sources</h3><p>The printed map is from <strong>2019</strong>. Check it against the <a href=\"/admin/projects/3\" rel=\"noreferrer\">project notes</a>.</p><ol><li>Load the survey data</li><li>Mark every climb over 50 metres</li><li>Ask a guide about the rest</li></ol>")
+            }
             // Tasks that need an answer from the client of their project.
             if tasks == 3 { item.values.insert("waiting_on", "4") }
+            if tasks % 3 == 1 { item.links.push(marrow.LinkEdit { name: "labels", mode: .Attach, pairs: [marrow.Pair { id: 2 }, marrow.Pair { id: 3 }] }) }
             if tasks == 2 || tasks == 13 { item.values.insert("waiting_on", "3") }
         }
     }

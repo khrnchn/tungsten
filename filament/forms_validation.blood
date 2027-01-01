@@ -15,7 +15,7 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
         if f.upload() && !upload_valid(f) { return false }
         if !(f.charset is "" | "alpha" | "alphanumeric" | "slug" | "digits" | "lowercase" | "uppercase") { return false }
         if f.row_columns > 12 || (f.kind != "repeater" && (f.row_columns > 0 || f.cloned || !f.row_title.is_empty())) { return false }
-        if !f.row_title.is_empty() && !f.children.any({ child => child.name == f.row_title }) { return false }
+        if !f.row_title.is_empty() && !f.children.any({ child => child.name == f.row_title && child.kind != "rich" }) { return false }
         for key in f.display.icons.keys_view() {
             if icon_shape(f.display.icons.get(key) ?? "").is_empty() { return false }
         }
@@ -142,6 +142,9 @@ priv fn web_address(value: str) -> bool {
 }
 
 priv fn field_error(f: Field, value: str) -> str {
+    // Its rules are about the words, not the markup.
+    if f.kind == "rich" && value.len() > RICH_BYTES { return "Use less text or formatting." }
+    if f.kind == "rich" { return field_error(Field { kind: "textarea", ..f.clone() }, rich_text(value)) }
     if f.upload() {
         let count = attachments(value).len()
         if count == 0 && !value.is_empty() { return "Choose the file again." }

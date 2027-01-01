@@ -19,6 +19,11 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, marrow.Error, sql.Err
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
             let app = demo_panel().start()?
             app.open_uploads(std.sys.Env.var("FILAMENT_UPLOADS") ?? "$path.uploads")?
+            app.accounts.open_key(std.sys.Env.var("FILAMENT_KEY_FILE") ?? "$path.key")?
+            if !app.accounts.key_fits()? {
+                std.sys.Stdio.eprintln("The key file does not fit this database, so codes from authenticator apps are refused. Restore the right file, or sign in with a recovery code and set up the app again.")
+            }
+            app.accounts.mail = mail_config()?
             app.assistant.config = assistant_config()?
             if !exists && (std.sys.Env.var("FILAMENT_SEED") ?? "1") == "1" {
                 let _ = app.schema.save_all(demo_data())?

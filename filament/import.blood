@@ -14,6 +14,7 @@ priv struct Import {
     mapping_errors: Map<str,str> = []
     // IDs are row numbers as a spreadsheet shows them.
     records: Vec<marrow.Record> = []
+    writes: Vec<marrow.Write> = []
     errors: Vec<str> = []
 }
 
@@ -82,9 +83,10 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
     let taken: Set<str> = Set.new()
     for i in 0..columns {
         let heading = csv_text(lines[top][i])
+        let count = r.columns.any { c => c.as_count && std.text.eq_ignore_ascii_case(c.label, heading) }
         let slot = "map.$i"
         let pick = params.get(slot) ?? ""
-        if !params.contains(slot) {
+        if !params.contains(slot) && !count {
             let wanted = std.text.lower(heading)
             let found: u64 = 0
             for j in 0..names.len() {
@@ -103,7 +105,7 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
             result.mapping_errors.insert(slot.clone(), "Another column already fills this field.")
         }
         let title = if heading.is_empty() { "Column ${i + 1}" } else { heading }
-        let hint = if refused.contains(std.text.lower(heading)) { "This field cannot be filled by an import." } else { "" }
+        let hint = if count { "A count cannot identify the linked records. Use their titles instead." } else if refused.contains(std.text.lower(heading)) { "This field cannot be filled by an import." } else { "" }
         result.mapping.push(field(slot, title, "select").options(names).option_labels(labels).placeholder("Skip this column").hint(hint))
         result.chosen.insert(slot, pick)
     }
@@ -137,7 +139,7 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
                 }
                 // A spreadsheet shows midnight as a date alone.
                 if f.kind == "datetime-local" && value.len() == 10 { value.push("T00:00") }
-                let related = r.parents.contains(key)
+                let related = r.parents.contains(key) || f.relation.is_some()
                 let several = f.multi() || f.kind == "tags"
                 let items: Vec<str> = if several { value.split(",") } else { [value.clone()] }
                 // Accept the stored form too, which exports use for some columns.
@@ -186,6 +188,14 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
         if result.errors.len() == before && !r.can(s, .Create, record) {
             result.errors.push("Row $number: Your account cannot create this record.")
         }
+        if result.errors.len() == before {
+            let empty = marrow.Record { id: 0, revision: 0, values: [] }
+            match try linked_write(app, r, s, empty, record.values) {
+                .Ok(write) => result.writes.push(write.clone()),
+                .Err(.Invalid) => result.errors.push("Row $number: Check the linked records and your access to them."),
+                .Err(e) => fail e,
+            }
+        }
         result.records.push(move record)
     }
     if result.records.is_empty() && result.errors.is_empty() { result.problem = "There are no rows below the header." }
@@ -224,9 +234,7 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
     let plan = if post && file_errors.is_empty() { read_import(app, r, s, submitted)? } else { Import {} }
     let failed = !plan.problem.is_empty() || !plan.mapping_errors.is_empty() || !plan.errors.is_empty()
     if run && !failed {
-        let batch: Vec<marrow.Write> = []
-        for row in plan.records { batch.push(marrow.Write { table: r.slug.clone(), values: row.values.clone(), actor: s.account.email.clone(), at: s.now.clone() }) }
-        let _ = app.schema.save_all(batch) catch { e => return failed_write(app.panel, s, e) }
+        let _ = app.schema.save_all(plan.writes) catch { e => return failed_write(app.panel, s, e) }
         return finish(mut app, "imported", "${plan.records.len()} added to ${r.plural}", r.base())
     }
     let choosing = !post || plan.mapping.is_empty() || params.contains("edit")

@@ -72,7 +72,7 @@ pub struct Field {
     priv file_stored: str = ""
 }
 
-/// Kinds: text, textarea, markdown, email, url, tel, number, range, password,
+/// Kinds: text, textarea, markdown, rich, email, url, tel, number, range, password,
 /// date, time, datetime-local, color, checkbox, toggle, select, radio, buttons,
 /// checkboxes, tags, keyvalue, repeater, file, image and hidden. Any other kind is plain text.
 /// A password is stored as an Argon2id hash and never shown again. Left blank
@@ -86,7 +86,7 @@ pub fn field(name: str, label: str, kind: str) -> Field {
     }
     Field {
         name: name.clone(), label: label.clone(), kind: kind.clone(), children,
-        wide: grouped || kind == "textarea" || kind == "markdown",
+        wide: grouped || kind is "textarea" | "markdown" | "rich",
         // A submission holds at most 256 values, so rows need a ceiling.
         most: if grouped { 20 } else if kind is "file" | "image" { 1 } else { 0 },
     }
@@ -393,6 +393,9 @@ priv fn field_value(f: Field, input: Map<str, str>, initial: bool) -> str {
         raw = input.get(key) ?? raw
     }
     if f.kind == "password" { return raw }
+    // Every form, page and comparison reads rich text through this gate, wherever it came from.
+    // What is too long stays whole, so that validation refuses it and nothing is cut off.
+    if f.kind == "rich" { return if raw.len() > RICH_BYTES { raw } else { rich_html(raw) } }
     let value = raw.trim()
     if f.boolean() {
         if value == "on" || value == "true" { return "1" }
@@ -531,6 +534,7 @@ priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> 
             else { "class=\"fi-checkbox-input fi-invalid\"" }
         return "<input type=\"checkbox\" id=\"$id\" name=\"$name\"$attrs value=\"1\" $look$checked>"
     }
+    if f.kind == "rich" { return rich_editor(f, id, name, attrs, value) }
     let content = value.clone()
     if f.kind == "tags" {
         let tags = list_of(value)
@@ -655,6 +659,7 @@ priv fn render_cells(all: Vec<Field>, input: Map<str, str>, errors: Map<str, str
             "select" => "fi-fo-select",
             "textarea" => "fi-fo-textarea",
             "markdown" => "fi-fo-markdown-editor",
+            "rich" => "fi-fo-rich-editor",
             "tags" => "fi-fo-tags-input",
             "keyvalue" => "fi-fo-key-value",
             "color" => "fi-fo-color-picker",

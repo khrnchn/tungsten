@@ -153,6 +153,8 @@ pub fn Panel.valid(panel: Panel) -> bool {
                     if a.changes().contains(f.name) || a.inputs.any({ input => input.name == f.name }) { return false }
                 }
             }
+            // Titles appear in many places that show the stored text as it is.
+            if f.kind == "rich" && f.name == r.title { return false }
             if !identifier(f.name) || !names.insert(f.name.clone()) || f.name == "csrf" { return false }
         }
         for f in r.fields {
@@ -318,6 +320,14 @@ priv fn labelled(query: marrow.Query, fields: Vec<Field>, rows: Vec<marrow.Recor
                 let names: Vec<str> = []
                 for file in attachments(value) { names.push(file.name.clone()) }
                 row.values.insert(f.name.clone(), std.text.join(names,", "))
+                row.values.insert("@${f.name}", value)
+            }
+            continue
+        }
+        if f.kind == "rich" {
+            for row in mut data {
+                let value = row.values.get(f.name) ?? ""
+                row.values.insert(f.name.clone(), rich_text(value))
                 row.values.insert("@${f.name}", value)
             }
             continue

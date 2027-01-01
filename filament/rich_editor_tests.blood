@@ -1,0 +1,81 @@
+namespace filament
+
+priv fn rich_form(f: Field, value: str, errors: Map<str, str> = []) -> str {
+    let input: Map<str, str> = []
+    input.insert(f.name.clone(), value.clone())
+    render_fields([f.clone()], input, errors)
+}
+
+test "the editor is a text area with a toolbar for the script" {
+    let html = rich_form(field("body", "Body", "rich").required().limit(20).placeholder("Write"), "<p onclick=\"x()\">a</p><script>b</script>")
+    assert html.contains("class=\"fi-input-wrp fi-fo-rich-editor\"") && html.contains("role=\"toolbar\" aria-label=\"Editor toolbar\" data-rich-toolbar hidden>")
+    assert html.contains(" placeholder=\"Write\" data-rich>&lt;p&gt;a&lt;/p&gt;</textarea>")
+    // The browser would count markup.
+    assert !html.contains("maxlength") && !html.contains("onclick")
+    for label in ["Bold", "Italic", "Underline", "Strikethrough", "Link", "Heading 2", "Heading 3", "Blockquote", "Code block", "Bullet list", "Numbered list"] {
+        assert html.contains(" aria-label=\"$label\" aria-pressed=\"false\">")
+    }
+    assert html.contains(" aria-label=\"Undo\"><svg") && html.contains(" aria-label=\"Redo\"><svg")
+    let locked = rich_form(field("body", "Body", "rich").readonly(), "<p onclick=\"x()\">a</p><script>b</script>")
+    assert locked.contains("<p>a</p>") && !locked.contains("<textarea") && !locked.contains("role=\"toolbar\"") && !locked.contains("script")
+}
+
+test "rules of rich text are about its words" {
+    let fields: Vec<Field> = [field("body", "Body", "rich").required().min_length(2).limit(5)]
+    for (value, wanted) in [
+        ("", "Body is required."), ("<p></p>", "Body is required."), ("<p><br></p><ul><li> &nbsp;</li></ul>", "Body is required."), ("<script>abc</script>", "Body is required."),
+        ("<p>a</p>", "Use at least 2 characters."), ("<p><strong>abc</strong></p><p>d</p>", ""), ("<h2>&amp;&lt;&gt;&quot;&amp;</h2>", ""), ("<p>abcdef</p>", "Use at most 5 characters."),
+    ] {
+        let input: Map<str, str> = []
+        input.insert("body", value.clone())
+        assert (validate(fields, input).get("body") ?? "") == wanted
+    }
+    let input: Map<str, str> = []
+    input.insert("body", "<p style=\"x\">a<img src=x onerror=alert(1)></p>")
+    assert clean(fields, input).lookup("body") == .Some("<p>a</p>")
+    let rows = field("rows", "Rows", "repeater").schema([field("body", "Body", "rich")])
+    input.insert("rows", "[{\"body\":\"<b onclick=x()>a</b>\"}]")
+    assert rows_of(clean([rows.clone()], input).get("rows") ?? "")[0].lookup("body") == .Some("<p><strong>a</strong></p>")
+    assert fields_valid([rows.clone()]) && !fields_valid([rows.titled_by("body")])
+}
+
+priv fn rich_panel(title: str = "name") -> Panel {
+    Panel { brand: "Notes", resources: [Resource { slug: "notes", singular: "note", plural: "Notes", title: title.clone(),
+        fields: [field("name", "Name", "text"), field("body", "Body", "rich")],
+        columns: [column("name", "Name"), column("body", "Body").limit(8)] }] }
+}
+
+test "values written straight into the database are shown through the same gate" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        assert rich_panel().valid() && !rich_panel("body").valid()
+        let hostile: Map<str, str> = []
+        hostile.insert("name", "First")
+        hostile.insert("body", "<h2 onclick=\"evil()\">Plan &amp; cost</h2><script>evil()</script><p><a href=\"javascript:evil()\">go</a> <b>on</b></p>")
+        let app = seeded_app(rich_panel(), [marrow.Write { table: "notes", values: hostile }])?
+        let s = panel_actor("Administrator")
+        let page = panel_body(served(mut app, s, "/admin/notes/1", false, []))
+        assert page.contains("fi-prose\"><h2>Plan &amp; cost</h2><p>go <strong>on</strong></p></div>") && !page.contains("evil()")
+        let list = panel_body(served(mut app, s, "/admin/notes", false, []))
+        assert list.contains("title=\"Plan &amp; cost\ngo on\">Plan &amp; c...") && !list.contains("evil()") && !list.contains("&lt;h2")
+        let edit = panel_body(served(mut app, s, "/admin/notes/1/edit", false, []))
+        assert edit.contains("data-rich>&lt;h2&gt;Plan &amp;amp; cost&lt;/h2&gt;") && !edit.contains("evil()")
+        let history = panel_body(served(mut app, s, "/admin/notes/1/history", false, []))
+        assert history.contains("<h2>Plan &amp; cost</h2>") && !history.contains("evil()")
+        let csv = panel_body(served(mut app, s, "/admin/notes/export", false, []))
+        assert csv.contains("First,\"Plan & cost\ngo on\"")
+        let read = run_tool(app, s, ToolCall { id: "call", name: "read_record", arguments: "{\"resource\":\"notes\",\"id\":1}" }, 7, 100)?
+        assert read.text.contains("Plan & cost\\ngo on") && !read.text.contains("evil()")
+    }
+}
+
+test "rich text that takes too long to read is refused whole and shown in part" {
+    let long = "<p>"
+    while long.len() <= 200000 { long.push("&lt;words ") }
+    let fields = [field("body", "Body", "rich")]
+    let input: Map<str, str> = []
+    input.insert("body", long)
+    assert validate(fields, input).get("body")? == "Use less text or formatting."
+    assert clean(fields, input).get("body")? == long
+    let shown = rich_html(long)
+    assert shown.starts_with("<p>&lt;words ") && shown.ends_with("</p>") && shown.len() < 200100
+}

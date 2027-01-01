@@ -131,7 +131,7 @@ The panel uses the driver of the plain Marrow column, which needs no C code. It 
 ## What works
 
 - **Tables:** search, sort, filters, list tabs, groups that collapse, totals, inline editing, reordering, column types, paging, and CSV or Excel export with the columns you choose
-- **Forms:** step-by-step forms, tabs, sections, column layouts, repeaters, tags, multi-selects, markdown, file and image uploads, and validation on the server
+- **Forms:** step-by-step forms, tabs, sections, column layouts, repeaters, tags, multi-selects, markdown, a rich text editor, file and image uploads, and validation on the server
 - **Linked records:** options that follow another field, search on the server for long lists, and a dialog to create a missing one
 - **Detail pages:** badges, icons, colors, images, copy buttons and repeated rows, in the same layout as the form
 - **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
@@ -143,7 +143,7 @@ The panel uses the driver of the plain Marrow column, which needs no C code. It 
 - **Live updates:** a change shows on every other open page that lists it, usually within half a second, and links swap the page in place. A page with unsaved input, an open menu or a selection shows a notice instead. Each session gets four live pages at a time
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
-Not here yet: a rich text editor, nested repeaters, password reset by email, two-factor sign-in, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
+Not here yet: files inside rich text, nested repeaters, password reset by email, two-factor sign-in, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
 
 ## Before you use it
 

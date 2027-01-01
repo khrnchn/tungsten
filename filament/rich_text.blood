@@ -1,0 +1,339 @@
+namespace filament
+
+/// Text in one format. `marks` holds what stands between the brackets of its
+/// opening tags, outermost first. A line break in the text is a "\n".
+priv struct RichRun {
+    text: str
+    marks: Vec<str>
+}
+
+/// A paragraph, heading, line of a quote, list item or code block, by the name
+/// of its outer element. One without runs is an empty line.
+priv struct RichBlock {
+    kind: str
+    runs: Vec<RichRun> = []
+}
+
+// Blocks never nest. So no input can nest its way into deep recursion, and
+// every output is well formed.
+priv struct RichReader {
+    blocks: Vec<RichBlock> = []
+    runs: Vec<RichRun> = []
+    // Whether the block holds more than spaces and line breaks.
+    inked: bool = false
+    kind: str = "p"
+    bold: u64 = 0
+    italic: u64 = 0
+    underline: u64 = 0
+    strike: u64 = 0
+    link: str = ""
+    lists: Vec<str> = []
+    heading: str = ""
+    quotes: u64 = 0
+    codes: u64 = 0
+    // A new line to start before the next text, in an item or code block that holds several blocks.
+    split: bool = false
+    // Text outside all blocks was typed without markup, so its own line breaks count.
+    bare: bool = true
+    breaks: u64 = 0
+}
+
+priv fn RichReader.push(mut r: RichReader, c: std.text.Char) {
+    if r.split { r.new_line() }
+    if r.runs.is_empty() {
+        r.kind = if r.codes > 0 { "pre" } else if !r.lists.is_empty() { r.lists[r.lists.len() - 1].clone() }
+            else if !r.heading.is_empty() { r.heading.clone() } else if r.quotes > 0 { "blockquote" } else { "p" }
+    }
+    let marks: Vec<str> = []
+    if r.kind != "pre" {
+        if !r.link.is_empty() { marks.push(r.link.clone()) }
+        if r.bold > 0 { marks.push("strong") }
+        if r.italic > 0 { marks.push("em") }
+        if r.underline > 0 { marks.push("u") }
+        if r.strike > 0 { marks.push("s") }
+    }
+    if r.runs.is_empty() || r.runs[r.runs.len() - 1].marks != marks { r.runs.push(RichRun { text: "", marks }) }
+    if !std.text.is_whitespace(c) { r.inked = true }
+    let last = r.runs.len() - 1
+    std.text.push_char(mut r.runs[last].text, c)
+}
+
+// Spaces and line breaks at the end of a line or block do not show.
+priv fn RichReader.trim_end(mut r: RichReader, with_breaks: bool) {
+    while !r.runs.is_empty() {
+        let last = r.runs.len() - 1
+        let text = r.runs[last].text.clone()
+        let end = text.len()
+        while end > 0 && (text.byte(end - 1) == ' ' || (with_breaks && text.byte(end - 1) == '\n')) { end -= 1 }
+        if end == text.len() { return }
+        if end > 0 {
+            r.runs[last].text = text[0..end].clone()
+            return
+        }
+        let _ = r.runs.pop() catch { NotFound {} => return }
+    }
+}
+
+// The line above keeps its format, and this break belongs to it.
+priv fn RichReader.new_line(mut r: RichReader) {
+    r.split = false
+    if r.kind != "pre" { r.trim_end(false) }
+    if r.runs.is_empty() { return }
+    let last = r.runs.len() - 1
+    r.runs[last].text.push("\n")
+}
+
+priv fn RichReader.write(mut r: RichReader, text: str) {
+    for c in text.chars() {
+        let space = c == ' ' || c == '\t' || c == '\n' || c == 12
+        // Nothing can show the other control characters.
+        if !space && (c < 32 || c == 127) { continue }
+        if r.codes > 0 {
+            if c != 12 { r.push(c) }
+            continue
+        }
+        if space {
+            if c == '\n' && r.bare { r.breaks += 1 }
+            if r.runs.is_empty() || r.split { continue }
+            let before = r.runs[r.runs.len() - 1].text
+            if !before.ends_with(" ") && !before.ends_with("\n") { r.push(std.text.Char(' ')) }
+            continue
+        }
+        if r.breaks > 1 { r.finish() }
+        else if r.breaks == 1 && !r.runs.is_empty() { r.new_line() }
+        r.breaks = 0
+        r.push(c)
+    }
+}
+
+priv fn RichReader.finish(mut r: RichReader) {
+    r.split = false
+    r.breaks = 0
+    if r.runs.is_empty() { return }
+    let blank = !r.inked
+    r.inked = false
+    r.trim_end(true)
+    if blank { r.runs.clear() }
+    if r.kind == "pre" && !blank {
+        // Code is a single run.
+        while r.runs[0].text.starts_with("\n") { r.runs[0].text = r.runs[0].text[1..].clone() }
+    }
+    // An empty line counts only between others.
+    if !blank || (r.kind == "p" && !r.blocks.is_empty()) { r.blocks.push(RichBlock { kind: r.kind.clone(), runs: r.runs.clone() }) }
+    r.runs.clear()
+}
+
+priv fn nesting(depth: u64, closing: bool) -> u64 { if !closing { depth + 1 } else if depth > 0 { depth - 1 } else { 0 } }
+
+priv fn RichReader.tag(mut r: RichReader, name: str, closing: bool, href: str, blank: bool) {
+    match name {
+        "b" | "strong" => r.bold = nesting(r.bold, closing),
+        "i" | "em" => r.italic = nesting(r.italic, closing),
+        "u" | "ins" => r.underline = nesting(r.underline, closing),
+        "s" | "strike" | "del" => r.strike = nesting(r.strike, closing),
+        "a" => {
+            r.link = ""
+            if !closing && rich_link(href) { r.link = "a href=\"${esc(href.trim())}\" rel=\"noreferrer\"${if blank { " target=\"_blank\"" } else { "" }}" }
+        },
+        "br" => {
+            if r.codes == 0 { r.trim_end(false) }
+            r.push(std.text.Char('\n'))
+        },
+        "ul" | "ol" | "li" | "blockquote" | "pre" => {
+            r.finish()
+            if name == "blockquote" { r.quotes = nesting(r.quotes, closing) }
+            else if name == "pre" { r.codes = nesting(r.codes, closing) }
+            else if name != "li" {
+                if !closing { r.lists.push(name.clone()) }
+                else if !r.lists.is_empty() && r.lists[r.lists.len() - 1] == name { let _ = r.lists.pop() catch { NotFound {} => return } }
+            }
+            r.bare = closing && r.lists.is_empty() && r.quotes == 0 && r.codes == 0
+        },
+        "address" | "article" | "aside" | "body" | "caption" | "center" | "dd" | "details" | "dialog" | "dir" | "div" | "dl" | "dt"
+            | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hr"
+            | "html" | "legend" | "main" | "menu" | "nav" | "p" | "section" | "summary" | "table" | "tbody" | "td" | "tfoot" | "th"
+            | "thead" | "tr" => {
+            if (r.codes > 0 || !r.lists.is_empty()) && !r.runs.is_empty() { r.split = true } else { r.finish() }
+            if name.len() == 2 && name.starts_with("h") && name != "hr" {
+                r.heading = if closing { "" } else if name is "h1" | "h2" { "h2" } else { "h3" }
+            }
+            r.bare = closing && r.lists.is_empty() && r.quotes == 0 && r.codes == 0
+            r.breaks = 0
+        },
+        // Any other element leaves only its text.
+        _ => (),
+    }
+}
+
+/// HTTP, HTTPS and mail addresses, and paths on this site.
+priv fn rich_link(href: str) -> bool {
+    let url = href.trim()
+    if url.len() > 2000 { return false }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        // Browsers drop some of these and read a backslash as a slash, so what is left could lead elsewhere.
+        if c <= ' ' || c == 127 || c == '\\' { return false }
+    }
+    if url.starts_with("/") { return !url.starts_with("//") }
+    let lower = std.text.ascii_lower_str(url)
+    if lower.starts_with("mailto:") { return url.len() > 7 }
+    (lower.starts_with("http://") || lower.starts_with("https://")) && web_address(url)
+}
+
+// Reading takes a while per character, and a form may hold megabytes.
+const RICH_BYTES: u64 = 200000
+
+// A strict reader for the small part of HTML that the toolbar can make. It
+// takes text, known elements and the address of a link, and nothing else.
+priv fn rich_blocks(source: str) -> Vec<RichBlock> {
+    let most = std.num.min(source.len(), RICH_BYTES)
+    while !source.is_char_boundary(most) { most -= 1 }
+    let s = source[0..most].clone().replace("\r\n", "\n").replace("\r", "\n")
+    let r = RichReader {}
+    let at: u64 = 0
+    while at < s.len() {
+        if s.byte(at) != '<' {
+            let end = s.find_from("<", at) ?? s.len()
+            r.write(html.decode_entities_in(s[at..end].clone(), .Data))
+            at = end
+            continue
+        }
+        let rest: view str = s[at..]
+        if rest.starts_with("<!--") {
+            at = (s.find_from("-->", at + 4) ?? s.len()) + 3
+            continue
+        }
+        if rest.starts_with("<!") || rest.starts_with("<?") {
+            at = (s.find_from(">", at) ?? s.len()) + 1
+            continue
+        }
+        let closing = rest.starts_with("</")
+        let from = if closing { at + 2 } else { at + 1 }
+        let i = from
+        while i < s.len() && (std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == '-' || s.byte(i) == ':') { i += 1 }
+        let named = i > from && !std.text.is_ascii_digit(s.byte(from)) && s.byte(from) != '-' && s.byte(i - 1) != ':'
+            && (i == s.len() || s.byte(i) is ' ' | '\t' | '\n' | '/' | '>')
+        if !named {
+            // Such as "a < b" or <me@example.com>.
+            r.write("<")
+            at += 1
+            continue
+        }
+        let name = std.text.ascii_lower_str(s[from..i].clone())
+        let href = ""
+        let linked = false
+        let target = ""
+        let complete = false
+        while i < s.len() {
+            let c = s.byte(i)
+            if c == '>' {
+                complete = true
+                break
+            }
+            if c is ' ' | '\t' | '\n' | '/' {
+                i += 1
+                continue
+            }
+            let start = i
+            i += 1
+            while i < s.len() && !(s.byte(i) is ' ' | '\t' | '\n' | '/' | '>' | '=') { i += 1 }
+            let key = std.text.ascii_lower_str(s[start..i].clone())
+            while i < s.len() && s.byte(i) is ' ' | '\t' | '\n' { i += 1 }
+            if i == s.len() || s.byte(i) != '=' { continue }
+            i += 1
+            while i < s.len() && s.byte(i) is ' ' | '\t' | '\n' { i += 1 }
+            let value = ""
+            if i < s.len() && s.byte(i) is '"' | '\'' {
+                let end = s.find_from(s[i..i + 1], i + 1) ?? { break }
+                value = s[i + 1..end].clone()
+                i = end + 1
+            } else {
+                start = i
+                while i < s.len() && !(s.byte(i) is ' ' | '\t' | '\n' | '>') { i += 1 }
+                value = s[start..i].clone()
+            }
+            // Browsers take the first of two equal attributes.
+            if key == "href" && !linked {
+                href = html.decode_entities_in(value, .Attribute)
+                linked = true
+            } else if key == "target" && target.is_empty() { target = std.text.ascii_lower_str(value) }
+        }
+        if !complete {
+            // A tag without an end is no tag, and neither is anything after it.
+            r.write(s[at..])
+            break
+        }
+        at = i + 1
+        if !closing && (name is "applet" | "audio" | "canvas" | "head" | "iframe" | "math" | "noembed" | "noframes" | "noscript"
+            | "object" | "script" | "select" | "style" | "svg" | "template" | "textarea" | "title" | "video" | "xmp") {
+            // What these hold is not text of the document.
+            loop (next: u64 = at) {
+                let end = s.find_from("</", next) ?? {
+                    at = s.len()
+                    break
+                }
+                let after = end + 2 + name.len()
+                if after < s.len() && s.is_char_boundary(after) && std.text.eq_ignore_ascii_case(s[end + 2..after], name) && s.byte(after) is ' ' | '\t' | '\n' | '/' | '>' {
+                    at = end
+                    break
+                }
+                continue(end + 2)
+            }
+            continue
+        }
+        r.tag(name, closing, href, target == "_blank")
+    }
+    r.finish()
+    while !r.blocks.is_empty() && r.blocks[r.blocks.len() - 1].runs.is_empty() { let _ = r.blocks.pop() catch { NotFound {} => break } }
+    r.blocks
+}
+
+/// Write rich text again with the elements and attributes that the editor can
+/// make. Everything else is gone, so the result is safe on a page and as a
+/// value to store. Writing a result again gives the same.
+pub fn rich_html(source: str) -> str {
+    let out = ""
+    let group = ""
+    for block in rich_blocks(source) {
+        let wanted = if block.kind is "ul" | "ol" | "blockquote" { block.kind.clone() } else { "" }
+        if group != wanted {
+            if !group.is_empty() { out.push("</$group>") }
+            if !wanted.is_empty() { out.push("<$wanted>") }
+            group = wanted
+        }
+        let tag = match block.kind { "ul" | "ol" => "li", "blockquote" => "p", _ => block.kind.clone() }
+        out.push("<$tag>")
+        if block.kind == "pre" {
+            out.push("<code>${esc(block.runs[0].text)}</code></pre>")
+            continue
+        }
+        if block.runs.is_empty() { out.push("<br>") }
+        let open: Vec<str> = []
+        // The last round closes what is still open.
+        for i in 0..=block.runs.len() {
+            let marks: Vec<str> = if i < block.runs.len() { block.runs[i].marks.clone() } else { [] }
+            let same: u64 = 0
+            while same < open.len() && same < marks.len() && open[same] == marks[same] { same += 1 }
+            while open.len() > same { out.push("</${(open.pop() catch { NotFound {} => break }).split(" ")[0]}>") }
+            for k in same..marks.len() {
+                out.push("<${marks[k]}>")
+                open.push(marks[k].clone())
+            }
+            if i < block.runs.len() { out.push(esc(block.runs[i].text).replace("\n", "<br>")) }
+        }
+        out.push("</$tag>")
+    }
+    if !group.is_empty() { out.push("</$group>") }
+    out
+}
+
+/// The words of rich text, with one line for each line of it.
+pub fn rich_text(source: str) -> str {
+    let lines: Vec<str> = []
+    for block in rich_blocks(source) {
+        let line = ""
+        for run in block.runs { line.push(run.text) }
+        lines.push(move line)
+    }
+    std.text.join(lines, "\n")
+}

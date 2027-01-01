@@ -784,6 +784,21 @@ function upgradeColor(native) {
   });
 }
 
+// The buttons of a toolbar are one stop for the Tab key, and arrow keys move between them.
+function arrowKeys(bar) {
+  const tools = all(bar, 'button');
+  tools.forEach((el, i) => { el.tabIndex = i ? -1 : 0; });
+  // Tab comes back to the button that was used last.
+  bar.addEventListener('focusin', event => tools.forEach(el => { el.tabIndex = el === event.target ? 0 : -1; }));
+  bar.addEventListener('keydown', event => {
+    const at = tools.indexOf(document.activeElement);
+    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: -1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    tools.at(to % tools.length).focus();
+  });
+}
+
 // ---------------------------------------------------------------- Markdown
 
 // A toolbar for the text field. It offers only what the server can turn into HTML.
@@ -811,24 +826,512 @@ function upgradeMarkdown(native) {
   const bar = make('div', {
     class: 'editor-toolbar', role: 'toolbar', 'aria-label': `Format ${nameOf(native)}`,
     mousedown: event => event.preventDefault(),
-    keydown: event => {
-      const tools = all(bar, 'button'), at = tools.indexOf(document.activeElement);
-      const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: -1 }[event.key];
-      if (to === undefined) return;
-      event.preventDefault();
-      tools.at(to % tools.length).focus();
-    },
-    // Tab comes back to the button that was used last.
-    focusin: event => all(bar, 'button').forEach(el => { el.tabIndex = el === event.target ? 0 : -1; }),
   },
     tool('bold', 'Bold', wrap('**', '**')), tool('italic', 'Italic', wrap('_', '_')), tool('link', 'Link', wrap('[', '](https://)')), gap(),
     tool('heading', 'Heading', lines(() => '## ')), gap(),
     tool('code', 'Code block', wrap('\n```\n', '\n```\n')), tool('unordered-list', 'Bullet list', lines(() => '- ')), tool('ordered-list', 'Numbered list', lines(i => `${i + 1}. `)), gap(),
     tool('undo', 'Undo', repeat('undo')), tool('redo', 'Redo', repeat('redo')));
-  all(bar, 'button').forEach((el, i) => { el.tabIndex = i ? -1 : 0; });
+  arrowKeys(bar);
   const box = make('div', { class: 'EasyMDEContainer', 'data-box': true }, bar);
   native.parentElement.before(box);
   box.append(native.parentElement);
+}
+
+// ---------------------------------------------------------------- Rich text
+
+// The editor works on a list of blocks, like the server: { kind, text, styles }. A line break is a
+// "\n" in the text. `styles` has an entry for each code unit, which names its marks in this order
+// with spaces between them. A link is its address, then _blank if it opens a new tab.
+const richMarks = ['_blank', 'strong', 'em', 'u', 's'];
+const richTags = { B: 'strong', STRONG: 'strong', I: 'em', EM: 'em', U: 'u', INS: 'u', S: 's', STRIKE: 's', DEL: 's' };
+const richBlocks = 'address, article, aside, body, caption, center, dd, details, dialog, dir, div, dl, dt, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hr, html, legend, main, menu, nav, p, section, summary, table, tbody, td, tfoot, th, thead, tr';
+const richSkipped = 'applet, audio, canvas, head, iframe, math, noembed, noframes, noscript, object, script, select, style, svg, template, textarea, title, video, xmp';
+
+const linkIn = style => style.split(' ').find(word => word && !richMarks.includes(word)) || '';
+const styleOf = (link, marks) => [link, ...richMarks.filter(mark => marks.includes(mark) && (link || mark !== '_blank'))].filter(Boolean).join(' ');
+const restyle = (style, mark, on) => styleOf(linkIn(style), on ? [...style.split(' '), mark] : style.split(' ').filter(word => word !== mark));
+const richBlock = (kind, text = '', style = '') => ({ kind, text, styles: Array(text.length).fill(kind === 'pre' ? '' : style) });
+const cut = (block, from, to) => ({ kind: block.kind, text: block.text.slice(from, to), styles: block.styles.slice(from, to) });
+const glue = (kind, ...parts) => ({ kind, text: parts.map(part => part.text).join(''), styles: parts.flatMap(part => kind === 'pre' ? Array(part.text.length).fill('') : part.styles) });
+
+// The address as the server would accept it, or nothing. It refuses all but the web, mail and paths on this site.
+function linkTo(text) {
+  let url = text.trim();
+  if (/^https?:\/\//i.test(url) && !/^[!-~]+$/.test(url)) try { url = new URL(url).href; } catch { return ''; }
+  if (!/^[^\0- \x7f\\]{1,2000}$/.test(url)) return '';
+  if (/^\/(?!\/)/.test(url) || /^mailto:./i.test(url)) return url;
+  return /^https?:\/\/[^/]/i.test(url) && URL.canParse(url) ? url : '';
+}
+
+// The blocks in any markup. Only what the toolbar can make comes through.
+function blocksIn(root) {
+  const blocks = [];
+  let block = null, split = false;
+  const put = (text, kind, style) => {
+    if (!block) blocks.push(block = richBlock(kind));
+    else if (split) { block.text += '\n'; block.styles.push(''); }
+    split = false;
+    block.text += text;
+    block.styles.push(...richBlock(block.kind, text, style).styles);
+  };
+  const end = () => { block = null; split = false; };
+  const walk = (node, kind, style) => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        const text = kind === 'pre' ? child.data.replace(/\r\n?/g, '\n') : child.data.replace(/[ \t\r\n\f]+/g, ' ');
+        if (text && (block && !split || text !== ' ')) put(text, kind, style);
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE || child.matches(richSkipped)) continue;
+      if (child.matches('br')) { put('\n', kind, style); continue; }
+      const name = child.localName, listed = kind === 'ul' || kind === 'ol';
+      if (child.matches('ul, ol, li, blockquote, pre')) {
+        end();
+        walk(child, name === 'pre' ? 'pre' : listed && name === 'blockquote' || name === 'li' ? kind : name, style);
+        end();
+      } else if (child.matches(richBlocks)) {
+        const rest = () => { if (kind === 'pre' || listed) split = !!block; else end(); };
+        rest();
+        walk(child, kind === 'pre' || listed || !/^h[1-6]$/.test(name) ? kind : name < 'h3' ? 'h2' : 'h3', style);
+        rest();
+      } else {
+        let next = style;
+        // Other programs write bold text as a weight, and wrap plain text in a <b> with a normal one.
+        const weight = child.style.fontWeight, mark = richTags[child.tagName];
+        if (mark) next = restyle(next, mark, true);
+        if (weight) next = restyle(next, 'strong', weight === 'bold' || weight >= 600);
+        if (name === 'a') next = styleOf(linkTo(child.getAttribute('href') || ''), [...next.split(' ').filter(word => word !== '_blank'), child.target === '_blank' ? '_blank' : '']);
+        walk(child, kind, next);
+      }
+    }
+  };
+  walk(root, 'p', '');
+  return settled(blocks);
+}
+
+// What the server will store of these blocks: no spaces that do not show, and empty lines only between others.
+function settled(blocks) {
+  const out = [];
+  for (const block of blocks) {
+    const code = block.kind === 'pre', kept = richBlock(block.kind), last = () => kept.text.at(-1);
+    const trim = pattern => { while (pattern.test(last() || '')) { kept.text = kept.text.slice(0, -1); kept.styles.pop(); } };
+    [...block.text].reduce((at, letter) => {
+      let text = letter;
+      if (!code && /[ \t\f\r]/.test(text)) text = ' ';
+      const hidden = /[\0-\x08\x0b-\x1f\x7f]/.test(text) || text === ' ' && !code && (!kept.text || /[ \n]/.test(last()));
+      if (!hidden) {
+        if (text === '\n' && !code) trim(/ /);
+        kept.text += text;
+        kept.styles.push(...block.styles.slice(at, at + letter.length));
+      }
+      return at + letter.length;
+    }, 0);
+    const blank = !kept.text.trim(), had = kept.text !== '';
+    trim(/[ \n]/);
+    if (!blank) {
+      const start = code ? kept.text.search(/[^\n]/) : 0;
+      out.push(start ? cut(kept, start) : kept);
+    } else if (had && block.kind === 'p' && out.length) out.push(richBlock('p'));
+  }
+  while (out.length && !out.at(-1).text) out.pop();
+  return out;
+}
+
+// The pieces of a block that share one style, as [text, style].
+function runsOf({ text, styles }) {
+  const runs = [];
+  for (let at = 0, start = 0; at < text.length; at++) {
+    if (at + 1 < text.length && styles[at + 1] === styles[start]) continue;
+    runs.push([text.slice(start, at + 1), styles[start]]);
+    start = at + 1;
+  }
+  return runs;
+}
+
+const marksIn = style => {
+  const link = linkIn(style), marks = style.split(' ').filter(word => word && word !== link && word !== '_blank');
+  return link ? [['a', { href: link, rel: 'noreferrer', target: style.split(' ').includes('_blank') ? '_blank' : null }], ...marks.map(mark => [mark])] : marks.map(mark => [mark]);
+};
+
+// The same text that the server writes for these blocks, so that an undone change is no change.
+function markupOf(blocks) {
+  const safe = text => text.replace(/[&<>"']/g, sign => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[sign]);
+  let out = '', group = '';
+  for (const block of blocks) {
+    const wanted = ['ul', 'ol', 'blockquote'].includes(block.kind) ? block.kind : '';
+    if (group !== wanted) out += (group && `</${group}>`) + (wanted && `<${wanted}>`);
+    group = wanted;
+    const tag = { ul: 'li', ol: 'li', blockquote: 'p' }[block.kind] || block.kind;
+    if (block.kind === 'pre') { out += `<pre><code>${safe(block.text)}</code></pre>`; continue; }
+    out += `<${tag}>${block.text ? '' : '<br>'}`;
+    const open = [];
+    for (const [text, style] of [...runsOf(block), ['', '']]) {
+      const marks = marksIn(style).map(([name, attributes]) => name + Object.entries(attributes || {}).map(([key, value]) => value === null ? '' : ` ${key}="${safe(value)}"`).join(''));
+      let same = 0;
+      while (same < open.length && open[same] === marks[same]) same++;
+      while (open.length > same) out += `</${open.pop().split(' ')[0]}>`;
+      for (const mark of marks.slice(same)) { out += `<${mark}>`; open.push(mark); }
+      out += safe(text).replaceAll('\n', '<br>');
+    }
+    out += `</${tag}>`;
+  }
+  return out + (group && `</${group}>`);
+}
+
+// Elements for these blocks. A line break at the end needs another one after it to show.
+function drawBlocks(blocks) {
+  const out = [];
+  for (const block of blocks) {
+    const parts = runsOf(block).flatMap(([text, style]) => {
+      const lines = text.split('\n').flatMap((line, i) => [...i ? [make('br')] : [], ...line ? [document.createTextNode(line)] : []]);
+      return marksIn(style).reverse().reduce((inside, [name, attributes]) => [make(name, attributes, ...inside)], lines);
+    });
+    if (!block.text || block.text.endsWith('\n')) parts.push(make('br'));
+    if (block.kind === 'pre') out.push(make('pre', null, make('code', null, ...parts)));
+    else if (['ul', 'ol', 'blockquote'].includes(block.kind)) {
+      if (out.at(-1)?.localName !== block.kind) out.push(make(block.kind));
+      out.at(-1).append(make(block.kind === 'blockquote' ? 'p' : 'li', null, ...parts));
+    } else out.push(make(block.kind, null, ...parts));
+  }
+  return out;
+}
+
+function upgradeRich(native) {
+  const frame = native.parentElement, wrapper = frame.parentElement;
+  const bar = wrapper.querySelector('[data-rich-toolbar]'), form = wrapper.querySelector('[data-rich-link]');
+  const editor = make('div', { class: 'tiptap ProseMirror', contenteditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': nameOf(native), style: 'white-space:pre-wrap;overflow-wrap:anywhere;min-height:6rem' });
+  // Every place is [block, offset]. `pending` is the style for the next letter, if a button changed it.
+  let blocks = [], anchor = [0, 0], head = [0, 0], pending = null, past = [], now = -1, typed = 0, composing = null;
+
+  const holders = () => all(editor, 'p, h2, h3, li, pre');
+  const ordered = () => anchor[0] < head[0] || anchor[0] === head[0] && anchor[1] <= head[1] ? [anchor, head] : [head, anchor];
+  const empty = () => anchor[0] === head[0] && anchor[1] === head[1];
+
+  // Typing changes the page first, so this reads the blocks back as they are, one for each holder.
+  const read = () => holders().map(holder => {
+    const block = richBlock(holder.localName === 'li' ? holder.parentElement.localName : holder.parentElement.localName === 'blockquote' ? 'blockquote' : holder.localName);
+    const walk = (node, style) => {
+      for (const child of node.childNodes) {
+        const text = child.nodeType === Node.TEXT_NODE ? child.data : child.localName === 'br' ? '\n' : '';
+        block.text += text;
+        block.styles.push(...richBlock(block.kind, text, style).styles);
+        const mark = richTags[child.tagName];
+        if (child.nodeType === Node.ELEMENT_NODE) walk(child, child.localName === 'a' ? styleOf(linkTo(child.getAttribute('href') || ''), [...style.split(' '), child.target]) : mark ? restyle(style, mark, true) : style);
+      }
+    };
+    walk(holder, '');
+    let end = holder;
+    while (end.lastChild) end = end.lastChild;
+    return end.localName === 'br' ? cut(block, 0, -1) : block;
+  });
+
+  const placeOf = (node, offset) => {
+    const list = holders();
+    let at = list.findIndex(holder => holder.contains(node));
+    if (at < 0) {
+      // Between blocks, such as after "select all".
+      const next = node.childNodes[offset];
+      at = next ? list.findIndex(holder => next.contains(holder)) : list.findLastIndex(holder => node.contains(holder));
+      return at < 0 ? [0, 0] : [at, next ? 0 : blocks[at].text.length];
+    }
+    const range = document.createRange();
+    range.setStart(list[at], 0);
+    range.setEnd(node, offset);
+    const part = range.cloneContents();
+    return [at, Math.min(part.textContent.length + all(part, 'br').length, blocks[at].text.length)];
+  };
+  const pointOf = ([at, offset]) => {
+    const holder = holders()[at].querySelector('code') || holders()[at];
+    const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (offset <= node.length) return [node, offset];
+        offset -= node.length;
+      } else if (node.localName === 'br') {
+        if (!offset) return [node.parentNode, [...node.parentNode.childNodes].indexOf(node)];
+        offset--;
+      }
+    }
+    return [holder, holder.childNodes.length];
+  };
+  const look = () => {
+    const chosen = getSelection();
+    if (!chosen.rangeCount || !editor.contains(chosen.anchorNode) || !editor.contains(chosen.focusNode)) return;
+    anchor = placeOf(chosen.anchorNode, chosen.anchorOffset);
+    head = placeOf(chosen.focusNode, chosen.focusOffset);
+  };
+  const select = () => {
+    editor.focus({ preventScroll: true });
+    getSelection().setBaseAndExtent(...pointOf(anchor), ...pointOf(head));
+    holders()[head[0]].scrollIntoView({ block: 'nearest' });
+  };
+
+  const styleAt = ([at, offset]) => blocks[at].styles[offset - 1] ?? blocks[at].styles[offset] ?? '';
+  const chosen = () => {
+    const [from, to] = ordered();
+    return blocks.slice(from[0], to[0] + 1).flatMap((block, i) => block.kind === 'pre' ? [] : block.styles.slice(i ? 0 : from[1], from[0] + i === to[0] ? to[1] : undefined));
+  };
+  const active = tool => {
+    if (tool === 'undo' || tool === 'redo') return false;
+    const [from, to] = ordered(), kind = { codeBlock: 'pre', bulletList: 'ul', orderedList: 'ol' }[tool] || tool;
+    if (['h2', 'h3', 'blockquote', 'pre', 'ul', 'ol'].includes(kind)) return blocks.slice(from[0], to[0] + 1).every(block => block.kind === kind);
+    const styles = empty() ? [pending ?? styleAt(head)] : chosen();
+    return styles.length > 0 && styles.every(style => tool === 'link' ? linkIn(style) : style.split(' ').includes({ bold: 'strong', italic: 'em', underline: 'u', strike: 's' }[tool]));
+  };
+  const show = () => {
+    for (const tool of all(bar, '[aria-pressed]')) {
+      const on = active(tool.dataset.richTool);
+      tool.classList.toggle('fi-active', on);
+      tool.setAttribute('aria-pressed', on);
+    }
+    const first = editor.firstElementChild, bare = blocks.length === 1 && blocks[0].kind === 'p' && !blocks[0].text;
+    first?.classList.toggle('is-editor-empty', bare);
+    if (bare && native.placeholder) first.dataset.placeholder = native.placeholder;
+  };
+  const draw = () => {
+    if (!blocks.length) blocks = [richBlock('p')];
+    editor.replaceChildren(...drawBlocks(blocks));
+  };
+  // Keep this state for undo and give the form its value. Letters typed in a row are one step.
+  const save = typing => {
+    const together = typing && typed && Date.now() - typed < 1000;
+    typed = typing ? Date.now() : 0;
+    now = together ? now : now + 1;
+    past.length = now;
+    past.push({ blocks, anchor, head });
+    send();
+  };
+  const send = () => {
+    const value = markupOf(settled(blocks));
+    if (value !== native.value) { native.value = value; fire(native, 'input'); }
+    show();
+  };
+  const change = (next, from, to = from, typing = false) => {
+    blocks = next;
+    draw();
+    [anchor, head, pending] = [from, to, null];
+    select();
+    save(typing);
+  };
+  const travel = by => {
+    if (!past[now + by]) return;
+    now += by;
+    typed = 0;
+    pending = null;
+    ({ blocks, anchor, head } = past[now]);
+    draw();
+    select();
+    send();
+  };
+
+  // Put blocks in place of everything between two places. The caret ends up after them.
+  const replace = (from, to, added, typing) => {
+    const before = cut(blocks[from[0]], 0, from[1]), after = cut(blocks[to[0]], to[1]), list = [...added];
+    // Code takes in text only.
+    if (before.kind === 'pre' && list.length) list.splice(0, list.length, richBlock('pre', list.map(block => block.text).join('\n')));
+    const kind = list.length && !before.text && (list.length > 1 || !after.text && list[0].kind !== 'p') ? list[0].kind : before.kind;
+    let middle, caret;
+    if (list.length < 2) {
+      middle = [glue(kind, before, ...list, after)];
+      caret = [from[0], from[1] + (list[0]?.text.length || 0)];
+    } else {
+      const last = list.pop();
+      caret = [from[0] + list.length, last.text.length];
+      middle = [glue(kind, before, list.shift()), ...list, glue(last.kind, last, after)];
+    }
+    change([...blocks.slice(0, from[0]), ...middle, ...blocks.slice(to[0] + 1)], caret, caret, typing);
+  };
+  const split = (from, to) => {
+    if (from[0] === to[0]) {
+      const block = blocks[from[0]], rest = blocks.slice(from[0] + 1);
+      // Enter on an empty line leaves the list, quote or heading.
+      if (!block.text && block.kind !== 'p') return change([...blocks.slice(0, from[0]), richBlock('p'), ...rest], from);
+      if (block.kind === 'pre') {
+        // So does a third one at the end of code.
+        if (from[1] !== block.text.length || !block.text.endsWith('\n\n')) return replace(from, to, [richBlock('pre', '\n')]);
+        return change([...blocks.slice(0, from[0]), cut(block, 0, -2), richBlock('p'), ...rest], [from[0] + 1, 0]);
+      }
+    }
+    const before = cut(blocks[from[0]], 0, from[1]), after = cut(blocks[to[0]], to[1]), style = pending ?? styleAt(from);
+    after.kind = /^h/.test(before.kind) && !after.text ? 'p' : before.kind;
+    change([...blocks.slice(0, from[0]), before, after, ...blocks.slice(to[0] + 1)], [from[0] + 1, 0]);
+    if (!after.text && after.kind !== 'pre') pending = styleOf('', style.split(' '));
+    show();
+  };
+  // Change the style of everything between two places.
+  const paint = (from, to, style) => blocks.map((block, i) => i < from[0] || i > to[0] || block.kind === 'pre' ? block
+    : { ...block, styles: block.styles.map((old, at) => (i === from[0] && at < from[1]) || (i === to[0] && at >= to[1]) ? old : style(old)) });
+
+  const askLink = () => {
+    let [from, to] = ordered();
+    const old = empty() ? styleAt(head) : chosen().find(linkIn) || '', link = linkIn(old);
+    if (empty() && link) {
+      const { styles } = blocks[from[0]];
+      let start = from[1], end = start;
+      while (start && linkIn(styles[start - 1]) === link) start--;
+      while (end < styles.length && linkIn(styles[end]) === link) end++;
+      [from, to] = [[from[0], start], [from[0], end]];
+    }
+    // Closing the window puts the caret back where it was.
+    const dialog = showDialog({ focus: select, dataset: {} }, { doc: form.content.cloneNode(true) });
+    const page = dialog.querySelector('form'), url = page.elements.url, blank = page.elements.blank;
+    page.classList.replace('fi-width-4xl', 'fi-width-lg');
+    dialog.querySelector('button[data-close]').addEventListener('click', () => dialog.close());
+    url.value = link;
+    url.inputMode = 'url';
+    blank.checked = old.split(' ').includes('_blank');
+    url.select();
+    page.addEventListener('submit', event => {
+      event.preventDefault();
+      const text = url.value.trim();
+      // People leave out the first part of an address.
+      const href = linkTo(text) || linkTo(/^[^\s@/:]+@[^\s@/:]+\.[^\s@/:]+$/.test(text) ? `mailto:${text}` : /^[^\s@/:]+\.[^\s@/:]+(:\d+)?([/?#]|$)/.test(text) ? `https://${text}` : '');
+      if (text && !href) {
+        page.querySelector('[data-validation-error]')?.remove();
+        const why = make('p', { class: 'fi-fo-field-wrp-error-message', role: 'alert', 'data-validation-error': true, id: `ui-${++ids}` }, 'Enter a web address, an email address or a path that starts with /.');
+        url.setAttribute('aria-invalid', 'true');
+        url.setAttribute('aria-describedby', why.id);
+        url.closest('.fi-input-wrp').classList.add('fi-invalid');
+        url.closest('.fi-fo-field-content-col').append(why);
+        return url.focus();
+      }
+      dialog.close();
+      const linked = style => styleOf(href, [...style.split(' ').filter(word => word !== '_blank'), blank.checked ? '_blank' : '']);
+      if (from[0] === to[0] && from[1] === to[1]) {
+        // With nothing to turn into a link, the address itself becomes one.
+        if (href) replace(from, to, [richBlock('p', text, linked(pending ?? styleAt(from)))]);
+      } else change(paint(from, to, linked), from, to);
+      if (empty() && href) pending = styleOf('', styleAt(head).split(' '));
+      show();
+    });
+  };
+
+  const run = tool => {
+    if (tool === 'undo' || tool === 'redo') return travel(tool === 'undo' ? -1 : 1);
+    const [from, to] = ordered(), on = active(tool);
+    if (tool === 'link') return blocks[from[0]].kind === 'pre' ? select() : askLink();
+    const mark = { bold: 'strong', italic: 'em', underline: 'u', strike: 's' }[tool];
+    if (!mark) {
+      const kind = on ? 'p' : { codeBlock: 'pre', bulletList: 'ul', orderedList: 'ol' }[tool] || tool;
+      return change(blocks.map((block, i) => i < from[0] || i > to[0] ? block : glue(kind, block)), anchor, head);
+    }
+    if (!empty()) return change(paint(from, to, style => restyle(style, mark, !on)), anchor, head);
+    const style = restyle(pending ?? styleAt(head), mark, !on);
+    select();
+    if (blocks[head[0]].kind !== 'pre') pending = style;
+    show();
+  };
+
+  const insert = data => {
+    look();
+    const html = data.getData('text/html'), text = data.getData('text/plain').replace(/\r\n?/g, '\n');
+    let added = blocks[ordered()[0][0]].kind === 'pre' && text ? [richBlock('pre', text)] : html ? blocksIn(new DOMParser().parseFromString(html, 'text/html').body) : [];
+    if (!added.length && text) added = text.split(/\n{2,}/).filter(part => part.trim()).map(part => richBlock('p', part, pending ?? styleAt(head)));
+    if (added.length) replace(...ordered(), added);
+  };
+  const copy = event => {
+    look();
+    if (empty()) return;
+    event.preventDefault();
+    const [from, to] = ordered();
+    const part = blocks.slice(from[0], to[0] + 1).map((block, i) => cut(block, i ? 0 : from[1], from[0] + i === to[0] ? to[1] : undefined));
+    event.clipboardData.setData('text/html', markupOf(part));
+    event.clipboardData.setData('text/plain', part.map(block => block.text).join('\n'));
+    if (event.type === 'cut') replace(from, to, []);
+  };
+
+  const listeners = {
+    beforeinput: event => {
+      const type = event.inputType;
+      if (event.isComposing || type === 'insertCompositionText') return;
+      look();
+      const range = event.getTargetRanges()[0], tool = { historyUndo: 'undo', historyRedo: 'redo', formatBold: 'bold', formatItalic: 'italic', formatUnderline: 'underline', formatStrikeThrough: 'strike' }[type];
+      const [from, to] = range ? [placeOf(range.startContainer, range.startOffset), placeOf(range.endContainer, range.endOffset)] : ordered();
+      const text = event.data ?? event.dataTransfer?.getData('text/plain') ?? '';
+      // The browser edits inside a block by itself, which keeps its spelling help.
+      if (from[0] === to[0] && pending === null && (type === 'insertText' || type.startsWith('delete') && (from[1] !== to[1]))) return;
+      event.preventDefault();
+      if (tool) run(tool);
+      else if (type === 'insertParagraph') split(from, to);
+      else if (type === 'insertLineBreak') replace(from, to, [richBlock('p', '\n', pending ?? styleAt(from))], true);
+      else if (type.startsWith('insert') && text) replace(from, to, [richBlock('p', text, pending ?? styleAt(from))], true);
+      else if (type.startsWith('delete')) {
+        // At the start of a list item, quote, heading or code, this first makes it a paragraph.
+        if (type === 'deleteContentBackward' && empty() && !head[1] && blocks[head[0]].kind !== 'p') change(blocks.map((block, i) => i === head[0] ? glue('p', block) : block), head);
+        else if (from[0] !== to[0]) replace(from, to, []);
+      }
+    },
+    input: event => {
+      if (event.isComposing) return;
+      settle();
+    },
+    compositionstart: () => {
+      look();
+      composing = ordered()[0];
+    },
+    compositionend: () => {
+      const from = composing;
+      composing = null;
+      settle(from);
+    },
+    keydown: event => {
+      if (event.isComposing || !(event.ctrlKey || event.metaKey) || event.getModifierState('AltGraph')) return;
+      const key = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : event.code.replace(/^(Key|Digit)/, '').toLowerCase();
+      const tool = { b: 'bold', i: 'italic', u: 'underline', k: 'link', z: 'undo', y: 'redo', 'shift z': 'redo', 'shift s': 'strike', 'shift b': 'blockquote', 'shift 7': 'orderedList', 'shift 8': 'bulletList', 'alt 2': 'h2', 'alt 3': 'h3', 'alt c': 'codeBlock' }[(event.altKey ? 'alt ' : '') + (event.shiftKey ? 'shift ' : '') + key];
+      if (!tool) return;
+      event.preventDefault();
+      look();
+      run(tool);
+    },
+    copy, cut: copy,
+    paste: event => { event.preventDefault(); insert(event.clipboardData); },
+    dragstart: event => event.preventDefault(),
+    drop: event => {
+      event.preventDefault();
+      const spot = document.caretPositionFromPoint?.(event.clientX, event.clientY), range = spot ? null : document.caretRangeFromPoint?.(event.clientX, event.clientY);
+      if (spot || range) getSelection().collapse(spot ? spot.offsetNode : range.startContainer, spot ? spot.offset : range.startOffset);
+      insert(event.dataTransfer);
+    },
+    // A click sets the caret. It must not follow a link away from the form.
+    click: event => event.preventDefault(),
+  };
+  const settle = from => {
+    const whole = [...editor.children].every(child => child.matches('p, h2, h3, pre, ul, ol, blockquote')) && !editor.querySelector('div') && holders().length;
+    blocks = whole ? read() : blocksIn(editor);
+    if (!whole) draw();
+    look();
+    if (from && pending !== null) {
+      const style = pending;
+      return change(paint(from, head, () => style), head);
+    }
+    save(true);
+  };
+  for (const type in listeners) editor.addEventListener(type, listeners[type]);
+
+  // The selection event comes late, also after changes made here. Only a move ends the pending style.
+  const moved = () => {
+    if (!editor.isConnected) return document.removeEventListener('selectionchange', moved);
+    if (composing || !editor.contains(getSelection().anchorNode)) return;
+    const before = `${anchor} ${head}`;
+    look();
+    if (`${anchor} ${head}` !== before) { pending = null; typed = 0; }
+    show();
+  };
+  document.addEventListener('selectionchange', moved);
+
+  arrowKeys(bar);
+  bar.addEventListener('mousedown', event => event.preventDefault());
+  bar.addEventListener('click', event => { const tool = event.target.closest('button'); if (tool) run(tool.dataset.richTool); });
+  bar.hidden = false;
+  wrapper.querySelector('[data-rich-hint]').remove();
+  frame.removeAttribute('style');
+  frame.className = 'fi-fo-rich-editor-main';
+  standIn(native, make('div', { class: 'fi-fo-rich-editor-content fi-prose', 'data-box': true }, editor), editor, () => {
+    blocks = blocksIn(new DOMParser().parseFromString(native.value, 'text/html').body);
+    draw();
+    [anchor, head, pending, past, now, typed] = [[0, 0], [0, 0], null, [{ blocks, anchor: [0, 0], head: [0, 0] }], 0, 0];
+    show();
+  });
 }
 
 // ---------------------------------------------------------------- Files
@@ -958,7 +1461,7 @@ function rememberFocus(el) {
   return () => {
     const scope = all(document, '[data-table]')[index] || document.getElementById('main');
     const found = all(scope, native.tagName).find(node => key(node) === wanted);
-    const target = found?.classList.contains('ui-native') ? found.nextElementSibling.querySelector('button, input') : found || scope;
+    const target = found?.classList.contains('ui-native') ? found.nextElementSibling.querySelector('button, input, [contenteditable]') : found || scope;
     if (target === scope) scope.tabIndex = -1;
     target.focus({ preventScroll: true });
     if (target === found && typeof selectionStart === 'number') target.setSelectionRange(selectionStart, selectionEnd);
@@ -1273,6 +1776,10 @@ async function openDialog(trigger, url, options, giveUp) {
   try { fresh = await fetchPage(url, options); } catch { return giveUp(); } finally { trigger.removeAttribute('aria-busy'); }
   if (!trigger.isConnected) return;
   if (fresh.redirected) return finish(fresh, trigger);
+  showDialog(trigger, fresh);
+}
+
+function showDialog(trigger, fresh) {
   const dialog = make('dialog', {
     close: () => { closeTo(0); dialog.remove(); trigger.focus({ preventScroll: true }); },
     // Only a press that starts and ends beside the window counts.
@@ -1283,6 +1790,7 @@ async function openDialog(trigger, url, options, giveUp) {
   document.body.append(dialog);
   dialog.showModal();
   fillDialog(dialog, fresh);
+  return dialog;
 }
 
 function fillDialog(dialog, fresh) {
@@ -1782,6 +2290,7 @@ function upgrade(scope) {
   fresh('input[type=date], input[type=time], input[type=datetime-local]').forEach(upgradeDate);
   fresh('input[type=color]').forEach(upgradeColor);
   fresh('textarea[data-markdown]').forEach(upgradeMarkdown);
+  fresh('textarea[data-rich]').forEach(upgradeRich);
   fresh('[data-upload]').forEach(upgradeUpload);
   // The server stores which columns to hide. People expect to pick the ones to show.
   fresh('[data-column] > input[name]').forEach(input => {

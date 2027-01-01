@@ -114,6 +114,7 @@ priv fn task_resource() -> Resource {
             field("waiting_on", "Waiting on", "select").placeholder("Nobody"),
             field("position", "Position", "number").readonly(),
             field("hours", "Estimate", "number").range(0, 999).decimal(2).multiple_of("0.25").suffix("hours"),
+            field("details", "Details", "rich").placeholder("What does done look like?").limit(2000),
         ],
         columns: [
             column("name", "Task").searchable().sortable().limit(60).editable(),
@@ -357,6 +358,9 @@ pub fn demo_data() -> Vec<marrow.Write> {
             tasks += 1
             item.values.insert("position", "$tasks")
             item.values.insert("hours", "${2 + tasks * 5 % 11}")
+            if tasks == 2 {
+                item.values.insert("details", "<h3>Compare three sources</h3><p>The printed map is from <strong>2019</strong>. Check it against the <a href=\"/admin/projects/3\" rel=\"noreferrer\">project notes</a>.</p><ol><li>Load the survey data</li><li>Mark every climb over 50 metres</li><li>Ask a guide about the rest</li></ol>")
+            }
             // Tasks that need an answer from the client of their project.
             if tasks == 3 { item.values.insert("waiting_on", "4") }
             if tasks == 2 || tasks == 13 { item.values.insert("waiting_on", "3") }

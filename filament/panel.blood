@@ -105,6 +105,7 @@ pub fn Panel.schema(panel: Panel) -> marrow.Schema {
             if f.kind == "password" && !withheld.contains(f.name) { withheld.push(f.name.clone()) }
             let kind: marrow.Kind = .Text
             if f.multi() || f.kind == "tags" { kind = .List }
+            else if f.kind == "rich" { kind = .Html }
             else if r.parents.lookup(f.name) is .Some(parent) { kind = .Link(parent) }
             else if f.kind == "number" || f.kind == "range" { kind = .Number }
             else if f.kind == "toggle" || f.kind == "checkbox" { kind = .Boolean }

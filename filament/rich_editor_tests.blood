@@ -57,6 +57,10 @@ test "values written straight into the database are shown through the same gate"
         assert page.contains("fi-prose\"><h2>Plan &amp; cost</h2><p>go <strong>on</strong></p></div>") && !page.contains("evil()")
         let list = panel_body(served(mut app, s, "/admin/notes", false, []))
         assert list.contains("title=\"Plan &amp; cost\ngo on\">Plan &amp; c...") && !list.contains("evil()") && !list.contains("&lt;h2")
+        let found = run_tool(app, s, ToolCall { id: "call", name: "list_records", arguments: "{\"resource\":\"notes\",\"filters\":[{\"field\":\"body\",\"match\":\"contains\",\"value\":\"plan & COST\"}]}" }, 7, 100)?
+        assert found.text.contains("\"total\":1")
+        let tag = run_tool(app, s, ToolCall { id: "call", name: "list_records", arguments: "{\"resource\":\"notes\",\"filters\":[{\"field\":\"body\",\"match\":\"contains\",\"value\":\"strong\"}]}" }, 7, 100)?
+        assert tag.text.contains("\"total\":0")
         let edit = panel_body(served(mut app, s, "/admin/notes/1/edit", false, []))
         assert edit.contains("data-rich>&lt;h2&gt;Plan &amp;amp; cost&lt;/h2&gt;") && !edit.contains("evil()")
         let history = panel_body(served(mut app, s, "/admin/notes/1/history", false, []))
@@ -71,9 +75,9 @@ test "values written straight into the database are shown through the same gate"
 test "rich text that takes too long to read is refused whole and shown in part" {
     let long = "<p>"
     while long.len() <= 200000 { long.push("&lt;words ") }
-    let fields = [field("body", "Body", "rich")]
+    let fields = [field("body", "Body", "rich")].to_vec()
     let input: Map<str, str> = []
-    input.insert("body", long)
+    input.insert("body", long.clone())
     assert validate(fields, input).get("body")? == "Use less text or formatting."
     assert clean(fields, input).get("body")? == long
     let shown = rich_html(long)

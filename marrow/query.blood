@@ -181,6 +181,15 @@ priv fn Query.display_value(q: Query, c: Column) -> sql.Query {
         },
         // Drop the brackets and quotes of ["a","b"].
         .List => sql"replace(replace(replace($target, '[\"', ''), '\"]', ''), '\",\"', ', ')",
+        .Html => {
+            // This engine has no recursive query to skip any tag, so these are the ones that may be stored.
+            // A tag in the list separates words when a block, a line or a link address ends there.
+            let words = sql"coalesce($target, '')"
+            for tag in ["<br>", "</p>", "</li>", "</h2>", "</h3>", "</pre>", "<a href=\"", "\" rel=\"noreferrer\">", "\" rel=\"noreferrer\" target=\"_blank\">"] { words = sql"replace($words, $tag, ' ')" }
+            for tag in ["<p>", "<h2>", "<h3>", "<ul>", "</ul>", "<ol>", "</ol>", "<li>", "<blockquote>", "</blockquote>", "<pre>", "<code>", "</code>", "<strong>", "</strong>", "<em>", "</em>", "<u>", "</u>", "<s>", "</s>", "</a>"] { words = sql"replace($words, $tag, '')" }
+            for (code, letter) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")] { words = sql"replace($words, $code, $letter)" }
+            words
+        },
         _ => {
             if c.labels.is_empty() { return target }
             let cases = sql"case $target"

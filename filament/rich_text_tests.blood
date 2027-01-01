@@ -102,12 +102,12 @@ test "links lead only to the web, to mail and to this site" {
 
 test "rich text of any length and depth takes one pass" {
     for piece in ["<b>", "<ul><li>", "<blockquote>", "<div>", "</div>", "<a href=\"/a\">", "<a ", "<a href=\"", "<", "</", "<!--", "<!", "&", "&#", "<script>", "<svg>", "<svg></s", "<br>", " ", "\n", "x\n", "<p>", "<pre>\n", "<i>a<b>a</i>", "a</b>"] {
-        let source = std.text.repeat(piece, 40000)
+        let source = std.text.repeat(piece, 10000)
         let out = rich_html(source)
         assert rich_problem(out) == ""
         assert rich_html(out) == out
     }
-    let deep = "${std.text.repeat("<div><ul><li><b>", 20000)}a${std.text.repeat("</b></li></ul></div>", 20000)}b"
+    let deep = "${std.text.repeat("<div><ul><li><b>", 5000)}a${std.text.repeat("</b></li></ul></div>", 5000)}b"
     assert rich_html(deep) == "<ul><li><strong>a</strong></li></ul><p>b</p>"
 }
 

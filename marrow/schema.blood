@@ -20,6 +20,8 @@ pub enum Kind {
     Boolean,
     /// Several strings, kept as a JSON array.
     List,
+    /// Formatted text as HTML, searched by its words and link addresses. Only the tags that `display_value` lists are left out.
+    Html,
     /// The ID of a record in this table.
     Link(str),
 }
@@ -186,7 +188,7 @@ priv fn value_for(c: Column, text: str) -> sql.Val fails { Error } {
     }
     if text.is_empty() { return .Null }
     match c.kind {
-        .Text | .List | .Boolean => .Text(text.clone()),
+        .Text | .Html | .List | .Boolean => .Text(text.clone()),
         .Link(_) => .Int(std.num.parse_i64(text) ?? { fail .Invalid }),
         .Number => {
             if (try std.num.parse_i64(text)).ok() is .Some(n) { return .Int(n) }
@@ -217,7 +219,7 @@ pub fn Schema.create_tables(s: Schema) needs { sql.Db } fails { std.sys.IoError 
             let parts: Vec<str> = ["id integer primary key autoincrement", "revision integer not null default 1", "created_at text", "updated_at text", "deleted_at text"]
             for c in m.columns {
                 let (kind, rest) = match c.kind {
-                    .Text | .List => ("text", ""),
+                    .Text | .Html | .List => ("text", ""),
                     .Number => ("numeric", ""),
                     .Boolean => ("integer", " not null default 0"),
                     .Link(parent) => ("integer", " references \"$parent\"(id)"),

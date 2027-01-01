@@ -129,7 +129,7 @@ Resources, with the fields of each:
                 for child in f.children { names.push("${child.name} (${child.kind})") }
                 out.push("a JSON list of objects with the texts ${std.text.join(names, ", ")}")
             } else {
-                out.push(if f.kind == "toggle" || f.kind == "checkbox" { "yes or no" } else if f.multi() || f.kind == "tags" { "several, separated by commas" } else { f.kind.clone() })
+                out.push(if f.kind == "toggle" || f.kind == "checkbox" { "yes or no" } else if f.multi() || f.kind == "tags" { "several, separated by commas" } else if f.kind == "rich" { "formatted text as HTML with only p, h2, h3, strong, em, u, s, a, ul, ol, li, blockquote, pre, code and br" } else { f.kind.clone() })
             }
             if !f.choices.is_empty() {
                 let labels: Vec<str> = []
@@ -305,10 +305,10 @@ priv fn plan_change(app: Application, r: Resource, s: Session, row: marrow.Recor
     .Ok((input, changes))
 }
 
-// Markdown is shown as it was written, so nothing in it can hide.
+// Markdown and rich text are shown as they were written, so nothing in them can hide.
 priv fn change_html(f: Field, value: str) -> str {
     if !disclosed(f) { return "<em>Not shown</em>" }
-    if f.kind == "markdown" && !value.is_empty() { return "<div class=\"fi-in-text fi-in-text-item fi-size-sm\" style=\"white-space: pre-line\">${esc(value)}</div>" }
+    if (f.kind == "markdown" || f.kind == "rich") && !value.is_empty() { return "<div class=\"fi-in-text fi-in-text-item fi-size-sm\" style=\"white-space: pre-line\">${esc(value)}</div>" }
     entry_text(f, value)
 }
 

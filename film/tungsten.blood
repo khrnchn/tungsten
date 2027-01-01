@@ -1,4 +1,5 @@
 /// Tungsten. A filament lights up, becomes the logo and opens the admin panel.
+/// CUT=cinema opens and ends on pictures of a bulb. Without it the coil is drawn.
 /// Stage coordinates: 960 x 540 points. The pictures come from shots.cjs.
 /// The music runs at 112.5 beats a minute, so a beat is 32 frames and a bar 2133 ms. Cuts and clicks sit on beats.
 namespace bloodshot.tungsten
@@ -11,11 +12,14 @@ priv const PANEL_CLICKS: [u64; 4] = [11733, 13333, 17067, 19200]
 priv const LIVE_CLICK: u64 = 22933
 priv const LIVE_CHANGE: u64 = 23467
 
-priv const VOID: ui.Color = ui.Color.srgb(9u8, 7u8, 6u8, 1.0)
+priv const VOID: ui.Color = ui.Color.srgb(9u8, 6u8, 6u8, 1.0)
 priv const COLD: ui.Color = ui.Color.srgb(58u8, 50u8, 46u8, 1.0)
 priv const RED: ui.Color = ui.Color.srgb(196u8, 34u8, 16u8, 1.0)
 priv const ORANGE: ui.Color = ui.Color.srgb(255u8, 122u8, 40u8, 1.0)
 priv const HOT: ui.Color = ui.Color.srgb(255u8, 226u8, 178u8, 1.0)
+// Light from the blood red of the logo, and the same red as a line on the panel.
+priv const BLOOD: ui.Color = ui.Color.srgb(214u8, 10u8, 18u8, 1.0)
+priv const ACCENT: ui.Color = ui.Color.srgb(229u8, 22u8, 42u8, 1.0)
 priv const PAPER: ui.Color = ui.Color.srgb(250u8, 244u8, 236u8, 1.0)
 priv const SOFT: ui.Color = ui.Color.srgb(196u8, 184u8, 174u8, 1.0)
 priv const EDGE: ui.Color = ui.Color.srgb(62u8, 56u8, 54u8, 1.0)
@@ -32,6 +36,15 @@ priv const EDITOR_BEFORE: u32 = 9u32
 priv const EDITOR_AFTER: u32 = 10u32
 priv const VIEWER_BEFORE: u32 = 11u32
 priv const VIEWER_AFTER: u32 = 12u32
+priv const COLD_BULB: u32 = 13u32
+priv const LIT_BULB: u32 = 14u32
+priv const END_BULB: u32 = 15u32
+
+// The coil in opening-lit.png is a chain of 26 ovals. Where they touch, in pixels of that picture.
+priv const JOINTS: [f32; 27] = [
+    280.0, 325.0, 378.0, 430.0, 482.0, 535.0, 587.0, 641.0, 693.0, 746.0, 800.0, 853.0, 908.0, 963.0,
+    1016.0, 1071.0, 1127.0, 1180.0, 1233.0, 1285.0, 1338.0, 1391.0, 1444.0, 1495.0, 1546.0, 1595.0, 1638.0,
+]
 
 // The page as the browser laid it out, in its own pixels.
 priv const PAGE_W: f32 = 1360.0
@@ -62,10 +75,9 @@ priv struct Outline {
 pub struct Tungsten {
     priv outlines: Vec<Outline>
     priv captions: Vec<f32>
-    priv title: f32
-    priv line: f32
-    priv unofficial: f32
-    priv address: f32
+    priv cinema: bool
+    // The widths of the lines on the end card.
+    priv lines: [f32; 4]
 }
 
 /// Progress of a move that starts and ends at rest, from 0 to 1.
@@ -75,59 +87,84 @@ priv fn glide(t: u64, from_ms: u64, len_ms: u64) -> f32 {
 
 priv fn mix(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
 
-priv fn heat_color(h: f32) -> ui.Color {
+/// The color of hot metal. The end card heats up through the red of the logo and not through orange.
+priv fn heat_color(h: f32, middle: ui.Color) -> ui.Color {
     if h < 0.35 { return bloodshot.mix_color(COLD, RED, h / 0.35) }
-    if h < 0.7 { return bloodshot.mix_color(RED, ORANGE, (h - 0.35) / 0.35) }
-    bloodshot.mix_color(ORANGE, HOT, ui.clamp01((h - 0.7) / 0.3))
+    if h < 0.7 { return bloodshot.mix_color(RED, middle, (h - 0.35) / 0.35) }
+    bloodshot.mix_color(middle, HOT, ui.clamp01((h - 0.7) / 0.3))
 }
 
 @derive(Copy)
 priv struct Wire {
-    x: f32
-    y: f32
-    width: f32
-    radius: f32
-    turns: f32
-    stroke: f32
+    x: f32 = 480.0
+    y: f32 = 262.0
+    width: f32 = 600.0
+    radius: f32 = 30.0
+    stroke: f32 = 2.2
+    // The coil of the picture, in place of the drawn one.
+    ovals: bool = false
+    // How far the camera has moved in on the picture.
+    zoom: f32 = 1.0
     // 0 is a coil, 1 the outlines of the logo.
     shape: f32 = 0.0
-    heat: f32 = 0.0
-    alpha: f32 = 1.0
+    heat: f32 = 1.0
+    // 0 glows orange, 1 blood red.
+    red: f32 = 0.0
+    glow: f32
+    alpha: f32
 }
 
 /// The coil and the logo are the same strokes. Each outline runs along its part of the wire and back.
 priv fn draw_wire(rig: Tungsten, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, w: Wire) {
     if w.alpha < 0.004 { return }
     stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: w.alpha })
+    let middle = bloodshot.mix_color(ORANGE, ACCENT, w.red)
     let sk = bloodshot.Sketch.new()
     let part: u64 = 0
     for o in rig.outlines {
         let n = o.points.len()
+        let first = (o.from * 26.0 + 0.5).to_u64()
+        let final = (o.to * 26.0 + 0.5).to_u64()
         let last = ui.canvas.Pt.new(0.0, 0.0)
         for i in 0..n + 1 {
             let f = i.to_f32() / n.to_f32()
-            let along = mix(o.from, o.to, if f < 0.5 { f * 2.0 } else { 2.0 - f * 2.0 })
-            let turn = along * w.turns * 2.0 * std.f32.PI
+            let there = if f < 0.5 { f * 2.0 } else { 2.0 - f * 2.0 }
+            let along = mix(o.from, o.to, there)
+            let turn = along * 27.0 * 2.0 * std.f32.PI
             let p = o.points[i % n]
             // The coil pulls straight and then opens into letters, from left to right.
             let turned = ui.clamp01(w.shape * 1.5 - along * 0.5)
-            let radius = w.radius * (1.0 - bloodshot.ease_at(bloodshot.Ease.CubicInOut, ui.clamp01(turned / 0.6)))
+            let tall = 1.0 - bloodshot.ease_at(bloodshot.Ease.CubicInOut, ui.clamp01(turned / 0.6))
             let open = bloodshot.ease_at(bloodshot.Ease.CubicInOut, ui.clamp01((turned - 0.4) / 0.6))
-            let coil_x = (along - 0.5) * w.width + std.f32.sin(turn) * radius * 0.42
-            let coil_y = std.f32.cos(turn) * radius
+            let (coil_x, coil_y): (f32, f32) = if w.ovals {
+                // Along the top of the ovals and back along the bottom.
+                let at_oval = mix(first.to_f32(), final.to_f32(), there)
+                // The point nearest to a joint moves onto it, or the ovals would not touch.
+                let joint = std.f32.floor(at_oval + 0.5)
+                if (at_oval - joint).abs() * n.to_f32() <= (final - first).to_f32() { at_oval = joint }
+                let oval = std.num.min<u64>(at_oval.to_u64(), 25)
+                let angle = (at_oval - oval.to_f32()) * std.f32.PI
+                let x = mix(JOINTS[oval], JOINTS[oval + 1], 0.5 - 0.5 * std.f32.cos(angle)) * 0.5
+                let y = 267.0 + std.f32.sin(angle) * tall * (if f < 0.5 { -39.5 } else { 39.5 })
+                (480.0 + (x - 480.0) * w.zoom, 270.0 + (y - 270.0) * w.zoom)
+            } else {
+                let radius = w.radius * tall
+                (w.x + (along - 0.5) * w.width + std.f32.sin(turn) * radius * 0.42, w.y + std.f32.cos(turn) * radius)
+            }
             let at = ui.canvas.Pt.new(
-                w.x + mix(coil_x, (p.x - 0.5) * w.width, open),
-                w.y + mix(coil_y, (p.y - 0.17) * w.width, open),
+                mix(coil_x, w.x + (p.x - 0.5) * w.width, open),
+                mix(coil_y, w.y + (p.y - 0.17) * w.width, open),
             )
             if i > 0 {
                 // The current warms the middle first. The far side of each turn is dimmer.
-                let local = ui.clamp01(w.heat * 1.7 - (along - 0.5).abs() * 1.4)
-                let far = mix(0.72 + 0.28 * std.f32.sin(turn), 1.0, open)
-                let ink = heat_color(local * far)
+                let local = if w.ovals { w.heat } else { ui.clamp01(w.heat * 1.7 - (along - 0.5).abs() * 1.4) }
+                let far = if w.ovals { 1.0 } else { mix(0.72 + 0.28 * std.f32.sin(turn), 1.0, open) }
+                let ink = heat_color(local * far, middle)
                 // A little overlap hides the joints.
                 let reach = 0.3 / std.num.max<f32>(ui.canvas.Pt.dist(last, at), 0.3)
                 let end = ui.canvas.Pt.new(at.x + (at.x - last.x) * reach, at.y + (at.y - last.y) * reach)
-                sk.line(last, end, ui.canvas.StrokeStyle { width: w.stroke, ink })
+                let width = if w.ovals { mix(3.4, w.stroke, open) } else { w.stroke }
+                sk.line(last, end, ui.canvas.StrokeStyle { width, ink })
             }
             last = at
             if sk.n == 250 {
@@ -138,13 +175,29 @@ priv fn draw_wire(rig: Tungsten, mut stage: bloodshot.Stage, mut v: ui.View<bloo
         }
     }
     v.canvas("$key$part", ui.Size { w: 960.0, h: 540.0 }, { mut c, _ => let _ = bloodshot.paint_sketch(sk, mut c) })
-    let glow = ui.clamp01(w.heat * 1.3 - 0.2)
-    if glow > 0.0 {
+    if w.glow > 0.0 {
         stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow {
-            threshold: 0.12, knee: 0.12, tint: ui.Color.srgb(255u8, 138u8, 58u8, 1.0)
-            radius_px: 230.0, decay: 0.35, intensity: 1.5 * glow
+            threshold: 0.12, knee: 0.12, tint: bloodshot.mix_color(ui.Color.srgb(255u8, 138u8, 58u8, 1.0), BLOOD, w.red)
+            radius_px: 230.0, decay: 0.35, intensity: w.glow
         }))
     }
+    // The coil is filled with light, as in the picture, until it opens.
+    let inside = if w.ovals { 1.3 * (w.glow / 1.5) * (1.0 - ui.clamp01(w.shape * 1.4)) } else { 0.0 }
+    if inside > 0.0 {
+        stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow {
+            threshold: 0.12, knee: 0.12, tint: ui.Color.srgb(255u8, 84u8, 8u8, 1.0), radius_px: 70.0, intensity: inside
+        }))
+    }
+    stage.layer_end(v)
+}
+
+/// A picture that fills the frame, scaled around a point of the stage.
+priv fn full_picture(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, slot: u32, zoom: f32, x: f32, y: f32, alpha: f32) {
+    if alpha < 0.004 { return }
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { sx: zoom, sy: zoom, anchor_x: x, anchor_y: y, opacity: alpha })
+    stage.bleed_begin(v)
+    stage.image(slot, ui.Rect.new(0.0, 0.0, 960.0, 540.0), 1.0)
+    stage.bleed_end(v)
     stage.layer_end(v)
 }
 
@@ -178,7 +231,7 @@ priv fn cursor(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>,
         down += bloodshot.ramp(t, bloodshot.ms(click - 90), bloodshot.ms(90)) - bloodshot.ramp(t, bloodshot.ms(click), bloodshot.ms(160))
     }
     let sk = bloodshot.Sketch.new()
-    bloodshot.draw_cursor(mut sk, .Arrow, bloodshot.CursorSpec { x: at.x, y: at.y, scale: 1.15, click_down: down, ripple_progress: ripple, ripple_color: ORANGE, alpha })
+    bloodshot.draw_cursor(mut sk, .Arrow, bloodshot.CursorSpec { x: at.x, y: at.y, scale: 1.15, click_down: down, ripple_progress: ripple, ripple_color: ACCENT, alpha })
     stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
     v.canvas(key, ui.Size { w: 960.0, h: 540.0 }, { mut c, _ => let _ = bloodshot.paint_sketch(sk, mut c) })
     stage.layer_end(v)
@@ -263,8 +316,8 @@ priv fn draw_live_scene(t: u64, mut stage: bloodshot.Stage, mut v: ui.View<blood
     if mark > 0.004 {
         stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: mark })
         let row = ui.Rect.new(492.0 + 17.0 * s, 24.0 + 475.5 * s, 666.0 * s, 79.0 * s)
-        let _ = bloodshot.draw_panel(mut v, "mark", row, bloodshot.PanelSpec { radius: 4.0, border: ORANGE, border_w: 1.5 })
-        stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow { threshold: 0.1, knee: 0.1, tint: ORANGE, radius_px: 40.0, intensity: 1.0 }))
+        let _ = bloodshot.draw_panel(mut v, "mark", row, bloodshot.PanelSpec { radius: 4.0, border: ACCENT, border_w: 1.5 })
+        stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow { threshold: 0.1, knee: 0.1, tint: BLOOD, radius_px: 40.0, intensity: 1.0 }))
         stage.layer_end(v)
     }
     let go = glide(t, 21950, 850)
@@ -277,22 +330,39 @@ impl bloodshot.Painter for Tungsten {
         let t = sample.t_ns
         let root = v.style(ui.Style { bg: .Some(VOID) })
         v.stack("root", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            // Dark gradients at both ends need more grain than the panel, or they show steps.
+            let dark = 1.0 - glide(t, 6000, 700) + glide(t, 25150, 500)
             stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
-                ambient_rgb: ui.Color.srgb(26u8, 17u8, 13u8, 1.0), ambient_strength: 1.0, ambient_v: 0.45, ambient_radius: 0.8
-                vignette: 0.12, grain: 0.008
+                ambient_rgb: ui.Color.srgb(26u8, 14u8, 14u8, 1.0), ambient_strength: 1.0, ambient_v: 0.45, ambient_radius: 0.8
+                vignette: 0.12, grain: 0.008 + 0.016 * dark
             }.with_grain_frame(sample.frame, 0))
 
             let away = 1.0 - glide(t, 5900, 467)
             let filled = glide(t, 3800, 667)
-            draw_wire(rig, mut stage, mut v, "wire", Wire {
-                x: 480.0, y: 262.0, width: 600.0, radius: 30.0, turns: 27.0, stroke: 2.2
-                shape: bloodshot.ramp(t, bloodshot.ms(2300), bloodshot.ms(1700)), heat: glide(t, 500, 1700), alpha: glide(t, 0, 500) * (1.0 - filled)
-            })
+            // The metal turns blood red with the hit.
+            let red = glide(t, LIT - 120, 240)
+            if rig.cinema {
+                // The drawn coil appears on the wire of the picture, then the picture goes and the coil moves.
+                let zoom = 1.0 + 0.045 * bloodshot.ramp(t, 0, bloodshot.ms(3900))
+                let bulb = glide(t, 0, 700) * (1.0 - glide(t, 3080, 370))
+                full_picture(mut stage, v, COLD_BULB, zoom, 480.0, 270.0, if t < bloodshot.ms(2950) { bulb } else { 0.0 })
+                full_picture(mut stage, v, LIT_BULB, zoom, 480.0, 270.0, bulb * glide(t, 1650, 1300))
+                draw_wire(rig, mut stage, mut v, "wire", Wire {
+                    ovals: true, zoom, red, glow: 1.5 - 1.35 * bulb
+                    shape: bloodshot.ramp(t, bloodshot.ms(3330), bloodshot.ms(790)), alpha: glide(t, 2900, 180) * (1.0 - filled)
+                })
+            } else {
+                let heat = glide(t, 500, 1700)
+                draw_wire(rig, mut stage, mut v, "wire", Wire {
+                    heat, red, glow: 1.5 * ui.clamp01(heat * 1.3 - 0.2)
+                    shape: bloodshot.ramp(t, bloodshot.ms(2300), bloodshot.ms(1700)), alpha: glide(t, 0, 500) * (1.0 - filled)
+                })
+            }
             if filled * away > 0.004 {
                 stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: filled * away })
                 stage.image(LOGO, ui.Rect.new(180.0, 262.0 - 0.17 * 600.0, 600.0, 600.0 * 490.0 / 1320.0), 1.0)
                 let ember = 1.0 - glide(t, LIT, 1100)
-                stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow { threshold: 0.05, knee: 0.05, tint: ORANGE, radius_px: 160.0, intensity: 0.25 + 1.2 * ember }))
+                stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow { threshold: 0.05, knee: 0.05, tint: bloodshot.mix_color(ORANGE, BLOOD, red), radius_px: 160.0, intensity: 0.25 + 1.2 * ember }))
                 stage.layer_end(v)
             }
 
@@ -308,21 +378,29 @@ impl bloodshot.Painter for Tungsten {
                 stage.layer_end(v)
             }
 
-            draw_wire(rig, mut stage, mut v, "ember", Wire {
-                x: 480.0, y: 160.0, width: 210.0, radius: 13.0, turns: 27.0, stroke: 1.2
-                heat: glide(t, 25700, 1300), alpha: glide(t, 25600, 500)
-            })
-            let lines: [(str, str, f32, f32, f32, u8, ui.Color, u64); 4] = [
-                ("title", "Tungsten.", rig.title, 212.0, 68.0, ui.FACE_SEMIBOLD, PAPER, 25867),
-                ("line", "FilamentPHP, ported to Blood.", rig.line, 304.0, 27.0, ui.FACE_REGULAR, PAPER, 26400),
-                ("unofficial", "An unofficial fan port, made for fun.", rig.unofficial, 346.0, 19.0, ui.FACE_REGULAR, PAPER, 26667),
-                ("address", "github.com/khrnchn/tungsten", rig.address, 400.0, 18.0, ui.FACE_MEDIUM, SOFT, 27200),
+            // Beside the bulb the text stands on the left. Under the drawn coil it is centred.
+            let tops: [f32; 4] = if rig.cinema { [142.0, 252.0, 294.0, 358.0] } else { [212.0, 304.0, 346.0, 400.0] }
+            if rig.cinema {
+                full_picture(mut stage, v, END_BULB, 1.0 + 0.035 * bloodshot.ramp(t, bloodshot.ms(25600), bloodshot.ms(4400)), 774.0, 228.0, glide(t, 25600, 700))
+            } else {
+                let heat = glide(t, 25700, 1300)
+                draw_wire(rig, mut stage, mut v, "ember", Wire {
+                    y: 160.0, width: 210.0, radius: 13.0, stroke: 1.2
+                    heat, red: 1.0, glow: 1.5 * ui.clamp01(heat * 1.3 - 0.2), alpha: glide(t, 25600, 500)
+                })
+            }
+            let lines: [(str, str, f32, u8, ui.Color, u64); 4] = [
+                ("title", "Tungsten.", if rig.cinema { 84.0 } else { 68.0 }, ui.FACE_SEMIBOLD, PAPER, 25867),
+                ("line", "FilamentPHP, ported to Blood.", 27.0, ui.FACE_REGULAR, PAPER, 26400),
+                ("unofficial", "An unofficial fan port, made for fun.", 19.0, ui.FACE_REGULAR, PAPER, 26667),
+                ("address", "github.com/khrnchn/tungsten", 18.0, ui.FACE_MEDIUM, SOFT, 27200),
             ]
-            for (key, text, width, y, size, face, ink, from) in lines {
+            for i in 0..4 {
+                let (key, text, size, face, ink, from) = lines[i]
                 let a = glide(t, from, 650)
                 if a < 0.004 { continue }
                 stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: a, ty: 8.0 * (1.0 - a) })
-                bloodshot.draw_text(mut v, mut stage, key, text, bloodshot.TextSpec { x: 480.0 - width * 0.5, y, size_pt: size, face, ink })
+                bloodshot.draw_text(mut v, mut stage, key, text, bloodshot.TextSpec { x: if rig.cinema { 84.0 } else { 480.0 - rig.lines[i] * 0.5 }, y: tops[i], size_pt: size, face, ink })
                 stage.layer_end(v)
             }
         }
@@ -554,6 +632,12 @@ priv fn build_scene() -> bloodshot.Scene<Tungsten> needs { std.sys.Fs, std.sys.E
         (TYPED, "typed"), (ANSWER, "answer"), (EDITOR_BEFORE, "editor-before"), (EDITOR_AFTER, "editor-after"),
         (VIEWER_BEFORE, "viewer-before"), (VIEWER_AFTER, "viewer-after"),
     ] { images.push(bloodshot.ImageSpec { slot, path: "$SHOTS/$name.png" }) }
+    let cinema = std.sys.Env.var("CUT") is .Some(cut) && cut == "cinema"
+    if cinema {
+        for (slot, name) in [(COLD_BULB, "opening-cold"), (LIT_BULB, "opening-lit"), (END_BULB, "end-card")] {
+            images.push(bloodshot.ImageSpec { slot, path: "$SHOTS/$name.jpg" })
+        }
+    }
 
     let wav = "target/tungsten-music.wav"
     let calm = std.sys.Env.var("MUSIC") is .Some(name) && name == "b"
@@ -573,11 +657,13 @@ priv fn build_scene() -> bloodshot.Scene<Tungsten> needs { std.sys.Fs, std.sys.E
         title: "Tungsten", duration_ns: bloodshot.ms(LENGTH_MS), tl: seq.compile_timeline()?
         spec: bloodshot.CanvasSpec { deep: true, ..bloodshot.CanvasSpec.hd1080p60() }
         rig: Tungsten {
-            outlines, captions
-            title: bloodshot.exact_advance("Tungsten.", 68.0, ui.FACE_SEMIBOLD)
-            line: bloodshot.exact_advance("FilamentPHP, ported to Blood.", 27.0, ui.FACE_REGULAR)
-            unofficial: bloodshot.exact_advance("An unofficial fan port, made for fun.", 19.0, ui.FACE_REGULAR)
-            address: bloodshot.exact_advance("github.com/khrnchn/tungsten", 18.0, ui.FACE_MEDIUM)
+            outlines, captions, cinema
+            lines: [
+                bloodshot.exact_advance("Tungsten.", 68.0, ui.FACE_SEMIBOLD)
+                bloodshot.exact_advance("FilamentPHP, ported to Blood.", 27.0, ui.FACE_REGULAR)
+                bloodshot.exact_advance("An unofficial fan port, made for fun.", 19.0, ui.FACE_REGULAR)
+                bloodshot.exact_advance("github.com/khrnchn/tungsten", 18.0, ui.FACE_MEDIUM)
+            ]
         }
         images, audio: [bloodshot.AudioClip.single(wav)], auto_glide: true
     }

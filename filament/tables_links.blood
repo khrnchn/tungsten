@@ -59,6 +59,8 @@ priv fn column_address(r: Resource, s: Session, fields: Vec<Field>, c: Column, r
         if !(name is "id" | "revision") {
             let listed = r.columns.any { other => other.name == name || other.detail_key == name }
             if !listed && !opened { return "" }
+            // A field that this person may not know is not among them.
+            if !(name is "created_at" | "updated_at") && !fields.any({ f => f.name == name }) { return "" }
             for f in fields {
                 if f.name != name { continue }
                 if (f.linked && !f.choices.contains(value)) || (!listed && !field_active(f, state)) { return "" }

@@ -15,6 +15,9 @@ pub struct FilterValues {
     pub until: str = ""
     pub pick: str = ""
     pub error: str = ""
+    /// What the charts with a select of their own show, by the name of its parameter.
+    pub charts: Map<str,str> = []
+    pub path: str = ""
 }
 
 /// The calendar day of a stored date, or of a date and time.
@@ -52,7 +55,9 @@ priv fn filter_html(form: DashboardFilter, f: FilterValues, path: str) -> str {
     if !f.error.is_empty() {
         out.push("<div role=\"alert\" class=\"fi-callout fi-color fi-color-danger\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><h4 class=\"fi-callout-heading\">Filter not applied.</h4><p class=\"fi-callout-description\">${esc(f.error)}</p></div></div></div>")
     }
-    out.push("<form class=\"fi-sc-form\" method=\"get\" action=\"$path\" aria-label=\"Filters\" data-filter><section class=\"fi-section\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><div class=\"fi-sc fi-sc-has-gap fi-grid lg:fi-grid-cols\" style=\"--cols-default:repeat(1,minmax(0,1fr));--cols-lg:repeat(${if form.options.is_empty() { "2" } else { "3" }},minmax(0,1fr))\">")
+    let charts = ""
+    for name in f.charts.keys_view() { charts.push(hidden(name, f.charts.get(name) ?? "")) }
+    out.push("<form class=\"fi-sc-form\" method=\"get\" action=\"$path\" aria-label=\"Filters\" data-filter=\"\">$charts<section class=\"fi-section\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><div class=\"fi-sc fi-sc-has-gap fi-grid lg:fi-grid-cols\" style=\"--cols-default:repeat(1,minmax(0,1fr));--cols-lg:repeat(${if form.options.is_empty() { "2" } else { "3" }},minmax(0,1fr))\">")
     for day in [("from", f.from.clone()), ("until", f.until.clone())] {
         let (name, value) = day
         out.push("<div class=\"fi-grid-col\" style=\"--col-span-default:span 1/span 1\"><div class=\"fi-fo-field\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\"><label for=\"filter-$name\" class=\"fi-fo-field-label\"><span class=\"fi-fo-field-label-content\">${esc(form.date_label)} $name</span></label></div></div><div class=\"fi-fo-field-content-col\"><div class=\"fi-input-wrp fi-fo-date-time-picker\"><div class=\"fi-input-wrp-content-ctn\"><input id=\"filter-$name\" type=\"date\" name=\"$name\" class=\"fi-input\" value=\"${esc(value)}\"></div></div></div></div></div>")
@@ -74,9 +79,14 @@ priv fn filter_html(form: DashboardFilter, f: FilterValues, path: str) -> str {
 // The filter form and widgets of one page, over the records this user may see.
 priv fn widget_area(app: Application, s: Session, items: Vec<Widget>, form: Option<DashboardFilter>, path: str, params: Map<str,str>)
     -> str needs { sql.Db } fails { marrow.Error } {
-    let .Some(f) = form else { return widgets(app, s, items, FilterValues {})? }
-    let applied = filter_values(f, params)
+    let applied = if form is .Some(f) { filter_values(f, params) } else { FilterValues {} }
+    applied.path = path.clone()
+    for i in 0..items.len() {
+        let value = params.get("filter_$i") ?? ""
+        if !items[i].choice_key.is_empty() && !value.is_empty() { applied.charts.insert("filter_$i", value) }
+    }
     let content = widgets(app, s, items, applied)?
+    let .Some(f) = form else { return content }
     if content.is_empty() { return content }
     "${filter_html(f, applied, path)}$content"
 }

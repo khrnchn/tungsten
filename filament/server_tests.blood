@@ -392,3 +392,60 @@ test "a request that finds the provider queue full waits for the next page" {
         assert state.with { mut run => run.app.assistant.jobs.is_empty() }
     }
 }
+
+test "the panel serves its own logo and stylesheet under the strict policy" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        let plain = exchange(state, "GET", "/login", "", "")
+        assert plain.body.contains("<div class=\"fi-logo\">Journal &lt;&amp;&gt;</div>") && !plain.body.contains("/theme.css") && !plain.body.contains("/logo")
+        for path in ["/logo", "/logo-dark", "/theme.css"] { assert exchange(state, "GET", path, "", "").status == 404 }
+        let mark = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+        state.with { mut run =>
+            run.app.panel.brand_logo = std.bytes.of_str(mark)
+            run.app.panel.dark_brand_logo = [137, 80, 78, 71, 13, 10, 26, 10, 0]
+            run.app.panel.brand_logo_height = "2rem"
+            run.app.panel.theme_css = ".fi-logo{opacity:.9}</style>"
+            assert run.app.panel.valid()
+        }
+        let page = exchange(state, "GET", "/login", "", "").body
+        assert page.contains("class=\"fi-logo fi-logo-light\" src=\"/logo\" alt=\"Journal &lt;&amp;&gt; logo\" style=\"height: 2rem\"") && page.contains("fi-logo-dark\" src=\"/logo-dark\"")
+        assert page.contains("<link rel=\"stylesheet\" href=\"/theme.css\"></head>") && !page.contains("opacity:.9")
+        assert exchange(state, "GET", "/logo", "", "").body == mark && exchange(state, "GET", "/theme.css", "", "").body.contains("opacity:.9")
+        for path in ["/logo", "/logo-dark", "/theme.css"] {
+            let reply = fetch_as(state, path, "")
+            assert reply.status == 200 && (reply.header("Content-Security-Policy") ?? "").contains("default-src 'none'")
+            assert (reply.header("Content-Type") ?? "") == (match path { "/logo" => "image/svg+xml", "/logo-dark" => "image/png", _ => "text/css; charset=utf-8" })
+            assert fetch_as(state, path, reply.header("ETag") ?? "").status == 304
+        }
+        state.with { mut run =>
+            let p = run.app.panel.clone()
+            p.brand_logo = std.bytes.of_str("<html>")
+            assert !p.valid()
+            p = run.app.panel.clone()
+            p.brand_logo = []
+            assert !p.valid()
+            for height in ["", "auto", "1rem;color:red", "2rem\"", "-1rem"] {
+                p = run.app.panel.clone()
+                p.brand_logo_height = height.clone()
+                assert !p.valid()
+            }
+        }
+    }
+}
+
+test "a narrow sidebar is remembered by its cookie and only where the panel offers it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        let small = "$me; filament_sidebar=collapsed"
+        let off = exchange(state, "GET", "/admin", small, "").body
+        assert !off.contains("data-collapse-sidebar>") && !off.contains(" fi-body-has-sidebar-collapsible-on-desktop\"")
+        state.with { mut run => run.app.panel.collapsible_sidebar = true }
+        let wide = exchange(state, "GET", "/admin", me, "").body
+        assert wide.contains("aria-label=\"Collapse sidebar\" aria-controls=\"fi-main-sidebar\" aria-expanded=\"true\" data-collapse-sidebar>") && !wide.contains(" fi-body-has-sidebar-collapsible-on-desktop\"")
+        let narrow = exchange(state, "GET", "/admin", small, "").body
+        assert narrow.contains("aria-label=\"Expand sidebar\"") && narrow.contains(" fi-body-has-sidebar-collapsible-on-desktop\"")
+    }
+}

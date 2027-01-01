@@ -212,7 +212,7 @@ document.addEventListener('keydown', event => {
 // while it stays a child of its control, where Filament's styles look for it.
 function popover(anchor, trigger, panel, closed) {
   const place = event => {
-    if (event && panel.contains(event.target)) return;
+    if (event?.type === "scroll" && panel.contains(event.target)) return;
     const box = (anchor.closest('.fi-input-wrp') || anchor).getBoundingClientRect();
     const list = panel.matches('.fi-dropdown-panel'), gap = list ? 4 : 8;
     if (box.bottom < 0 || box.top > innerHeight) return closeTo(around(anchor) - 1);
@@ -257,8 +257,8 @@ function popover(anchor, trigger, panel, closed) {
 
 // ---------------------------------------------------------------- Lists of options
 
-// Make `trigger` a combobox. `read` returns the options as { label, on } and
-// `pick` toggles or selects one of them. `ask` gets the options for a search
+// Make `trigger` a combobox. `read` returns the options as { label, on, off, group }, where
+// nobody can pick one that is off, and `pick` toggles or selects one of them. `ask` gets the options for a search
 // from the server, for a list that is too long to be here.
 function combobox(trigger, anchor, multiple, read, pick, ask) {
   const name = trigger.getAttribute('aria-label');
@@ -282,14 +282,20 @@ function combobox(trigger, anchor, multiple, read, pick, ask) {
 
   const render = query => {
     shown = read().map((option, index) => ({ ...option, index })).filter(option => !(multiple && option.on) && option.label.toLowerCase().includes(query));
-    list.replaceChildren(...shown.map((option, i) => {
-      option.item = make('li', {
-        role: 'option', id: `ui-${++ids}`, 'aria-selected': String(option.on),
-        class: `fi-dropdown-list-item fi-select-input-option${option.on ? ' fi-selected' : ''}`,
+    list.replaceChildren();
+    let group = null, into = list;
+    shown.forEach((option, i) => {
+      if (option.group !== group) {
+        group = option.group;
+        into = group ? make('ul', { role: 'group', class: 'fi-dropdown-list', 'aria-label': group }) : list;
+        if (group) list.append(make('li', { role: 'presentation', class: 'fi-select-input-option-group' }, make('div', { class: 'fi-dropdown-header', 'aria-hidden': 'true' }, group), into));
+      }
+      into.append(option.item = make('li', {
+        role: 'option', id: `ui-${++ids}`, 'aria-selected': String(option.on), 'aria-disabled': option.off && 'true',
+        class: `fi-dropdown-list-item fi-select-input-option${option.on ? ' fi-selected' : ''}${option.off ? ' fi-disabled' : ''}`,
         click: () => choose(i), mousemove: () => { if (active !== i) activate(i); },
-      }, make('span', null, option.label));
-      return option.item;
-    }));
+      }, make('span', null, option.label)));
+    });
     list.hidden = !shown.length;
     none.hidden = shown.length > 0;
   };
@@ -330,7 +336,7 @@ function combobox(trigger, anchor, multiple, read, pick, ask) {
   };
 
   const choose = index => {
-    if (!shown[index]) return;
+    if (!shown[index] || shown[index].off) return;
     pick(shown[index].index);
     if (!multiple) return closeTo(around(anchor) - 1, true);
     // What is already picked leaves the list.
@@ -385,7 +391,7 @@ function upgradeSelect(native) {
   const inner = make('div', { class: 'fi-select-input-ctn' }, trigger, clear);
   const box = make('div', { class: 'fi-select-input', 'data-box': true }, inner);
   combobox(trigger, box, false,
-    () => options().map(option => ({ label: option.text, on: option.selected })),
+    () => options().map(option => ({ label: option.text, on: option.selected, off: option.disabled, group: option.parentElement.label })),
     index => set(options()[index].index),
     native.closest('[data-search]') && (async query => {
       const fresh = await askAgain(native.form, native.name, { [`@find.${native.name}`]: query });
@@ -427,7 +433,7 @@ function upgradeChoices(native) {
   const search = native.closest('[data-search]')?.querySelector('input[type=search]');
   if (search) search.closest('.fi-input-wrp').hidden = true;
   combobox(trigger, box, true,
-    () => boxes.map((input, index) => ({ label: labels[index], on: input.checked })),
+    () => boxes.map((input, index) => ({ label: labels[index], on: input.checked, off: input.disabled, group: input.closest('[role=group]:not([data-multi])')?.getAttribute('aria-label') })),
     index => set(index, !boxes[index].checked),
     search && (async query => {
       const key = search.name.slice('@find.'.length);
@@ -447,11 +453,56 @@ function upgradeChoices(native) {
     if (event.key === 'Backspace' && last >= 0) set(last, false);
   });
   describe(boxes[0], trigger);
+  trigger.disabled = boxes.every(input => input.disabled);
   native.hidden = true;
   native.addEventListener('change', draw);
   // A form field already has the frame. A table filter is a plain list of boxes.
   native.after(native.closest('.fi-input-wrp') ? box : make('div', { class: 'fi-input-wrp fi-fo-select' }, make('div', { class: 'fi-input-wrp-content-ctn' }, box)));
   draw();
+}
+
+// Show the search and the button that the server left hidden above a list of checkboxes.
+function upgradeChecklist(list) {
+  const find = list.querySelector(':scope > [data-find]'), pick = list.querySelector(':scope > [data-pick-all]');
+  const options = all(list, '.fi-fo-checkbox-list-option-ctn'), toggle = pick?.querySelector('button');
+  const open = () => options.filter(option => !option.hidden).map(option => option.querySelector('input')).filter(box => !box.disabled);
+  const draw = () => {
+    if (!pick) return;
+    const boxes = open();
+    pick.hidden = !boxes.length;
+    toggle.textContent = boxes.every(box => box.checked) ? 'Deselect all' : 'Select all';
+  };
+  toggle?.addEventListener('click', () => {
+    const boxes = open(), on = !boxes.every(box => box.checked);
+    boxes.filter(box => box.checked !== on).forEach(box => { box.checked = on; fire(box, 'input'); fire(box, 'change'); });
+  });
+  if (find) {
+    const search = find.querySelector('input'), none = list.querySelector('.fi-fo-checkbox-list-no-search-results-message');
+    find.hidden = false;
+    search.addEventListener('input', () => {
+      const query = search.value.trim().toLowerCase();
+      options.forEach(option => { option.hidden = !option.textContent.toLowerCase().includes(query); });
+      none.textContent = options.some(option => !option.hidden) ? '' : 'No options match your search.';
+      draw();
+    });
+    // Enter would save the form.
+    search.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
+  }
+  list.addEventListener('change', draw);
+  draw();
+}
+
+function upgradeReveal(suffix) {
+  const toggle = suffix.querySelector('button'), input = suffix.parentElement.querySelector('input');
+  const show = on => {
+    input.type = on ? 'text' : 'password';
+    toggle.setAttribute('aria-pressed', String(on));
+    toggle.title = on ? 'Hide password' : 'Show password';
+  };
+  suffix.hidden = false;
+  toggle.addEventListener('click', () => show(input.type === 'password'));
+  // A browser may remember what was sent as plain text.
+  input.form.addEventListener('submit', () => show(false));
 }
 
 function badge(label, locked, remove) {
@@ -1584,7 +1635,7 @@ function swap(doc, keep) {
   remember(doc);
   olds.forEach((old, i) => {
     const fresh = document.adoptNode(news[i]);
-    const twin = keep && old.contains(keep) && fresh.querySelector(keep.matches('[data-filter]') ? '[data-filter]' : '[data-toolbar]');
+    const twin = keep && old.contains(keep) && fresh.querySelector(keep.matches('[data-filter]') ? `[data-filter="${keep.dataset.filter}"]` : '[data-toolbar]');
     if (!twin) return old.replaceWith(fresh);
     all(keep, '[data-sync]').forEach(part => {
       if (!part.contains(document.activeElement)) part.replaceWith(twin.querySelector(`[data-sync="${part.dataset.sync}"]`));
@@ -1789,6 +1840,7 @@ const targetOf = (form, submitter) => {
 };
 
 async function openDialog(trigger, url, options, giveUp) {
+  const stays = trigger.hasAttribute('data-stay');
   // An item cannot have the focus back once its menu is closed.
   const menu = menuOf(trigger);
   if (menu) trigger = menuTrigger(menu);
@@ -1798,7 +1850,7 @@ async function openDialog(trigger, url, options, giveUp) {
   try { fresh = await fetchPage(url, options); } catch { return giveUp(); } finally { trigger.removeAttribute('aria-busy'); }
   if (!trigger.isConnected) return;
   if (fresh.redirected) return finish(fresh, trigger);
-  showDialog(trigger, fresh);
+  showDialog(trigger, fresh).stays = stays;
 }
 
 function showDialog(trigger, fresh) {
@@ -1821,8 +1873,9 @@ function fillDialog(dialog, fresh) {
   const page = main.querySelector('form.fi-sc-form');
   if (!modal && page) {
     renameIds(page, page.dataset.prefix = `ui-${++ids}-`);
-    // The field takes one new record.
+    // The field or table that asked takes one new record.
     page.querySelector('[name="@another"]')?.remove();
+    page.append(make('input', { type: 'hidden', name: '@dialog', value: '1' }));
     all(page, '.fi-sc-actions a, .fi-sc-wizard-footer a').forEach(link => { link.dataset.close = ''; });
     // A wizard has its buttons inside.
     const actions = page.querySelector('.fi-sc-actions');
@@ -1874,6 +1927,12 @@ async function submitDialog(dialog, form, submitter) {
     if (dialog.trigger.dataset.create) {
       dialog.close();
       return chooseCreated(dialog.trigger, fresh).catch(() => say('The record was created. Search for it to choose it.'));
+    }
+    if (dialog.stays) {
+      // Only the table changes, so what was typed on the page around it stays.
+      dialog.close();
+      toasts(all(fresh.doc, '[data-toast]'));
+      return load(location.href, null, true);
     }
     await finish(fresh, dialog.trigger, dialog);
   } catch {
@@ -2149,6 +2208,15 @@ document.addEventListener('click', event => {
     else visit(new URL(row.dataset.record, location.href).href);
     return;
   }
+  const shrink = event.target.closest?.('[data-collapse-sidebar]');
+  if (shrink) {
+    // The server reads the cookie, so the next page already comes in this state.
+    const small = document.body.classList.toggle('fi-body-has-sidebar-collapsible-on-desktop');
+    document.cookie = `filament_sidebar=${small ? 'collapsed' : 'open'}; Path=/; Max-Age=31536000; SameSite=Strict`;
+    shrink.setAttribute('aria-expanded', String(!small));
+    shrink.setAttribute('aria-label', small ? 'Expand sidebar' : 'Collapse sidebar');
+    return;
+  }
   const link = event.target.closest?.('a[href]');
   if (link?.dataset.create && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
     event.preventDefault();
@@ -2308,6 +2376,8 @@ function upgrade(scope) {
   // Filament keeps the browser's own select in and around tables.
   fresh('select:not([data-table] *)').forEach(upgradeSelect);
   fresh('[data-multi]:not([hidden])').forEach(upgradeChoices);
+  fresh('.fi-fo-checkbox-list:has(> [data-find], > [data-pick-all])').forEach(upgradeChecklist);
+  fresh('[data-reveal]').forEach(upgradeReveal);
   fresh('input[data-tags]').forEach(upgradeTags);
   fresh('input[type=date], input[type=time], input[type=datetime-local]').forEach(upgradeDate);
   fresh('input[type=color]').forEach(upgradeColor);

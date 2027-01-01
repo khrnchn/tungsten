@@ -36,6 +36,7 @@ priv struct Session {
     team: u64 = 0
     // All teams of this person, by name.
     teams: Vec<Team> = []
+    sidebar_collapsed: bool = false
 }
 
 // Where the pages of this request live.
@@ -98,7 +99,7 @@ priv fn enter_panel(gate: Gate, app: Application, theme_name: str, params: Map<s
             password: sent.password.clone(), confirmation: params.get("confirmation") ?? "",
         }
         let errors = app.accounts.create_first(form, gate.setup_key, now, done)?
-        if !errors.is_empty() { return page(422, document("Set up - ${app.panel.brand}", "", first_admin_page(app.panel, form.name, form.email, errors), theme_name, app.panel.accent)) }
+        if !errors.is_empty() { return page(422, document("Set up - ${app.panel.brand}", "", first_admin_page(app.panel, form.name, form.email, errors), theme_name, app.panel)) }
         // Knowing the setup key is enough. Checking the new password would only take time.
         admit(app.accounts, (app.accounts.find(sent.email)? ?? { fail .Conflict }).id, sent, now)?
     } else { app.accounts.sign_in(sent, now, done)? }
@@ -106,8 +107,8 @@ priv fn enter_panel(gate: Gate, app: Application, theme_name: str, params: Map<s
         .Open { session, device } => signed_in(gate, session, device),
         .Verify(token) => redirect("/login/verify")
             .with_header("Set-Cookie", "filament_pending_${gate.port}=$token; Path=/login; Max-Age=$PENDING_AGE; HttpOnly; SameSite=Strict"),
-        .Refused => page(403, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, sent.email, "These credentials do not match our records.", "", app.accounts.mail.ready()), theme_name, app.panel.accent)),
-        .Wait(seconds) => page(429, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, sent.email, "Too many login attempts. Please try again in $seconds seconds.", "", app.accounts.mail.ready()), theme_name, app.panel.accent)),
+        .Refused => page(403, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, sent.email, "These credentials do not match our records.", "", app.accounts.mail.ready()), theme_name, app.panel)),
+        .Wait(seconds) => page(429, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, sent.email, "Too many login attempts. Please try again in $seconds seconds.", "", app.accounts.mail.ready()), theme_name, app.panel)),
     }
 }
 
@@ -123,7 +124,7 @@ priv fn verify(gate: Gate, app: Application, theme_name: str, pending: str, post
             .Expired => return redirect("/login"),
         }
     } else if pending_account(app.accounts, pending, now)?.is_none() { return redirect("/login") }
-    page(if post { 403 } else { 200 }, document("Verify your identity - ${app.panel.brand}", "", verify_page(app.panel, errors), theme_name, app.panel.accent))
+    page(if post { 403 } else { 200 }, document("Verify your identity - ${app.panel.brand}", "", verify_page(app.panel, errors), theme_name, app.panel))
 }
 
 priv fn signed_in(gate: Gate, session: str, device: str) -> http.Response {
@@ -163,7 +164,7 @@ priv fn profile(gate: Gate, app: Application, who: SignedIn, s: Session, path: s
     }
     let security = if app.accounts.key.is_empty() { "" } else { two_factor_section(app.accounts.two_factor(who.account.id)?) }
     let content = "${flash_html(s.flash)}${profile_page(who, form, result.errors, app.accounts.open_sessions(who.account.id, now)?, security)}"
-    page(if result.errors.is_empty() { 200 } else { 422 }, document("Profile - ${app.panel.brand}", "", content, s.theme, app.panel.accent))
+    page(if result.errors.is_empty() { 200 } else { 422 }, document("Profile - ${app.panel.brand}", "", content, s.theme, app.panel))
 }
 
 priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn: http.ConnId, done: Vec<PasswordHash>) -> http.Response
@@ -185,6 +186,17 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
     let path = std.text.from_utf8_slice(req.path()) ?? { return http.Response.status(400) }
     // The pages below know nothing of the team in front of their own address.
     let (team, inner) = team_address(app.panel, path)
+    if path is "/theme.css" | "/logo" | "/logo-dark" {
+        let (source, kind) = match path {
+            "/theme.css" => (std.bytes.of_str(app.panel.theme_css), "text/css; charset=utf-8"),
+            "/logo" => (app.panel.brand_logo.clone(), logo_type(app.panel.brand_logo)),
+            _ => (app.panel.dark_brand_logo.clone(), logo_type(app.panel.dark_brand_logo)),
+        }
+        if source.is_empty() { return http.Response.status(404) }
+        let tag = "\"${std.enc.hex_str(std.hash.blake3(source))}\""
+        let file = if (req.header("If-None-Match") ?? "") == tag { http.Response.status(304) } else { http.Response.bytes(200, source).with_content_type(kind) }
+        return file.with_header("ETag", tag).with_header("Cache-Control", "no-cache")
+    }
     if path == "/panel.js" || path == "/filament.css" || path == "/inter.woff2" {
         // Browsers keep these files but ask every time, so an upgrade shows at once.
         let (source, kind) = match path {
@@ -244,8 +256,8 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
             let sent = Credentials { email: params.get("email") ?? "", password: params.get("password") ?? "", session: token, device, agent }
             return enter_panel(gate, app, theme_name, params, sent, now, done)?
         }
-        if app.accounts.unused()? { return page(200, document("Set up - ${app.panel.brand}", "", first_admin_page(app.panel, "", "", []), theme_name, app.panel.accent)) }
-        return page(200, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, "", "", if params.contains("reset") { "Your password has been reset." } else { "" }, app.accounts.mail.ready()), theme_name, app.panel.accent))
+        if app.accounts.unused()? { return page(200, document("Set up - ${app.panel.brand}", "", first_admin_page(app.panel, "", "", []), theme_name, app.panel)) }
+        return page(200, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, "", "", if params.contains("reset") { "Your password has been reset." } else { "" }, app.accounts.mail.ready()), theme_name, app.panel))
     }
     // Only this status makes a browser give up on a stream without an error in its console.
     let .Some(who) = app.accounts.session(token, now)? else { return if path == "/live" { http.Response.status(204) } else { redirect("/login") } }
@@ -259,7 +271,7 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
     if own.is_none() && !known_roles([who.account.role.clone()], app.panel.roles) {
         if path == "/live" { return http.Response.status(204) }
         let leave = "<form method=\"post\" action=\"/logout\">${hidden("csrf", who.csrf)}<div class=\"fi-ac fi-width-full\"><button class=\"${btn("gray")}\">Sign out</button></div></form>"
-        return page(403, document("No access - ${app.panel.brand}", "", simple_page("No access", "The role of your account no longer exists. Ask an administrator to give you another one.", app.panel.brand, leave), theme_name, app.panel.accent))
+        return page(403, document("No access - ${app.panel.brand}", "", simple_page("No access", "The role of your account no longer exists. Ask an administrator to give you another one.", logo_html(app.panel), leave), theme_name, app.panel))
     }
     if who.temporary {
         if path == "/live" { return http.Response.status(204) }
@@ -270,7 +282,7 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
             if result.errors.is_empty() { return redirect("/admin").with_header("Set-Cookie", session_cookie(gate.port, result.session)) }
             errors = result.errors.clone()
         }
-        return page(if post { 422 } else { 200 }, document("Choose a password - ${app.panel.brand}", "", new_password_page(app.panel, who, errors), theme_name, app.panel.accent))
+        return page(if post { 422 } else { 200 }, document("Choose a password - ${app.panel.brand}", "", new_password_page(app.panel, who, errors), theme_name, app.panel))
     }
     if app.panel.require_two_factor && path != "/admin/profile/two-factor" && app.accounts.two_factor(who.account.id)?.is_none() {
         return if path == "/live" { http.Response.status(204) } else { redirect("/admin/profile/two-factor") }
@@ -293,7 +305,7 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
         id: who.id, account: who.account.clone(), own_role: own, csrf: who.csrf.clone(), theme: theme_name.clone(), assistant: app.assistant.config.ready(),
         now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: if unseen { [] } else { app.accounts.flash(who, team)? },
         // What a POST shows cannot be asked for again, and neither can the answer to a sentence.
-        version: if post || path.ends_with("/ask") { 0 } else { app.live.version }, hashes: done.clone(), unseen, team, teams,
+        version: if post || path.ends_with("/ask") { 0 } else { app.live.version }, hashes: done.clone(), unseen, team, teams, sidebar_collapsed: http.Cookie.get(cookie, "filament_sidebar") == .Some("collapsed"),
     }
     if path == "/live" { return open_stream(mut app, session, conn) }
     if post && path == "/admin/theme" {
@@ -390,7 +402,7 @@ priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request, conn: http.Con
 priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>): http.Exchange needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let id: u32 = 1
-        for path in ["/", "/panel.js", "/filament.css", "/inter.woff2", "/admin", "/forgot-password"] {
+        for path in ["/", "/panel.js", "/filament.css", "/inter.woff2", "/theme.css", "/logo", "/logo-dark", "/admin", "/forgot-password"] {
             b.add(.Get, path, id)?
             id += 1
         }

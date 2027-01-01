@@ -450,3 +450,28 @@ test "a value can be unique within another column" {
         assert !db.valid()
     }
 }
+
+test "a value can be unique within several columns that may be empty" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let code = Column { within: "owner", also_within: ["year", "color"], ..column("code").unique() }
+        let db = Schema { models: [Model { table: "parts", title: "code", columns: [column("owner"), column("year", .Number), column("color"), code.clone()] }] }
+        db.create_tables()?
+        let _ = db.save("parts", 0, 0, form("owner=1&year=2027&code=A"))?
+        assert (try db.save("parts", 0, 0, form("owner=1&year=2027&code=A"))).err() == .Some(.Taken)
+        let red = db.save("parts", 0, 0, form("owner=1&year=2027&color=red&code=A"))?
+        let _ = db.save("parts", 0, 0, form("owner=2&year=2027&code=A"))?
+        let _ = db.save("parts", 0, 0, form("owner=1&code=A"))?
+        // Starting again keeps the index, and another scope replaces it.
+        db.create_tables()?
+        assert (try db.save("parts", red.id, red.revision, form("owner=1&year=2027&color=&code=A"))).err() == .Some(.Taken)
+        code.also_within = ["year"]
+        db.models[0].columns[3] = code.clone()
+        assert (try db.create_tables()) is .Err(_)
+        db.delete("parts", [red])?
+        db.create_tables()?
+        assert (try db.save("parts", 0, 0, form("owner=1&year=2027&color=blue&code=A"))).err() == .Some(.Taken)
+        code.also_within = ["code"]
+        db.models[0].columns[3] = code.clone()
+        assert !db.valid()
+    }
+}

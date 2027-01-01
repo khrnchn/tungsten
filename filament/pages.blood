@@ -110,26 +110,29 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let path = "${r.base(s)}/${row.id}"
     let tools = if r.can(s, .History, row) { "<a class=\"${btn("gray")}\" href=\"$path/history\">History</a>" } else { "" }
+    let fields = schema(app,r,s,.Some(row.values.clone()))?
+    let loose = loose_actions(r)
     for action in r.actions {
-        if !r.can(s, .Run(action.name.clone()), row) || !applies(action, row) { continue }
+        let tag = if loose.contains(action.name) { action_tag(r, s, fields, action, row) } else { "" }
+        if tag.is_empty() { continue }
         let class = btn(if action.danger { "danger" } else { "gray" })
-        let title = if action.hint.is_empty() { "" } else { " title=\"${esc(action.hint)}\"" }
-        tools.push(if disabled(action, row) { "<button type=\"button\" class=\"$class fi-disabled\" disabled$title>${esc(action.label)}</button>" }
-            else { "<a class=\"$class\" href=\"$path/action/${action.name}\" data-modal$title>${esc(action.label)}</a>" })
+        tools.push(if disabled(action, row) { "<$tag class=\"$class fi-disabled\">${esc(action.label)}</button>" } else { "<$tag class=\"$class\">${esc(action.label)}</a>" })
     }
+    tools.push(action_menus(r, s, fields, row, false))
     if r.replicable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"$path/replicate\">Replicate</a>") }
     if r.can(s, .Delete, row) { tools.push("<a class=\"${btn("danger")}\" href=\"$path/delete\" data-modal>Delete</a>") }
     if r.can(s, .Edit, row) { tools.push("<a class=\"${btn("primary")}\" href=\"$path/edit\">Edit</a>") }
-    let fields = schema(app,r,s,.Some(row.values.clone()))?
     for f in mut fields {
         if f.upload() { f.file_path = path.clone() }
         let .Some(slug) = r.parents.lookup(f.name) else { continue }
         let .Some(parent) = app.panel.resource(slug) else { continue }
         if parent.offers(s, .View) { f.related_path = parent.base(s) }
     }
-    let addresses = fields.map { f => column_address(r, s, fields, f.display, row, true) }
-    for i in 0..fields.len() { fields[i].display.href = addresses[i].clone() }
-    let body = infolist(fields, row.values)
+    // An address may not tell what this page leaves out.
+    let shown = fields_on(fields, "view")
+    let addresses = shown.map { f => column_address(r, s, shown, f.display, row, true) }
+    for i in 0..shown.len() { shown[i].display.href = addresses[i].clone() }
+    let body = infolist(shown, row.values)
     if r.timestamps {
         let times = ""
         for (name, label) in [("created_at", "Created"), ("updated_at", "Last changed")] {
@@ -182,7 +185,8 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record,
     let heading = if creating { "Create ${r.singular}" } else { "Edit ${record_title(r,row)}" }
     let submit = if creating { "Create" } else if newer.is_empty() { "Save changes" } else { "Save anyway" }
     let dirty = if errors.is_empty() && newer.is_empty() { "" } else { " data-unsaved" }
-    let fields = schema(app, r, s, .Some(input.clone()))?
+    let fields = fields_on(schema(app, r, s, .Some(input.clone()))?, if creating { "create" } else { "edit" })
+    if !creating { fields = reopened(fields, row.values) }
     let encoding = ""
     for f in mut fields {
         if !f.upload() { continue }

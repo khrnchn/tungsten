@@ -20,24 +20,25 @@ priv fn project_resource() -> Resource {
             field("name", "Project name", "text").required().limit(120),
             field("client_id", "Client", "select").required().placeholder("Select a client"),
 
-            field("status", "Status", "select").required().tab("Overview").entry_format(column("status", "Status").badge().tone("On hold", "warning"))
+            field("status", "Status", "select").required().tab("Overview", "projects").vertical().entry_format(column("status", "Status").badge().tone("On hold", "warning"))
                 .options(["Planning", "Active", "On hold", "Completed"]).default_value("Planning"),
             field("hold_reason", "Reason for hold", "text").visible_when("status", "On hold").required().limit(200).full(),
             field("health", "Health", "buttons").options(["ok", "risk", "late"]).option_labels(["On track", "At risk", "Running late"]).default_value("ok")
+                .icons(["check", "warning", "clock"]).colors(["success", "warning", "danger"])
                 .entry_format(column("health", "Health").badge().tone("ok", "success").tone("risk", "warning").tone("late", "danger")),
             field("budget", "Budget", "number").range(0, 999999999).required().prefix("RM").hint("Use whole ringgit.").entry_format(column("budget", "Budget").money("RM")),
-            field("code", "Project code", "text").format("uppercase").starting_with(["PRJ-"]).min_length(7).limit(12).unique().copyable(),
+            field("code", "Project code", "text").format("uppercase").starting_with(["PRJ-"]).min_length(7).limit(12).unique().copyable().editable_by(["Administrator"]),
             field("featured", "Featured project", "toggle"),
             field("start_date", "Start date", "date").before("due_date").section("Schedule").description("The start must come before the due date.").collapsible().persist_collapsed(),
             field("due_date", "Due date", "date"),
 
-            field("skills", "Skills", "select").multiple().tab("Scope").placeholder("Choose skills")
+            field("skills", "Skills", "select").multiple().tab("Scope", "list").placeholder("Choose skills")
                 .options(["design", "code", "copy", "photo"]).option_labels(["Design", "Development", "Copywriting", "Photography"]),
-            field("channels", "Channels", "checkboxes").options(["Web", "Print", "Social"]),
+            field("channels", "Channels", "checkboxes").options(["Web", "Print", "Social"]).descriptions(["Websites and apps", "Flyers, signs and packaging", "Posts and campaigns"]),
             field("tags", "Keywords", "tags").limit(24).items(0, 8).hint("Separate keywords with commas."),
             field("labels", "Tags", "select").belongs_to_many("tags", "project_tag", [field("note", "Note", "text").limit(120)]),
 
-            field("milestones", "Milestones", "repeater").tab("Delivery").placeholder("Add milestone").titled_by("title").cloneable().repeat_grid(2).schema([
+            field("milestones", "Milestones", "repeater").tab("Delivery", "flag").placeholder("Add milestone").titled_by("title").cloneable().repeat_grid(2).schema([
                 field("title", "Title", "text").required().limit(80),
                 field("due", "Due", "date"),
                 field("status", "Status", "select").options(["Open", "Blocked", "Done"]).default_value("Open").required(),
@@ -45,7 +46,7 @@ priv fn project_resource() -> Resource {
             ]),
             field("facts", "Facts", "keyvalue").placeholder("Add fact"),
 
-            field("notes", "Notes", "markdown").tab("Notes").limit(3000).hint("Markdown: headings, bold, italic, code, lists and links."),
+            field("notes", "Notes", "markdown").tab("Notes", "page").limit(3000).hint("Markdown: headings, bold, italic, code, lists and links."),
         ],
         columns: [
             column("name", "Project").searchable().sortable().limit(48).description("code"),
@@ -63,8 +64,8 @@ priv fn project_resource() -> Resource {
             action("activate", "Set active").icon("bolt").hidden_when("status", "Completed").set("status", "Active").bulk(),
             action("complete", "Mark complete").icon("check").tone("success").tooltip("Mark this project complete").disabled_when("status", "On hold").set("status", "Completed").bulk(),
             action("hold", "Put on hold").icon("pause").set("status", "On hold").only_when("status", "Active").bulk().destructive()
-                .confirm("Work stops until someone sets the project active again.")
-                .ask(field("hold_reason", "Reason for hold", "text").required().limit(200)),
+                .confirm("Work stops until someone sets the project active again.").modal_width("md").slide_over()
+                .ask(field("hold_reason", "Reason for hold", "text").required().limit(200).full()),
             action("reopen", "Reopen").icon("archive").set("status", "Active").only_when("status", "Completed").admin_only(),
         ],
     }
@@ -76,7 +77,7 @@ priv fn client_resource() -> Resource {
         soft_delete: true, importable: true, default_sort: "name", edit_on_click: true,
         fields: [
             field("name", "Client name", "text").required().limit(100),
-            field("country", "Country", "select").options(["MY", "SG", "ID"]).option_labels(["Malaysia", "Singapore", "Indonesia"]),
+            field("country", "Country", "select").options(["MY", "SG", "ID", "BN"]).option_labels(["Malaysia", "Singapore", "Indonesia", "Brunei (no new clients)"]).disabled_options(["BN"]),
             field("email", "Email", "email").required().limit(254),
             field("confirm_email", "Confirm email", "email").required().unsaved().same_as("email"),
             field("billing_email", "Billing email", "email").different_from("email").hint("Leave this empty to send invoices to the main address."),
@@ -85,7 +86,7 @@ priv fn client_resource() -> Resource {
             field("color", "Brand color", "color"),
             field("logo", "Logo", "image").accept([], 1_048_576),
             field("documents", "Documents", "file").accept(["application/pdf", "text/plain"], 1_048_576).items(0, 3).full(),
-            field("import_id", "CRM number", "text").readonly().prefix("#").section("Internal").description("Set when a client comes from another system.").collapsed().persist_collapsed(),
+            field("import_id", "CRM number", "text").readonly().prefix("#").section("Internal").description("Set when a client comes from another system.").collapsed().persist_collapsed().visible_on(["edit", "view"]),
         ],
         columns: [
             column("name", "Client").searchable().sortable(),
@@ -96,6 +97,7 @@ priv fn client_resource() -> Resource {
             column("color", "Brand").swatch(),
             column("import_id", "CRM number").prefix("#").toggleable(),
         ],
+        actions: [action("visit", "Open website").icon("external").url("{website}", true)],
     }
 }
 
@@ -112,10 +114,10 @@ priv fn task_resource() -> Resource {
             field("project_id", "Project", "select").placeholder("No project"),
             field("start_date", "Start date", "date"),
             field("due_date", "Due date", "date").after("start_date"),
-            field("priority", "Priority", "radio").options(["Low", "Medium", "High"]).default_value("Medium").required(),
+            field("priority", "Priority", "radio").options(["Low", "Medium", "High"]).default_value("Medium").required().inline(),
             field("status", "Status", "select").options(["To do", "In progress", "Done"]).default_value("To do").required(),
             field("waiting_on", "Waiting on", "select").placeholder("Nobody"),
-            field("position", "Position", "number").readonly(),
+            field("position", "Position", "number").readonly().hidden_on(["create"]),
             field("hours", "Estimate", "number").range(0, 999).decimal(2).multiple_of("0.25").suffix("hours"),
             field("labels", "Tags", "select").belongs_to_many("tags", "task_tag").full(),
             field("details", "Details", "rich").placeholder("What does done look like?").limit(2000),
@@ -171,7 +173,7 @@ priv fn invoice_resource() -> Resource {
             field("reference", "Bank reference", "text").column_span(2).limit(60).required_with("paid_on"),
             field("remind_after", "First reminder", "number").fieldset("Reminders").range(1, 90).suffix("days late"),
             field("warn_after", "Final notice", "number").range(1, 180).suffix("days late").greater_than("remind_after"),
-            field("notes", "Notes", "textarea").section("Internal").description("Not shown to the client.").aside().limit(1000),
+            field("notes", "Notes", "textarea").section("Internal").description("Not shown to the client or to viewers.").aside().limit(1000).visible_to(["Administrator", "Editor"]),
         ],
         columns: [
             column("number", "Number").searchable().sortable().copyable(),
@@ -214,10 +216,12 @@ pub fn demo_panel() -> Panel {
     Panel {
         brand: "Tungsten",
         accent: "blood",
+        collapsible_sidebar: true,
         resources: [
             project_resource(), client_resource(), task_resource(), invoice_resource(),
             Resource {
                 slug: "tags", singular: "tag", plural: "Tags", title: "name", soft_delete: true,
+                nav_parent: "projects", after_create: .List, created_title: "Tag created.",
                 fields: [field("name", "Tag", "text").required().unique().limit(40)],
                 columns: [column("name", "Tag").searchable().sortable()],
             },
@@ -229,7 +233,7 @@ pub fn demo_panel() -> Panel {
             label: "Status", options: ["Planning", "Active", "On hold", "Completed"], date_label: "Due",
         }),
         widgets: [
-            stat("projects", "Active projects").matching("status", "Active").trend("due_date").filtered_by("due_date", ""),
+            stat("projects", "Active projects").matching("status", "Active").trend("due_date").filtered_by("due_date", "").icon("bolt").tone("success").url("/admin/projects?tab=active"),
             stat("clients", "Clients").describe("Everyone with a project"),
             stat("projects", "Active budget").matching("status", "Active").sum("budget", "RM ").trend("due_date").filtered_by("due_date", ""),
             line_chart("projects", "Projects due by month", "due_date").filtered_by("due_date", "status").spanning(8),
@@ -241,12 +245,13 @@ pub fn demo_panel() -> Panel {
         ],
         pages: [Page {
             slug: "reports", title: "Reports", icon: "page", sort: 10, group: "Workspace", roles: ["Administrator", "Editor"],
-            content: "<p>Budgets by due month and client.</p>",
+            subheading: "Budgets by due month and client.",
+            header_links: [NavLink { label: "All projects", url: "/admin/projects", icon: "projects" }],
             filter: .Some(DashboardFilter { date_label: "Due" }),
             widgets: [
                 bar_chart("projects", "Budget due by month", "due_date").over(.Month).measure("budget", "RM ").filtered_by("due_date", ""),
                 doughnut_chart("projects", "Budget by client", "client_id").measure("budget", "RM ").filtered_by("due_date", ""),
-                chart("tasks", "Tasks by priority", "priority").spanning(12),
+                chart("tasks", "Tasks by priority", "priority").filter("status").spanning(12),
             ],
         }],
     }

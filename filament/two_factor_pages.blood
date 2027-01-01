@@ -11,7 +11,7 @@ priv fn second_factor_inputs(errors: Map<str, str>, focused: bool) -> str {
 
 /// The second step of a sign-in.
 priv fn verify_page(panel: Panel, errors: Map<str, str>) -> str {
-    simple_page("Verify your identity", "To continue signing in, you need to verify your identity.", panel.brand,
+    simple_page("Verify your identity", "To continue signing in, you need to verify your identity.", logo_html(panel),
         "<form class=\"fi-sc-form\" method=\"post\" action=\"/login/verify\"><div class=\"fi-sc fi-sc-has-gap fi-grid\">${second_factor_inputs(errors, true)}</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn("primary")}\">Confirm sign in</button><a href=\"/login\" class=\"${btn("gray")}\">Back to sign in</a></div></div></form>")
 }
 
@@ -52,7 +52,7 @@ priv fn two_factor_setup_page(panel: Panel, who: SignedIn, secret: Vec<u8>, seal
         return simple_page("Set up authenticator app", "You'll need an app like Google Authenticator to complete this process.", "", out)
     }
     out.push("<form method=\"post\" action=\"/logout\">${hidden("csrf", who.csrf)}<div class=\"fi-ac fi-width-full\"><button class=\"${btn("gray")}\">Sign out</button></div></form>")
-    simple_page("Set up two-factor authentication", "2FA adds an extra layer of security to your account by requiring a second form of verification when signing in. You'll need an app like Google Authenticator.", panel.brand, out)
+    simple_page("Set up two-factor authentication", "2FA adds an extra layer of security to your account by requiring a second form of verification when signing in. You'll need an app like Google Authenticator.", logo_html(panel), out)
 }
 
 /// The only page that ever shows these codes.
@@ -66,7 +66,7 @@ priv fn recovery_codes_page(codes: Vec<str>) -> str {
 }
 
 priv fn profile_document(app: Application, s: Session, status: u16, title: str, content: str) -> http.Response {
-    page(status, document("$title - ${app.panel.brand}", "", "${flash_html(s.flash)}$content", s.theme, app.panel.accent))
+    page(status, document("$title - ${app.panel.brand}", "", "${flash_html(s.flash)}$content", s.theme, app.panel))
 }
 
 // Everything under /admin/profile/two-factor.

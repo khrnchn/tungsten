@@ -315,7 +315,7 @@ priv fn trash_page(app: Application, r: Resource, s: Session, trashed: marrow.Qu
         let empty = "<section class=\"fi-section\"><div class=\"fi-empty-state\"><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-trash", "lg")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">The trash is empty.</h2></div></div></div></section>"
         return page(200, shell(app.panel, s, r.slug, "Trash", back, empty))
     }
-    let fields = schema(app, r, s)?
+    let fields = fields_on(schema(app, r, s)?, "view")
     let body = "<form id=\"trash\" hidden method=\"post\" action=\"${r.base(s)}/trash/restore\">${hidden("csrf",s.csrf)}</form><div $STACK>"
     // A form may carry at most 256 values. The details hold tabs of their own,
     // so the records stay outside the form and only their checkboxes join it.

@@ -41,7 +41,10 @@ priv fn inline_control(c: Column, f: Field, id: str, row: marrow.Record, detail:
             let blank = if value.is_empty() || known { "None" } else { "Unavailable" }
             control.push(table_option("", blank, !known))
         }
-        for i in 0..f.choices.len() { control.push(table_option(f.choices[i], f.option_label(i), f.choices[i] == value)) }
+        for i in 0..f.choices.len() {
+            let option = table_option(f.choices[i], f.option_label(i), f.choices[i] == value)
+            control.push(if f.choices[i] != value && f.barred_choices.contains(f.choices[i]) { option.replace("<option ", "<option disabled ") } else { option })
+        }
         control.push("</select>")
     } else {
         if f.max_length > 0 { attrs.push(" maxlength=\"${f.max_length}\"") }

@@ -98,3 +98,82 @@ test "panel configuration rejects clashing slugs, unsafe links and unknown keys"
         assert base.valid()
     }
 }
+
+test "a child link shows below its parent while one of them is open" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        app.panel.resources[1].nav_parent = "boards"
+        app.panel.pages = [Page { slug: "rules", title: "Rules", content: "x", nav_parent: "log" }]
+        assert app.panel.valid()
+        let admin = panel_actor("Administrator")
+        let closed = panel_body(served(mut app, admin, "/admin", false, []))
+        assert !closed.contains("fi-sidebar-sub-group-items\">") && !closed.contains("href=\"/admin/posts\" class=\"fi-sidebar-item-btn\"")
+        let parent = panel_body(served(mut app, admin, "/admin/boards", false, []))
+        let below = parent.find("<ul class=\"fi-sidebar-sub-group-items\">") ?? 99999
+        assert below < (parent.find("href=\"/admin/posts\" class=\"fi-sidebar-item-btn\"") ?? 0)
+        let child = panel_body(served(mut app, admin, "/admin/posts", false, []))
+        assert child.contains("fi-sidebar-item fi-sidebar-item-has-active-child-items") && child.contains("href=\"/admin/posts\" class=\"fi-sidebar-item-btn\" aria-current=\"page\"")
+        // A viewer has no audit log, so its child stands alone.
+        let viewer = panel_body(served(mut app, panel_actor("Viewer"), "/admin", false, []))
+        assert viewer.contains("href=\"/admin/rules\" class=\"fi-sidebar-item-btn\"") && !viewer.contains("/admin/log")
+        for bad in ["gone", "posts", "rules"] {
+            let p = app.panel.clone()
+            p.resources[2].nav_parent = bad.clone()
+            assert !p.valid()
+        }
+        app.panel.resources[1].nav_parent = "posts"
+        assert !app.panel.valid()
+    }
+}
+
+test "a custom page has a subheading and buttons for the roles that may follow them" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        app.panel.pages = [Page { slug: "about", title: "About", content: "x", subheading: "Who <we> are", header_links: [
+            NavLink { label: "Boards & co", url: "/admin/boards" }, NavLink { label: "Secret", url: "https://example.com/s", roles: ["Administrator"] },
+        ] }]
+        assert app.panel.valid()
+        let viewer = panel_body(served(mut app, panel_actor("Viewer"), "/admin/about", false, []))
+        assert viewer.contains("<p class=\"fi-header-subheading\">Who &lt;we&gt; are</p>") && viewer.contains("<a class=\"${btn("gray")}\" href=\"/admin/boards\">")
+        assert viewer.contains("Boards &amp; co") && !viewer.contains("example.com/s")
+        assert panel_body(served(mut app, panel_actor("Administrator"), "/admin/about", false, [])).contains("href=\"https://example.com/s\" target=\"_blank\" rel=\"noopener noreferrer\"")
+        // Without the right to open it, a button or a stat leads nowhere.
+        app.panel.pages[0].header_links = [NavLink { label: "Entries", url: "/admin/log?q=a" }, NavLink { label: "Desk", url: "/admin/desk" }]
+        app.panel.pages[0].widgets = [stat("posts", "Posts").url("/admin/log"), stat("posts", "All").url("/admin/posts")]
+        app.panel.pages.push(Page { slug: "desk", title: "Desk", content: "x", roles: ["Administrator"] })
+        assert app.panel.valid()
+        for role in ["Viewer", "Administrator"] {
+            let html = panel_body(served(mut app, panel_actor(role), "/admin/about", false, []))
+            for shown in ["href=\"/admin/log?q=a\">", "href=\"/admin/desk\">", "<a href=\"/admin/log\" class=\"fi-wi-stats-overview-stat\">"] { assert html.contains(shown) == (role == "Administrator") }
+            assert html.contains("<a href=\"/admin/posts\" class=\"fi-wi-stats-overview-stat\">")
+        }
+        for url in ["javascript:alert(1)", "//example.com", ""] {
+            app.panel.pages[0].header_links = [NavLink { label: "Link", url: url.clone() }]
+            assert !app.panel.valid()
+        }
+    }
+}
+
+test "own icons hold plain shapes only" {
+    let good = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" class=\"x\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\">\n<g transform=\"rotate(5)\"><path d=\"M1 2l3-4\"/></g><circle cx=\"5\" cy=\"5\" r=\"2\"></circle></svg>"
+    assert icon_shape(good) == "<g transform=\"rotate(5)\"><path d=\"M1 2l3-4\"/></g><circle cx=\"5\" cy=\"5\" r=\"2\"></circle>"
+    assert icon(good, "lg", "mine").contains("viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\"") && !icon(good).contains("class=\"x\"")
+    let root = "<svg viewBox=\"0 0 9 9\">"
+    for bad in [
+        "$root<script>alert(1)</script></svg>", "$root<path d=\"M0 0\" onclick=\"x\"/></svg>", "<svg viewBox=\"0 0 9 9\" onload=\"x\"><path d=\"M0 0\"/></svg>",
+        "$root<a href=\"https://example.com\"><path d=\"M0 0\"/></a></svg>", "$root<path d=\"M0 0\" style=\"fill:red\"/></svg>", "$root<style>*{}</style></svg>",
+        "$root<use href=\"#x\"/></svg>", "$root<image href=\"x.png\"/></svg>", "$root<path fill=\"url(#a)\" d=\"M0 0\"/></svg>", "$root<path fill=\"URL(https:x)\" d=\"M0 0\"/></svg>",
+        "$root<script></script></svg>", "$root<a><path d=\"M0 0\"/></a></svg>", "$root<style/></svg>", "$root<animate/></svg>",
+        "$root<foreignObject></foreignObject></svg>", "$root<path d=\"M0 0\"/>text</svg>", "$root<!-- x --><path d=\"M0 0\"/></svg>", "$root<path d=\"&quot;&gt;\"/></svg>",
+        "$root<path d=\"M0 0\"></svg>", "$root<path d=\"M0 0\"/></svg><script/>", "<svg><path d=\"M0 0\"/></svg>", "$root</svg>", "<path d=\"M0 0\"/>", "<b>x</b>", "<",
+    ] { assert icon_shape(bad).is_empty() }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        app.panel.resources[0].icon = good.clone()
+        assert app.panel.valid()
+        let html = panel_body(served(mut app, panel_actor("Viewer"), "/admin", false, []))
+        assert html.contains("<circle cx=\"5\" cy=\"5\" r=\"2\"></circle>")
+        app.panel.resources[0].icon = "$root<script>alert(1)</script></svg>"
+        assert !app.panel.valid()
+    }
+}

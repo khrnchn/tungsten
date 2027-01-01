@@ -71,6 +71,24 @@ pub struct Field {
     pub cloned: bool = false
     pub display: Column = Column { name: "", label: "" }
     priv file_stored: str = ""
+    pub hides: Vec<str> = []
+    pub seen_by: Vec<str> = []
+    pub changed_by: Vec<str> = []
+    // Locked for the role of this request only. Its stored value still controls other fields.
+    priv barred: bool = false
+    pub revealed: bool = false
+    pub headings: Vec<str> = []
+    pub notes: Vec<str> = []
+    pub symbols: Vec<str> = []
+    pub tones: Vec<str> = []
+    pub barred_choices: Vec<str> = []
+    pub finds: bool = false
+    pub picks_all: bool = false
+    pub in_line: bool = false
+    pub page_icon: str = ""
+    pub page_badge: str = ""
+    pub sideways: bool = false
+    pub scope: Vec<str> = []
 }
 
 /// Kinds: text, textarea, markdown, rich, email, url, tel, number, range, password,
@@ -190,7 +208,8 @@ pub fn Field.unsaved(move f: Field) -> Field {
 }
 
 /// No two live records may share a value. Empty values are not compared.
-pub fn Field.unique(move f: Field) -> Field { Field { distinct: true, ..f } }
+/// Name up to three other fields in `within` to allow the same value again where one of them differs.
+pub fn Field.unique(move f: Field, within: Vec<str> = []) -> Field { Field { distinct: true, scope: within.clone(), ..f } }
 
 /// Let a select or toggle buttons hold several options.
 pub fn Field.multiple(move f: Field) -> Field {
@@ -276,9 +295,42 @@ pub fn Field.collapsed(move f: Field) -> Field {
 }
 
 /// Start a tab at this field. It runs until the next field which starts one.
-pub fn Field.tab(move f: Field, title: str) -> Field {
+/// See icon_key for the names of icons. The badge is a short text after the title.
+pub fn Field.tab(move f: Field, title: str, symbol: str = "", badge: str = "") -> Field {
+    f.page_icon = symbol.clone()
+    f.page_badge = badge.clone()
     Field { page: title.clone(), ..f }
 }
+
+/// List the tabs of this form beside their content on wide screens. Set this on the first one.
+pub fn Field.vertical(move f: Field) -> Field { Field { sideways: true, ..f } }
+
+/// Offer a button that shows what was typed into this password.
+pub fn Field.revealable(move f: Field) -> Field { Field { revealed: true, ..f } }
+
+/// Headings for the options of a select, one for each option. Options of one group must follow each other.
+pub fn Field.option_groups(move f: Field, headings: Vec<str>) -> Field { Field { headings: headings.clone(), ..f } }
+
+/// Options that nobody can choose any more. A record that has one keeps it.
+pub fn Field.disabled_options(move f: Field, values: Vec<str>) -> Field { Field { barred_choices: values.clone(), ..f } }
+
+/// Text below each option of radio buttons or a checkbox list. Use an empty text for none.
+pub fn Field.descriptions(move f: Field, texts: Vec<str>) -> Field { Field { notes: texts.clone(), ..f } }
+
+/// Icons for the options of toggle buttons, one for each or "" for none. See icon_key for the names.
+pub fn Field.icons(move f: Field, names: Vec<str>) -> Field { Field { symbols: names.clone(), ..f } }
+
+/// Colors for the options of toggle buttons, one for each: success, warning, danger, info, primary or gray.
+pub fn Field.colors(move f: Field, names: Vec<str>) -> Field { Field { tones: names.clone(), ..f } }
+
+/// Add a box above a checkbox list that narrows down its options.
+pub fn Field.searchable(move f: Field) -> Field { Field { finds: true, ..f } }
+
+/// Add a button above a checkbox list that selects or clears all of its options.
+pub fn Field.bulk_toggleable(move f: Field) -> Field { Field { picks_all: true, ..f } }
+
+/// Place radio buttons next to each other.
+pub fn Field.inline(move f: Field) -> Field { Field { in_line: true, ..f } }
 
 pub fn Field.boolean(f: Field) -> bool {
     f.kind == "toggle" || f.kind == "checkbox"
@@ -410,7 +462,7 @@ priv fn field_value(f: Field, input: Map<str, str>, initial: bool) -> str {
 priv fn form_state(fields: Vec<Field>, input: Map<str, str>, initial: bool) -> Map<str, str> {
     let state: Map<str, str> = Map.new()
     for f in fields {
-        if f.locked { continue }
+        if f.locked && !f.barred { continue }
         if f.controller != "" {
             let .Some(actual) = state.lookup(f.controller) else { continue }
             if actual != f.expected { continue }
@@ -429,11 +481,23 @@ priv fn narrowed(fields: Vec<Field>, input: Map<str, str>, initial: bool) -> Vec
         for other in fields { if other.name == f.depends { wanted = field_value(other, input, initial) } }
         let values: Vec<str> = []
         let labels: Vec<str> = []
+        let headings: Vec<str> = []
+        let notes: Vec<str> = []
+        let symbols: Vec<str> = []
+        let tones: Vec<str> = []
         for i in 0..f.choices.len() {
             if f.choice_groups.get_cloned(i) != .Some(wanted.clone()) { continue }
             values.push(f.choices[i].clone())
             labels.push(f.option_label(i))
+            if f.headings.get_cloned(i) is .Some(text) { headings.push(text) }
+            if f.notes.get_cloned(i) is .Some(text) { notes.push(text) }
+            if f.symbols.get_cloned(i) is .Some(text) { symbols.push(text) }
+            if f.tones.get_cloned(i) is .Some(text) { tones.push(text) }
         }
+        f.headings = move headings
+        f.notes = move notes
+        f.symbols = move symbols
+        f.tones = move tones
         f.choices = move values
         f.choice_labels = move labels
     }
@@ -445,7 +509,7 @@ priv fn narrowed(fields: Vec<Field>, input: Map<str, str>, initial: bool) -> Vec
 pub fn clean(fields: Vec<Field>, input: Map<str, str>) -> Map<str, str> {
     let state = form_state(fields, input, false)
     for f in fields {
-        if !f.saved { let _ = state.remove(f.name) }
+        if !f.saved || f.barred { let _ = state.remove(f.name) }
         if f.children.is_empty() { continue }
         let data = rows_of(state.get(f.name) ?? "")
         if data.is_empty() { continue }
@@ -482,12 +546,17 @@ priv fn render_choice(f: Field, id: str, name: str, attrs: str, value: str) -> s
     let chosen: Vec<str> = if multi { list_of(value) } else { [value.clone()] }
     let options = ""
     let picked = ""
+    let above = ""
     for i in 0..f.choices.len() {
         let selected = chosen.contains(f.choices[i])
         let stored = esc(f.choices[i])
         let label = esc(f.option_label(i))
+        let heading = f.headings.get_cloned(i) ?? ""
         if f.kind == "select" && !multi {
             let marked = if selected { " selected" } else { "" }
+            if f.barred_choices.contains(f.choices[i]) { marked.push(" disabled") }
+            if !heading.is_empty() && heading != above { options.push("${if above.is_empty() { "" } else { "</optgroup>" }}<optgroup label=\"${esc(heading)}\">") }
+            above = heading
             options.push("<option data-option=\"$i\" value=\"$stored\"$marked>$label</option>")
             continue
         }
@@ -495,16 +564,21 @@ priv fn render_choice(f: Field, id: str, name: str, attrs: str, value: str) -> s
         let kind = if multi { "checkbox" } else { "radio" }
         let key = if multi { "${name}.$i" } else { "$name" }
         let checked = if selected { " checked" } else { "" }
-        let input = "type=\"$kind\" name=\"$key\"$attrs value=\"$stored\" data-option=\"$i\"$checked"
+        let off = f.barred_choices.contains(f.choices[i])
+        let input = "type=\"$kind\" name=\"$key\"$attrs${if off && !f.locked { " disabled" } else { "" }} value=\"$stored\" data-option=\"$i\"$checked"
+        let note = esc(f.notes.get_cloned(i) ?? "")
         if f.kind == "buttons" {
-            options.push("<div class=\"fi-fo-toggle-buttons-btn-ctn\"><input class=\"fi-fo-toggle-buttons-input\" id=\"$id-$i\" $input><label for=\"$id-$i\" class=\"${btn("primary")}\">$label</label></div>")
+            options.push("<div class=\"fi-fo-toggle-buttons-btn-ctn\"><input class=\"fi-fo-toggle-buttons-input\" id=\"$id-$i\" $input><label for=\"$id-$i\" class=\"${btn(f.tones.get_cloned(i) ?? "primary")}${if off { " fi-disabled" } else { "" }}\">${if (f.symbols.get_cloned(i) ?? "").is_empty() { "" } else { icon(f.symbols[i]) }}$label</label></div>")
         } else if f.kind == "radio" {
-            options.push("<label class=\"fi-fo-radio-label\"><input class=\"fi-radio-input\" $input><div class=\"fi-fo-radio-label-text\"><p>$label</p></div></label>")
+            options.push("<label class=\"fi-fo-radio-label\"><input class=\"fi-radio-input\" $input><div class=\"fi-fo-radio-label-text\"><p>$label</p>${if note.is_empty() { "" } else { "<p class=\"fi-fo-radio-label-description\">$note</p>" }}</div></label>")
         } else {
-            options.push("<div class=\"fi-fo-checkbox-list-option-ctn\"><label class=\"fi-fo-checkbox-list-option\"><input class=\"fi-checkbox-input\" $input><div class=\"fi-fo-checkbox-list-option-text\"><span class=\"fi-fo-checkbox-list-option-label\">$label</span></div></label></div>")
+            if !heading.is_empty() && heading != above { options.push("${if above.is_empty() { "" } else { "</div>" }}<div role=\"group\" aria-label=\"${esc(heading)}\"><div class=\"fi-dropdown-header\" aria-hidden=\"true\"><span>${esc(heading)}</span></div>") }
+            above = heading
+            options.push("<div class=\"fi-fo-checkbox-list-option-ctn\"><label class=\"fi-fo-checkbox-list-option\"><input class=\"fi-checkbox-input\" $input><div class=\"fi-fo-checkbox-list-option-text\"><span class=\"fi-fo-checkbox-list-option-label\">$label</span>${if note.is_empty() { "" } else { "<p class=\"fi-fo-checkbox-list-option-description\">$note</p>" }}</div></label></div>")
         }
         picked.push("<span data-pick=\"$i\">${badge(label)}</span>")
     }
+    if !above.is_empty() { options.push(if multi { "</div>" } else { "</optgroup>" }) }
     let group = "aria-labelledby=\"$id-label\""
     if f.kind == "select" && multi {
         return "<details class=\"fi-select-input\" data-multi role=\"group\" $group><summary class=\"fi-select-input-btn\"><div class=\"fi-select-input-value-ctn\"><span class=\"fi-select-input-placeholder\">$prompt</span><div class=\"fi-select-input-value-badges-ctn\">$picked</div></div></summary><div class=\"fi-fo-checkbox-list\">$options</div></details>"
@@ -513,12 +587,28 @@ priv fn render_choice(f: Field, id: str, name: str, attrs: str, value: str) -> s
         return "<select id=\"$id\" name=\"$name\" class=\"fi-select-input\"$attrs><option value=\"\">$prompt</option>$options</select>"
     }
     let columns = "style=\"--cols-default: repeat(1, minmax(0, 1fr))\""
+    // Both tools need the script, which shows them.
+    let tools = ""
+    let none = ""
+    if f.finds {
+        tools.push("<div class=\"fi-input-wrp fi-fo-checkbox-list-search-input-wrp\" data-find hidden><div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-inline\">${icon("m-magnifying-glass")}</div><div class=\"fi-input-wrp-content-ctn\"><input type=\"search\" class=\"fi-input fi-input-has-inline-prefix\" aria-label=\"Search ${esc(f.label)}\" placeholder=\"Search\"></div></div>")
+        none = "<div role=\"status\" class=\"fi-fo-checkbox-list-no-search-results-message\"></div>"
+    }
+    if f.picks_all && !f.locked {
+        tools.push("<div class=\"fi-fo-checkbox-list-actions\" data-pick-all hidden><button type=\"button\" class=\"${table_colors("primary", "link")}fi-link fi-size-sm fi-ac-link-action\">Select all</button></div>")
+    }
     match f.kind {
         "buttons" => "<div class=\"fi-fo-toggle-buttons fi-inline\" role=\"${if multi { "group" } else { "radiogroup" }}\" $group>$options</div>",
+        "radio" if f.in_line => "<div class=\"fi-fo-radio fi-inline\" role=\"radiogroup\" $group>$options</div>",
         "radio" => "<div class=\"fi-fo-radio fi-grid fi-grid-direction-col\" $columns role=\"radiogroup\" $group>$options</div>",
-        _ if f.row_columns > 1 => "<div class=\"fi-fo-checkbox-list\" role=\"group\" $group><div class=\"fi-fo-checkbox-list-options fi-grid fi-grid-direction-col lg:fi-grid-cols\" style=\"--cols-default: 1; --cols-lg: ${f.row_columns}\">$options</div></div>",
-        _ => "<div class=\"fi-fo-checkbox-list\" role=\"group\" $group><div class=\"fi-fo-checkbox-list-options fi-grid fi-grid-direction-col\" $columns>$options</div></div>",
+        _ if f.row_columns > 1 => "<div class=\"fi-fo-checkbox-list\" role=\"group\" $group>$tools<div class=\"fi-fo-checkbox-list-options fi-grid fi-grid-direction-col lg:fi-grid-cols\" style=\"--cols-default: 1; --cols-lg: ${f.row_columns}\">$options</div>$none</div>",
+        _ => "<div class=\"fi-fo-checkbox-list\" role=\"group\" $group>$tools<div class=\"fi-fo-checkbox-list-options fi-grid fi-grid-direction-col\" $columns>$options</div>$none</div>",
     }
+}
+
+// The script shows this button, which is no use without it.
+priv fn reveal_button(id: str, label: str) -> str {
+    "<div class=\"fi-input-wrp-suffix\" data-reveal hidden><div class=\"fi-input-wrp-actions\"><button type=\"button\" class=\"fi-icon-btn fi-size-md fi-ac-icon-btn-action\" aria-pressed=\"false\" aria-controls=\"$id\" aria-label=\"Show ${esc(label)}\" title=\"Show password\">${icon("o-eye")}${icon("o-eye-slash")}</button></div></div>"
 }
 
 priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> str {
@@ -573,7 +663,7 @@ priv fn render_control(f: Field, id: str, name: str, value: str, error: str) -> 
         attrs.push(" pattern=\"${esc(pattern)}\"")
     }
     let filled = if kind == "password" { "autocomplete=\"new-password\"" } else { "value=\"${esc(content)}\"" }
-    let class = if kind == "range" { "fi-fo-slider" } else { "fi-input" }
+    let class = if kind == "range" { "fi-fo-slider" } else if f.revealed { "fi-input fi-revealable" } else { "fi-input" }
     "<input type=\"$kind\" id=\"$id\" name=\"$name\" class=\"$class\"$attrs $filled>"
 }
 
@@ -765,6 +855,9 @@ priv fn render_cells(all: Vec<Field>, input: Map<str, str>, errors: Map<str, str
             if !f.before_text.is_empty() { wrapped.push("<div class=\"fi-input-wrp-prefix fi-input-wrp-prefix-has-content fi-input-wrp-prefix-has-label\"><span id=\"$id-before\" class=\"fi-input-wrp-label\">${esc(f.before_text)}</span></div>") }
             wrapped.push("<div class=\"fi-input-wrp-content-ctn\">$control</div>")
             if !f.after_text.is_empty() { wrapped.push("<div class=\"fi-input-wrp-suffix fi-input-wrp-suffix-has-label\"><span id=\"$id-after\" class=\"fi-input-wrp-label\">${esc(f.after_text)}</span></div>") }
+            if !f.locked && f.revealed {
+                wrapped.push(reveal_button(id, f.label))
+            }
             if !f.locked && !f.create_path.is_empty() {
                 wrapped.push("<div class=\"fi-input-wrp-suffix\"><div class=\"fi-input-wrp-actions\"><a class=\"fi-icon-btn fi-size-md fi-ac-icon-btn-action\" href=\"${esc(f.create_path)}\" target=\"_blank\" data-create=\"$name\" title=\"Create\" aria-label=\"Create ${esc(f.label)}\">${icon("m-plus")}</a></div></div>")
             }
@@ -876,13 +969,16 @@ priv fn arrange(fields: Vec<Field>, cells: Vec<str>, input: Map<str, str>, error
     for i in 0..tabs.len() {
         let at = tabs[i]
         let checked = if i == active { " checked" } else { "" }
+        let glyph = if fields[at].page_icon.is_empty() { "" } else { icon(fields[at].page_icon) }
+        let count = if fields[at].page_badge.is_empty() { "" } else { "<span class=\"${table_colors("primary", "badge")}fi-badge fi-size-sm\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">${esc(fields[at].page_badge)}</span></span></span>" }
         let mark = if failed[i] { "<span class=\"fi-badge fi-size-sm fi-color fi-color-danger fi-text-color-700 dark:fi-text-color-200\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">Check</span></span></span>" } else { "" }
-        items.push("<label class=\"fi-tabs-item\"><input type=\"radio\" class=\"fi-sr-only\" data-tab=\"$at\" name=\"@tab$key\" value=\"$at\"$checked><span class=\"fi-tabs-item-label\">${esc(fields[at].page)}</span>$mark</label>")
+        items.push("<label class=\"fi-tabs-item\"><input type=\"radio\" class=\"fi-sr-only\" data-tab=\"$at\" name=\"@tab$key\" value=\"$at\"$checked>$glyph<span class=\"fi-tabs-item-label\">${esc(fields[at].page)}</span>$count$mark</label>")
         // Every panel has Filament's active class, and this hides all but one of them.
         styles.push(".fi-sc-tabs:has([data-tab='$at']:checked)>.fi-sc-tabs-tab:not([data-panel='$at']){display:none}")
         bodies.push("<div class=\"fi-sc-tabs-tab fi-active\" data-panel=\"$at\"><div ${grid()}>${panels[i]}</div></div>")
     }
-    result.push(grid_cell("<div class=\"fi-sc-tabs fi-contained\"><div class=\"fi-tabs fi-contained\"><div class=\"fi-sc-tabs-tablist\" role=\"radiogroup\" aria-label=\"Tabs\">$items</div></div>$bodies</div><style>$styles</style>", true, ""))
+    let side = if fields.any({ f => f.sideways }) { " fi-vertical" } else { "" }
+    result.push(grid_cell("<div class=\"fi-sc-tabs fi-contained$side\"><div class=\"fi-tabs fi-contained$side\"><div class=\"fi-sc-tabs-tablist\" role=\"radiogroup\" aria-label=\"Tabs\">$items</div></div>$bodies</div><style>$styles</style>", true, ""))
     result
 }
 

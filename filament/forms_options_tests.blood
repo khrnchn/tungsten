@@ -1,0 +1,253 @@
+namespace filament
+
+priv fn one_resource(fields: Vec<Field>) -> Resource {
+    Resource { slug: "items", title: fields[0].name.clone(), singular: "item", plural: "Items", fields: fields.clone(), columns: [], importable: true, replicable: true }
+}
+
+priv fn one_panel(r: Resource) -> Panel { Panel { brand: "Items", resources: [r.clone()] } }
+
+test "each operation has its own fields, and the server ignores the others" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let r = one_resource([
+            field("name", "Name", "text").required(),
+            field("state", "State", "select").options(["new", "old"]).required().default_value("new").section("Progress").hidden_on(["create"]),
+            field("why", "Why", "text").hidden_on(["create"]),
+            field("code", "Code", "text").section("Rest").required().visible_on(["create", "view"]).unique(),
+            field("trace", "Trace", "text").hidden_on(["view"]),
+        ])
+        r.columns = [column("name", "Name"), column("state", "State").editable()]
+        r.policy = .Some(policy().allow_all("Administrator"))
+        let app = seeded_app(one_panel(r), [])?
+        let admin = panel_actor("Administrator")
+        let create = panel_body(served(mut app, admin, "/admin/items/create", false, []))
+        assert !create.contains("name=\"state\"") && !create.contains("Progress") && create.contains("name=\"code\"")
+        assert served(mut app, admin, "/admin/items/create", true, panel_values("name=A&state=old&why=Sent&code=1&trace=t")).status == 303
+        let row = app.schema.query("items").find(1)?.get()?
+        assert row.values.get("state")? == "new" && (row.values.get("why") ?? "") == "" && row.values.get("code")? == "1"
+        let edit = panel_body(served(mut app, admin, "/admin/items/1/edit", false, []))
+        assert edit.contains("name=\"state\"") && edit.contains(">Progress</h3>") && !edit.contains("name=\"code\"")
+        // The code is required and not sent, which is no error, and a forged one changes nothing.
+        assert served(mut app, admin, "/admin/items/1/edit", true, panel_values("revision=1&name=A&state=old&why=Late&code=&trace=u")).status == 303
+        assert served(mut app, admin, "/admin/items/1/edit", true, panel_values("revision=2&name=A&state=old&why=Late&code=9&trace=u")).status == 303
+        assert app.schema.query("items").find(1)?.get()?.values.get("code")? == "1"
+        // Someone else's change to a field that the form lacks is not shown as part of this one.
+        let newer = panel_body(served(mut app, admin, "/admin/items/1/edit", true, panel_values("revision=1&name=B&state=old&why=Late&trace=u")))
+        assert newer.contains("while you were editing") && !newer.contains("Code")
+        let view = panel_body(served(mut app, admin, "/admin/items/1", false, []))
+        assert view.contains(">Code<") && !view.contains(">Trace<")
+        // A cell changes its own field, also one that the edit form leaves out.
+        assert served(mut app, admin, "/admin/items/1/cell/state", true, panel_values("revision=3&value=new")).status == 303
+
+        let copy = panel_body(served(mut app, admin, "/admin/items/1/replicate", false, []))
+        assert !copy.contains("name=\"why\"") && !copy.contains("Late")
+        let file = "csv=name%2Cstate%2Ccode%0AB%2Cold%2C2"
+        assert !panel_body(served(mut app, admin, "/admin/items/import", true, panel_values(file))).contains("value=\"state\"")
+        assert served(mut app, admin, "/admin/items/import/run", true, panel_values(file)).status == 303
+        assert app.schema.query("items").filter("name", "B").first()?.get()?.values.get("state")? == "new"
+        let s = asker("Administrator")
+        assert use_tool(app, s, "create_record", "{\"resource\":\"items\",\"values\":[{\"field\":\"name\",\"value\":\"C\"},{\"field\":\"code\",\"value\":\"3\"},{\"field\":\"why\",\"value\":\"x\"}]}")?.proposal.is_none()
+        assert use_tool(app, s, "update_record", "{\"resource\":\"items\",\"id\":1,\"values\":[{\"field\":\"code\",\"value\":\"7\"}]}")?.proposal.is_none()
+        assert use_tool(app, s, "update_record", "{\"resource\":\"items\",\"id\":1,\"values\":[{\"field\":\"why\",\"value\":\"x\"}]}")?.proposal.is_some()
+    }
+}
+
+test "a tab, step or section begins at the next field when its first one is hidden" {
+    let a = field("a", "A", "text").tab("First", "flag", "2").section("Top").hidden_on(["create"])
+    let fields: Vec<Field> = [a.clone(), field("b", "B", "text"), field("c", "C", "text").section("Low").hidden_on(["create"]), field("d", "D", "text").tab("Second")]
+    let left = fields_on(fields, "create")
+    assert left.len() == 2 && left[0].page == "First" && left[0].page_icon == "flag" && left[0].page_badge == "2" && left[0].heading == "Top"
+    // All of its fields are gone, so nothing of it stays.
+    assert left[1].page == "Second" && left[1].heading.is_empty()
+    assert fields_on(fields, "edit").len() == 4
+}
+
+test "a form from a relation table opens in a dialog" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = relation_fixture()?
+        let editor = panel_actor("Editor")
+        app.panel.resources[0].read_only = false
+        for path in ["/admin/people/1", "/admin/people/1/edit"] {
+            let html = panel_body(served(mut app, editor, path, false, []))
+            assert html.contains("data-modal data-stay href=\"/admin/cards/create?owner=1\"") && html.contains("data-modal data-stay href=\"/admin/cards/12/edit\"")
+        }
+        assert !panel_body(served(mut app, editor, "/admin/cards", false, [])).contains("data-stay")
+        // Nobody can make a record for this parent where its form lacks the link.
+        for f in mut app.panel.resources[1].fields { if f.name == "owner" { f.hides = ["create"] } }
+        assert !panel_body(served(mut app, editor, "/admin/people/1", false, [])).contains("/admin/cards/create")
+    }
+}
+
+test "only a password can be revealed, and the button waits for the script" {
+    let html = render_fields([field("pin", "Pin", "password").revealable()], [], [])
+    assert html.contains("fi-input fi-revealable") && html.contains("data-reveal hidden") && html.contains("aria-pressed=\"false\" aria-controls=\"fi-pin\"")
+    assert !render_fields([field("pin", "Pin", "password").revealable().readonly()], [], []).contains("data-reveal")
+    assert fields_valid([field("pin", "Pin", "password").revealable()]) && !fields_valid([field("pin", "Pin", "text").revealable()])
+}
+
+test "options have groups, descriptions, icons and colors" {
+    let car = field("car", "Car", "select").options(["v", "s", "a"]).option_groups(["Swedish", "Swedish", "German & co"])
+    let html = render_fields([car.clone()], [], [])
+    assert html.contains("<optgroup label=\"Swedish\"><option data-option=\"0\" value=\"v\">v</option><option data-option=\"1\" value=\"s\">s</option></optgroup><optgroup label=\"German &amp; co\"><option data-option=\"2\"")
+    assert html.contains("</optgroup></select>")
+    let many = render_fields([car.clone().multiple()], [], [])
+    assert many.contains("<div role=\"group\" aria-label=\"Swedish\"><div class=\"fi-dropdown-header\"") && many.split("role=\"group\" aria-label=").len() == 3
+
+    let plan = field("plan", "Plan", "radio").options(["s", "l"]).descriptions(["One <person>", ""]).inline()
+    let radio = render_fields([plan.clone()], [], [])
+    assert radio.contains("fi-fo-radio fi-inline") && radio.contains("<p class=\"fi-fo-radio-label-description\">One &lt;person&gt;</p>") && radio.split("label-description").len() == 2
+    let list = field("list", "List", "checkboxes").options(["x", "y"]).descriptions(["First", "Second"]).searchable().bulk_toggleable()
+    let boxes = render_fields([list.clone()], [], [])
+    assert boxes.contains("fi-fo-checkbox-list-option-description\">Second") && boxes.contains("data-find hidden") && boxes.contains("data-pick-all hidden") && boxes.contains("fi-fo-checkbox-list-no-search-results-message")
+    assert !render_fields([list.clone().readonly()], [], []).contains("data-pick-all")
+    let state = field("state", "State", "buttons").options(["ok", "bad", "none"]).icons(["check", "warning", ""]).colors(["success", "danger", "gray"])
+    let buttons = render_fields([state.clone()], [], [])
+    assert buttons.contains("fi-color-success fi-bg-color-400") && buttons.contains("fi-color-danger fi-bg-color-600") && buttons.split("<svg").len() == 3
+
+    for f in [car, plan, list, state] { assert fields_valid([f.clone()]) }
+    let wrong: Vec<Field> = [
+        field("a", "A", "select").options(["v", "s"]).option_groups(["One"]),
+        field("a", "A", "select").options(["v", "s", "a"]).option_groups(["One", "Two", "One"]),
+        field("a", "A", "select").options(["v"]).option_groups([""]),
+        field("a", "A", "radio").options(["v"]).option_groups(["One"]),
+        field("a", "A", "select").options(["v"]).descriptions(["One"]),
+        field("a", "A", "radio").options(["v", "s"]).descriptions(["One"]),
+        field("a", "A", "radio").options(["v"]).icons(["check"]),
+        field("a", "A", "buttons").options(["v"]).icons(["nothing"]),
+        field("a", "A", "buttons").options(["v"]).colors(["pink"]),
+        field("a", "A", "select").options(["v"]).searchable(),
+        field("a", "A", "buttons").options(["v"]).multiple().bulk_toggleable(),
+        field("a", "A", "checkboxes").options(["v"]).inline(),
+        field("a", "A", "select").options(["v"]).disabled_options(["s"]),
+        field("a", "A", "select").options(["v"]).disabled_options(["v"]).default_value("v"),
+        field("a", "A", "tags").options(["v"]).disabled_options(["v"]),
+    ]
+    for f in wrong { assert !fields_valid([f.clone()]) }
+}
+
+test "options that depend on another field keep their own extras" {
+    let fields: Vec<Field> = [
+        field("kind", "Kind", "select").options(["a", "b"]),
+        field("size", "Size", "radio").options(["1", "2", "3"]).descriptions(["One", "Two", "Three"]).options_by("kind", ["a", "b", "b"]),
+    ]
+    let html = render_fields(fields, panel_values("kind=b"), [])
+    assert !html.contains("One") && html.contains("<p>2</p><p class=\"fi-fo-radio-label-description\">Two</p>") && html.contains("<p>3</p><p class=\"fi-fo-radio-label-description\">Three</p>")
+}
+
+test "nobody can choose a disabled option that the record does not have" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let r = one_resource([
+            field("name", "Name", "text").required(),
+            field("plan", "Plan", "select").options(["free", "old", "pro"]).option_labels(["Free", "Legacy", "Pro"]).disabled_options(["old"]),
+            field("extras", "Extras", "checkboxes").options(["a", "b"]).disabled_options(["b"]),
+            field("lines", "Lines", "repeater").schema([field("unit", "Unit", "select").options(["m", "ft"]).disabled_options(["ft"])]),
+        ])
+        r.columns = [column("name", "Name"), column("plan", "Plan").editable()]
+        r.actions = [action("retire", "Retire").set("plan", "old").bulk()]
+        let app = seeded_app(one_panel(r), [
+            marrow.Write { table: "items", values: panel_values("name=Old&plan=old&extras=%5B%22b%22%5D&lines=%5B%7B%22unit%22%3A%22ft%22%7D%5D") },
+            marrow.Write { table: "items", values: panel_values("name=New&plan=free") },
+        ])?
+        let admin = panel_actor("Administrator")
+        let fresh = panel_body(served(mut app, admin, "/admin/items/2/edit", false, []))
+        assert fresh.contains("value=\"old\" disabled>Legacy") && fresh.contains("disabled value=\"b\"")
+        let kept = panel_body(served(mut app, admin, "/admin/items/1/edit", false, []))
+        assert kept.contains("value=\"old\" selected>Legacy") && !kept.contains("disabled value=\"b\"") && !kept.contains("value=\"ft\" disabled")
+
+        let same = "&plan=old&extras.1=b&lines.0=1&lines.0.unit=ft"
+        assert served(mut app, admin, "/admin/items/1/edit", true, panel_values("revision=1&name=Still$same")).status == 303
+        for body in ["plan=old", "extras.1=b", "lines.0=1&lines.0.unit=ft"] {
+            let refused = served(mut app, admin, "/admin/items/2/edit", true, panel_values("revision=1&name=New&$body"))
+            assert refused.status == 422 && panel_body(refused).contains("can no longer be chosen.")
+            assert served(mut app, admin, "/admin/items/create", true, panel_values("name=X&$body")).status == 422
+        }
+        // The list, an import and a copy follow the same rule. An action is a decision of the panel.
+        let list = panel_body(served(mut app, admin, "/admin/items", false, []))
+        assert list.contains("<option disabled value=\"old\">Legacy") && list.contains("<option value=\"old\" selected>Legacy")
+        assert served(mut app, admin, "/admin/items/2/cell/plan", true, panel_values("revision=1&value=old")).status == 422
+        assert served(mut app, admin, "/admin/items/1/cell/name", true, panel_values("revision=2&value=X")).status == 403
+        assert served(mut app, admin, "/admin/items/import/run", true, panel_values("csv=name%2Cplan%0AB%2CLegacy")).status == 422
+        assert !panel_body(served(mut app, admin, "/admin/items/1/replicate", false, [])).contains("value=\"old\" selected")
+        assert served(mut app, admin, "/admin/items/bulk/action/retire", true, panel_values("row_2=1")).status == 303
+        assert app.schema.query("items").find(2)?.get()?.values.get("plan")? == "old"
+    }
+}
+
+test "tabs have icons and badges and can stand beside their content" {
+    let fields: Vec<Field> = [field("a", "A", "text").tab("One", "check", "3 <new>"), field("b", "B", "text").tab("Two")]
+    let html = render_fields(fields, [], [])
+    assert html.contains("3 &lt;new&gt;</span>") && html.split("<svg").len() == 2 && !html.contains("fi-vertical")
+    fields[0] = fields[0].clone().vertical()
+    assert render_fields(fields, [], []).contains("fi-sc-tabs fi-contained fi-vertical") && infolist(fields, []).contains("fi-tabs fi-contained fi-vertical")
+    assert fields_valid(fields)
+    for f in [field("a", "A", "text").vertical(), field("a", "A", "text").tab("", "check"), field("a", "A", "text").tab("One", "nothing"), field("a", "A", "text").step("One").vertical()] { assert !fields_valid([f.clone()]) }
+}
+
+test "a date limit can follow the day" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let r = one_resource([
+            field("name", "Name", "text").required(),
+            field("day", "Day", "date").date_range("today", "today+30"),
+            field("trips", "Trips", "repeater").schema([field("on", "On", "date").date_range("today-1", "")]),
+        ])
+        let app = seeded_app(one_panel(r), [])?
+        let now = Session { now: "2027-02-27T23:59:00Z", ..panel_actor("Administrator") }
+        let form = panel_body(served(mut app, now, "/admin/items/create", false, []))
+        assert form.contains("min=\"2027-02-27\" max=\"2027-03-29\"")
+        for (day, status) in [("2027-02-26", 422u16), ("2027-03-30", 422), ("2027-03-29", 303)] {
+            assert served(mut app, now, "/admin/items/create", true, panel_values("name=A&day=$day")).status == status
+        }
+        assert served(mut app, now, "/admin/items/create", true, panel_values("name=B&trips.0=1&trips.0.on=2027-02-25")).status == 422
+        assert served(mut app, now, "/admin/items/create", true, panel_values("name=B&day=2027-02-27&trips.0=1&trips.0.on=2027-02-26")).status == 303
+        // Days later the dates that were fine stay so, and no other early date is.
+        let later = Session { now: "2027-03-05T08:00:00Z", ..now.clone() }
+        let kept = "name=C&day=2027-02-27&trips.0=1&trips.0.on=2027-02-26"
+        assert served(mut app, later, "/admin/items/2/edit", true, panel_values("revision=1&$kept")).status == 303
+        assert served(mut app, later, "/admin/items/2/edit", true, panel_values("revision=2&${kept.replace("day=2027-02-27", "day=2027-02-28")}")).status == 422
+        assert served(mut app, later, "/admin/items/2/edit", true, panel_values("revision=2&${kept.replace("on=2027-02-26", "on=2027-02-27")}")).status == 422
+    }
+    for (low, high, fine) in [("today", "today", true), ("today-7", "2030-01-01", true), ("", "today+0", true), ("today+2", "today+1", false), ("today+", "", false), ("today 1", "", false), ("today+x", "", false), ("tomorrow", "", false)] {
+        assert fields_valid([field("day", "Day", "date").date_range(low, high)]) == fine
+    }
+    assert !fields_valid([field("day", "Day", "text").date_range("today", "")])
+}
+
+test "a value is unique within other fields, on every way in" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let r = one_resource([
+            field("code", "Code", "text").required().unique(["year", "kind"]),
+            field("year", "Year", "number"),
+            field("kind", "Kind", "select").options(["in", "out"]),
+        ])
+        r.columns = [column("code", "Code").editable(), column("year", "Year").editable()]
+        r.actions = [action("move", "Move").set("year", "2027").bulk()]
+        r.soft_delete = true
+        let app = seeded_app(one_panel(r), [
+            marrow.Write { table: "items", values: panel_values("code=A&year=2027&kind=in") },
+            marrow.Write { table: "items", values: panel_values("code=A&year=2026&kind=in") },
+            marrow.Write { table: "items", values: panel_values("code=A&year=2027") },
+        ])?
+        let admin = panel_actor("Administrator")
+        for (body, status) in [("code=A&year=2027&kind=in", 422u16), ("code=A&year=2027", 422), ("code=A&year=2028&kind=in", 303), ("code=A", 303), ("code=A", 422)] {
+            let out = served(mut app, admin, "/admin/items/create", true, panel_values(body))
+            assert out.status == status && (status == 303 || panel_body(out).contains("Another record already has this value."))
+        }
+        // Changing one of the others can also cause it.
+        assert served(mut app, admin, "/admin/items/2/edit", true, panel_values("revision=1&code=A&year=2027&kind=in")).status == 422
+        assert served(mut app, admin, "/admin/items/2/edit", true, panel_values("revision=1&code=A&year=2025&kind=in")).status == 303
+        assert served(mut app, admin, "/admin/items/2/cell/year", true, panel_values("revision=2&value=2027")).status == 422
+        assert served(mut app, admin, "/admin/items/2/action/move", true, panel_values("revision=2")).status is 409 | 422
+        assert served(mut app, admin, "/admin/items/bulk/action/move", true, panel_values("row_2=2")).status == 409
+        assert app.schema.query("items").find(2)?.get()?.values.get("year")? == "2025"
+        for (rows, status) in [("A%2C2027%2Cin", 422u16), ("B%2C2027%2Cin%0AB%2C02027%2Cin", 422), ("B%2C2027%2Cin%0AB%2C2028%2Cin%0AB%2C2028%2C", 303)] {
+            assert served(mut app, admin, "/admin/items/import/run", true, panel_values("csv=code%2Cyear%2Ckind%0A$rows")).status == status
+        }
+        let s = asker("Administrator")
+        assert use_tool(app, s, "update_record", "{\"resource\":\"items\",\"id\":2,\"values\":[{\"field\":\"year\",\"value\":\"2027\"}]}")?.proposal.is_none()
+        assert served(mut app, admin, "/admin/items/bulk/delete", true, panel_values("row_1=1")).status == 303
+        assert served(mut app, admin, "/admin/items/create", true, panel_values("code=A&year=2027&kind=in")).status == 303
+        assert served(mut app, admin, "/admin/items/trash/restore", true, panel_values("row_1=2")).status == 409
+    }
+    let code = field("code", "Code", "text")
+    for f in [code.clone().unique(["code"]), code.clone().unique(["none"]), code.clone().unique(["tags"])] { assert !fields_valid([f.clone(), field("tags", "Tags", "tags")]) }
+    assert fields_valid([code.clone().unique(["day"]), field("day", "Day", "date")])
+}

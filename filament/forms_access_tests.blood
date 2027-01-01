@@ -1,0 +1,304 @@
+namespace filament
+
+// Only administrators know the salary and the note. Others see the grade and cannot change it.
+priv fn staff_resource() -> Resource {
+    Resource {
+        slug: "staff", title: "name", singular: "person", plural: "Staff", importable: true, replicable: true,
+        soft_delete: true, trashed_filter: true, remember_table: true, default_group: "band", search_details: ["salary", "city"],
+        export_columns: [column("name", "Name"), column("salary", "Salary"), column("city", "City").url("https://pay.example.com/{salary}")],
+        policy: .Some(policy().allow_all("Administrator").allow_all("Editor")),
+        badge_key: "salary", badge_value: "74219", default_sort: "salary", order_column: "", default_filters: panel_values("salary.min=1"),
+        tabs: [TableTab { name: "all", label: "Everyone" }, TableTab { name: "rich", label: "Well paid", column: "salary", value: "74219" }],
+        fields: [
+            field("name", "Name", "text").required(),
+            field("salary", "Salary", "number").section("Private terms").visible_to(["Administrator"]).required().default_value("1000").unique(),
+            field("remark", "Remark", "text").visible_to(["Administrator"]),
+            field("grade", "Grade", "select").options(["A", "B"]).default_value("B").editable_by(["Administrator"]).required(),
+            field("reason", "Reason", "text").visible_when("grade", "A").required(),
+            field("city", "City", "text").entry_format(column("city", "City").url("https://pay.example.com/{salary}").open_url_in_new_tab()),
+            field("band", "Pay band", "select").options(["low", "high"]).default_value("low").visible_to(["Administrator"]),
+        ],
+        columns: [
+            column("name", "Name").searchable().sortable().description("remark"),
+            column("salary", "Salary").sortable().summable().range_filter().groupable(),
+            column("remark", "Remark").searchable().editable(),
+            column("grade", "Grade").editable().filterable().groupable(),
+            column("city", "City").editable(),
+            column("band", "Pay band").groupable().toggleable(true),
+            column("created_at", "Since").url("https://pay.example.com/{salary}").open_url_in_new_tab(),
+        ],
+        actions: [
+            action("raise", "Raise").set("salary", "90000").bulk(),
+            action("rich", "Thank the well paid").set("city", "Paris").only_when("salary", "74219"),
+            action("rate", "Rate").ask(field("grade", "Grade", "select").options(["A", "B"])),
+            action("slip", "Payslip").url("https://pay.example.com/{salary}?{city}"),
+            action("promote", "Promote").set("grade", "A").set("reason", "Promoted").bulk(),
+        ],
+    }
+}
+
+priv fn staff_app() -> Application needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    seeded_app(Panel {
+        brand: "Staff", resources: [staff_resource()],
+        widgets: [stat("staff", "Payroll").sum("salary", ""), stat("staff", "Heads"), latest("staff", "Newest", "name").subtitle("remark")],
+        pages: [Page { slug: "pay", title: "Pay", roles: ["Administrator", "Editor"], content: "", widgets: [bar_chart("staff", "Pay by grade", "grade").measure("salary", ""), bar_chart("staff", "Heads by grade", "grade").filter("band")] }],
+    }, [
+        marrow.Write { table: "staff", values: panel_values("name=Mia&salary=74219&remark=probation&grade=A&reason=Lead&city=Rome") },
+        marrow.Write { table: "staff", values: panel_values("name=Noor&salary=52417&remark=steady&grade=B&city=Oslo") },
+    ])?
+}
+
+priv fn secret(text: str) -> bool {
+    ["Salary", "salary", "74219", "52417", "Remark", "remark", "probation", "steady", "Well paid", "well paid", "Payroll", "Pay by grade", "Heads by grade", "Pay band", "pay.example.com", "Payslip", "Raise"].to_vec().any { word => text.contains(word) }
+}
+
+test "a field for some roles shows nowhere to the others" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = staff_app()?
+        let admin = panel_actor("Administrator")
+        let own = Session { own_role: .Some(StoredRole { name: "Clerk", base: "Editor", rights: rights("staff", ["list", "view", "create", "edit", "delete", "export", "history", "run:raise", "run:slip", "run:rich", "run:rate", "run:promote"]), pages: ["pay"] }), ..panel_actor("Editor") }
+        let _ = served(mut app, admin, "/admin/staff/1/edit", true, panel_values("revision=1&name=Mia&salary=74219&remark=probation+over&grade=A&reason=Lead&city=Bern"))
+        let pages = ["/admin", "/admin/pay", "/admin/staff", "/admin/staff/create", "/admin/staff/1", "/admin/staff/1/edit", "/admin/staff/1/history", "/admin/staff/1/history/2",
+            "/admin/staff/1/replicate", "/admin/staff/import", "/admin/staff/export", "/admin/staff/export/options", "/admin/staff/data", "/admin/staff/1/action/promote"]
+        for path in pages {
+            let response = served(mut app, admin, path, false, [])
+            assert response.status == 200
+            for s in [panel_actor("Editor"), own.clone()] {
+                let shown = served(mut app, s, path, false, [])
+                assert shown.status == 200 && !secret(panel_body(shown))
+            }
+        }
+        // An administrator still gets all of it, so the pages above would have shown it.
+        for path in ["/admin", "/admin/pay", "/admin/staff", "/admin/staff/1", "/admin/staff/1/edit", "/admin/staff/1/history", "/admin/staff/export"] { assert secret(panel_body(served(mut app, admin, path, false, []))) }
+        assert app.panel.resources[0].fields.len() == 7
+
+        let editor = panel_actor("Editor")
+        let plain = panel_body(served(mut app, editor, "/admin/staff", false, panel_values("sort=name")))
+        // Neither a search, an order, a filter, a group nor a tab may tell what the field holds.
+        for query in ["sort=name&q=probation", "sort=name&remark=probation"] {
+            let html = panel_body(served(mut app, editor, "/admin/staff", false, panel_values(query)))
+            assert html.contains("/admin/staff/1") == !query.contains("q=") && !html.contains("salary")
+        }
+        for query in ["sort=salary", "sort=salary&direction=desc", "filter_salary.min=60000", "group=salary", "tab=rich"] {
+            let html = panel_body(served(mut app, editor, "/admin/staff", false, panel_values(query)))
+            assert html.contains("/admin/staff/1") && html.contains("/admin/staff/2") && !secret(html)
+            assert !secret(panel_body(served(mut app, editor, "/admin/staff/export", false, panel_values(query))))
+        }
+        assert plain.contains("Mia") && !panel_body(served(mut app, editor, "/admin/search", false, panel_values("q=probation"))).contains("Mia")
+        assert panel_body(served(mut app, admin, "/admin/search", false, panel_values("q=probation"))).contains("Mia")
+        // Both search by city, and only one sees more than that under the result.
+        for s in [editor.clone(), admin.clone()] {
+            let html = panel_body(served(mut app, s, "/admin/search", false, panel_values("q=Mia")))
+            assert html.contains(">Bern</dd>") && secret(html) == (s.account.role == "Administrator")
+        }
+        // Links that need the salary are gone, and the cell leads to the record again.
+        assert plain.contains("href=\"/admin/staff/1\"") && !plain.contains("target=\"_blank\"")
+        assert panel_body(served(mut app, admin, "/admin/staff", false, [])).contains("href=\"https://pay.example.com/74219\" target=\"_blank\"")
+        assert panel_body(served(mut app, admin, "/admin/staff/1", false, [])).contains("href=\"https://pay.example.com/74219\" target=\"_blank\"")
+        // A list that an administrator left behind brings nothing back in the same session, and neither does the address.
+        let asked = panel_values("configured=1&show_band=1&group=band&sort=salary&filter_salary.min=60000&trashed=with")
+        let left = panel_body(served(mut app, admin, "/admin/staff", false, asked))
+        assert left.contains("fi-ta-cell-band") && left.contains("Pay band: ") && !left.contains("id=\"row-2\"")
+        assert panel_body(served(mut app, admin, "/admin/staff", false, [])).contains("fi-ta-cell-band")
+        for s in [editor.clone(), own.clone()] {
+            assert s.id == admin.id && s.csrf == admin.csrf
+            for query in [panel_values(""), asked.clone()] {
+                let html = panel_body(served(mut app, s, "/admin/staff", false, query))
+                assert html.contains("id=\"row-2\"") && !html.contains("band") && !secret(html)
+            }
+        }
+        // The trash in the list keeps the same secrets as the list.
+        let noor = app.schema.query("staff").find(2)?.get()?
+        app.schema.trash("staff", [noor])?
+        for query in ["trashed=with", "trashed=only"] {
+            let html = panel_body(served(mut app, editor, "/admin/staff", false, panel_values(query)))
+            assert html.contains("Noor") && html.contains(">Restore<") && !secret(html)
+        }
+        // No option of the table still names what is gone.
+        let .Some(rest) = panel_for(app.panel, editor) else { fail NotFound {} }
+        assert app.panel.valid() && table_options_valid(rest.resources[0]) && rest.resources[0].export_columns.len() == 2
+        assert nav_badges(app, editor)?.is_empty() && nav_badges(app, admin)?.get("staff")? == 1
+    }
+}
+
+test "what a role may not know or change is refused on every way in" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = staff_app()?
+        let editor = panel_actor("Editor")
+        let row = app.schema.query("staff").find(1)?.get()?
+        // A forged value is ignored, and the rest of the form is saved.
+        let sent = "revision=1&name=Mia+B&salary=1&remark=x&grade=B&reason=Lead+B&city=Bern"
+        assert served(mut app, editor, "/admin/staff/1/edit", true, panel_values(sent)).status == 303
+        row = app.schema.query("staff").find(1)?.get()?
+        assert row.values.get("name")? == "Mia B" && row.values.get("salary")? == "74219" && row.values.get("remark")? == "probation"
+        // The reason still follows the grade that the record has, and not the one that was sent.
+        assert row.values.get("grade")? == "A" && row.values.get("reason")? == "Lead B"
+        let form = panel_body(served(mut app, editor, "/admin/staff/1/edit", false, []))
+        assert form.contains("fi-fo-select fi-disabled") && form.contains("name=\"reason\"")
+
+        // Without the field there is no cell, no action and no such filter.
+        for name in ["salary", "remark", "grade"] { assert served(mut app, editor, "/admin/staff/1/cell/$name", true, panel_values("revision=2&value=A")).status == 403 }
+        assert served(mut app, editor, "/admin/staff/1/cell/city", true, panel_values("revision=2&value=Lima")).status == 303
+        for name in ["raise", "rich", "rate"] { assert served(mut app, editor, "/admin/staff/1/action/$name", true, panel_values("revision=3&grade=B")).status == 404 }
+        assert served(mut app, editor, "/admin/staff/bulk/action/raise", true, panel_values("row_1=3")).status == 404
+        // A fixed value is part of the action, for everyone who may run it.
+        assert served(mut app, editor, "/admin/staff/2/action/promote", true, panel_values("revision=1")).status == 303
+        assert app.schema.query("staff").find(2)?.get()?.values.get("grade")? == "A"
+
+        // A new record gets the defaults of both, also from a copy and from a file.
+        assert served(mut app, editor, "/admin/staff/create", true, panel_values("name=Ola&salary=9&grade=A&city=Riga")).status == 303
+        let made = app.schema.query("staff").find(3)?.get()?
+        assert made.values.get("salary")? == "1000" && made.values.get("grade")? == "B" && (made.values.get("remark") ?? "") == ""
+        let clash = served(mut app, editor, "/admin/staff/create", true, panel_values("name=Pia"))
+        assert clash.status == 409 && !secret(panel_body(clash))
+        let _ = served(mut app, panel_actor("Administrator"), "/admin/staff/3/edit", true, panel_values("revision=1&name=Ola&salary=5&grade=B"))
+        let file = "csv=name%2Csalary%2Cgrade%0AEva%2C7%2CA"
+        let preview = panel_body(served(mut app, editor, "/admin/staff/import", true, panel_values(file)))
+        assert !preview.contains("value=\"salary\"") && !preview.contains("value=\"grade\"")
+        assert served(mut app, editor, "/admin/staff/import/run", true, panel_values("$file&map.1=salary")).status == 422
+        assert served(mut app, editor, "/admin/staff/import/run", true, panel_values(file)).status == 303
+        let eva = app.schema.query("staff").filter("name", "Eva").first()?.get()?
+        assert eva.values.get("salary")? == "1000" && eva.values.get("grade")? == "B"
+
+        // Undoing a change leaves both alone.
+        let admin = panel_actor("Administrator")
+        let now = app.schema.query("staff").find(1)?.get()?
+        let _ = served(mut app, admin, "/admin/staff/1/edit", true, panel_values("revision=${now.revision}&name=Mia&salary=80000&remark=&grade=B&city=Lima"))
+        let last = now.revision + 1
+        let undo = panel_values("revision=$last&field_salary=1&field_grade=1")
+        assert served(mut app, editor, "/admin/staff/1/history/$last", true, undo).status == 422
+        assert app.schema.query("staff").find(1)?.get()?.values.get("salary")? == "80000"
+    }
+}
+
+test "the assistant knows a field only for the roles that may" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = staff_app()?
+        app.assistant = awake()
+        for role in ["Administrator", "Editor"] {
+            let s = asker(role, if role == "Editor" { 2 } else { 1 })
+            let _ = served(mut app, s, "/admin/assistant", true, panel_values("do=ask&text=Who+earns+most"))
+            let .Some(job) = app.assistant.next_job() else { fail NotFound {} }
+            assert secret(job.body) == (role == "Administrator")
+            let whole = std.mem.replace(mut app.panel, panel_for(app.panel, s) ?? app.panel.clone())
+            let found = use_tool(app, s, "list_records", "{\"resource\":\"staff\",\"filters\":[{\"field\":\"salary\",\"match\":\"from\",\"value\":\"60000\"}]}")?
+            assert found.text.starts_with("Error") == (role == "Editor")
+            assert use_tool(app, s, "list_records", "{\"resource\":\"staff\",\"sort\":\"salary\"}")?.text.starts_with("Error") == (role == "Editor")
+            assert use_tool(app, s, "summarize_records", "{\"resource\":\"staff\",\"total_of\":\"salary\"}")?.text.starts_with("Error") == (role == "Editor")
+            assert secret(use_tool(app, s, "read_record", "{\"resource\":\"staff\",\"id\":1}")?.text) == (role == "Administrator")
+            for name in ["salary", "grade"] {
+                let change = use_tool(app, s, "update_record", "{\"resource\":\"staff\",\"id\":2,\"values\":[{\"field\":\"$name\",\"value\":\"${if name == "grade" { "B" } else { "77" }}\"},{\"field\":\"city\",\"value\":\"Kyiv\"}]}")?
+                assert change.proposal.is_none() == (role == "Editor")
+            }
+            app.panel = whole
+        }
+    }
+}
+
+test "files of a field that a role does not know are kept with the record and removed with it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let key = std.text.repeat("ab", 24)
+        let r = Resource {
+            slug: "staff", title: "name", singular: "person", plural: "Staff", columns: [],
+            policy: .Some(policy().allow_all("Administrator").allow_all("Editor")),
+            fields: [field("name", "Name", "text").required(), field("contract", "Contract", "file").visible_to(["Administrator"]), field("photo", "Photo", "image").editable_by(["Administrator"])],
+        }
+        let values = panel_values("name=Mia")
+        values.insert("contract", "[{\"key\":\"$key\",\"name\":\"terms.pdf\"}]")
+        let app = seeded_app(Panel { brand: "Staff", resources: [r] }, [marrow.Write { table: "staff", values }])?
+        app.uploads = "/uploads"
+        let editor = panel_actor("Editor")
+        for path in ["/admin/staff/1", "/admin/staff/1/edit"] { assert !panel_body(served(mut app, editor, path, false, [])).contains("terms.pdf") }
+        assert served(mut app, editor, "/admin/staff/1/files/$key", false, []).status == 404
+        assert served(mut app, editor, "/admin/staff/1/edit", true, panel_values("revision=1&name=Mia+B&remove.contract.$key=1")).status == 303
+        assert app.loose.is_empty() && app.schema.query("staff").find(1)?.get()?.values.get("contract")?.contains(key)
+        for field_name in ["contract", "photo"] {
+            let part = FilePart { field: field_name.clone(), name: "a.png", data: std.bytes.of_str("x") }
+            let response = provide { std.sys.MemFs, std.sys.Random.Fixed } { dispatch(mut app, editor, "/admin/staff/1/edit", true, panel_values("revision=2&name=Mia"), [part])? }
+            assert response.status == (if field_name == "contract" { 400u16 } else { 303u16 })
+        }
+        assert (app.schema.query("staff").find(1)?.get()?.values.get("photo") ?? "").is_empty()
+        assert served(mut app, editor, "/admin/staff/bulk/delete", true, panel_values("row_1=3")).status == 303
+        assert app.loose.any({ file => file.key == key })
+    }
+}
+
+test "the panel refuses access rules for fields that could not hold" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let bare = Resource { slug: "staff", title: "name", singular: "person", plural: "Staff", fields: [], columns: [] }
+        let name = field("name", "Name", "text")
+        let state = field("state", "State", "select").options(["a", "b"])
+        let wrong: Vec<(str, Vec<Field>)> = [
+            ("does not exist", [name.clone(), state.clone().visible_to(["Boss"])]),
+            ("does not exist", [name.clone(), state.clone().editable_by(["Boss"])]),
+            ("every role must see", [name.clone().visible_to(["Editor"])]),
+            ("read only", [name.clone(), state.clone().readonly().editable_by(["Editor"])]),
+            ("default_value", [name.clone(), state.clone().required().visible_to(["Editor"])]),
+            ("default_value", [name.clone(), state.clone().required().editable_by(["Editor"])]),
+            ("default_value", [name.clone(), state.clone().required().hidden_on(["create"])]),
+            ("visible_to", [name.clone(), state.clone().visible_to(["Editor"]), field("why", "Why", "text").visible_when("state", "a")]),
+            ("visible_to", [name.clone(), state.clone().visible_to(["Editor"]), field("why", "Why", "text").visible_when("state", "a").visible_to(["Viewer"])]),
+            ("hidden on edit", [name.clone(), state.clone().hidden_on(["edit"]), field("why", "Why", "text").visible_when("state", "a")]),
+            ("hidden on create", [name.clone(), field("from", "From", "date").hidden_on(["create"]), field("to", "To", "date").after("from")]),
+            ("names the operation", [name.clone(), state.clone().hidden_on(["list"])]),
+            ("names the operation", [name.clone(), state.clone().visible_on(["creating"])]),
+        ]
+        for (why, fields) in wrong {
+            let panel = Panel { brand: "Staff", resources: [Resource { fields: fields.clone(), ..bare.clone() }] }
+            assert field_misuse(panel).contains(why) && !panel.valid() && (try panel.clone().start()).is_err()
+        }
+        let pay = field("pay", "Pay", "number").visible_to(["Administrator"])
+        let tables: Vec<(str, Resource)> = [
+            ("export_columns", Resource { export_columns: [column("pay", "Pay")], ..bare.clone() }),
+            ("would find no column", Resource { columns: [column("pay", "Pay")], ..bare.clone() }),
+            ("would find no column", Resource { columns: [column("pay", "Pay"), column("name", "Name").toggleable(true)], ..bare.clone() }),
+            ("nobody who sees", Resource { columns: [column("name", "Name"), column("state", "State").url("https://a.example/{pay}")], ..bare.clone() }),
+        ]
+        for (why, r) in tables {
+            let panel = Panel { brand: "Staff", resources: [Resource { fields: [name.clone(), state.clone().visible_to(["Editor"]), pay.clone()], ..r.clone() }] }
+            assert field_misuse(panel).contains(why) && !panel.valid()
+        }
+        let entry = state.clone().entry_format(column("state", "State").url("https://a.example/{place}"))
+        let place = field("place", "Place", "text")
+        for (fields, fits) in [
+            ([name.clone(), entry.clone(), place.clone()], true),
+            ([name.clone(), entry.clone(), place.clone().hidden_on(["view"])], false),
+            ([name.clone(), entry.clone().hidden_on(["view"]), place.clone().hidden_on(["view"])], true),
+        ] { assert field_misuse(Panel { brand: "Staff", resources: [Resource { fields: fields.to_vec(), ..bare.clone() }] }).is_empty() == fits }
+        let right: Vec<Vec<Field>> = [
+            [name.clone(), state.clone().visible_to(["Editor", "Administrator"]), field("why", "Why", "text").visible_when("state", "a").visible_to(["Editor"])],
+            [name.clone(), state.clone().required().default_value("a").hidden_on(["create"])],
+            [name.clone(), field("from", "From", "date").hidden_on(["view"]), field("to", "To", "date").after("from")],
+        ]
+        for fields in right { assert Panel { brand: "Staff", resources: [Resource { fields: fields.clone(), ..bare.clone() }] }.valid() }
+        // On a question, a pair or a row there is no operation and no role to ask for.
+        let asks = Resource { fields: [name.clone(), state.clone()], actions: [action("ask", "Ask").ask(state.clone().visible_to(["Editor"]))], ..bare.clone() }
+        let rows = Resource { fields: [name.clone(), field("list", "List", "repeater").schema([state.clone().hidden_on(["edit"])])], ..bare.clone() }
+        for r in [asks, rows] { assert !Panel { brand: "Staff", resources: [r.clone()] }.valid() }
+    }
+}
+
+test "in a panel with teams the same role sees the same fields, and only of its own team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        for f in mut app.panel.resources[1].fields {
+            if f.name == "phone" { f.seen_by = ["Administrator"] }
+            if f.name == "website" { f.changed_by = ["Administrator"] }
+        }
+        assert app.panel.valid() && app.panel.resources[1].slug == "clients"
+        let row = found(app, "clients", 1)?
+        row.values.insert("phone", "555 0199")
+        row.values.insert("website", "https://acorn.example")
+        row = app.schema.save("clients", 1, row.revision, row.values)?
+        for path in ["/admin/clients", "/admin/clients/1", "/admin/clients/1/edit", "/admin/clients/1/history", "/admin/clients/export"] {
+            assert panel_body(asked(mut app, member(1), path)).contains("555 0199")
+            let html = panel_body(asked(mut app, member(1, "Editor"), path))
+            assert !html.is_empty() && !html.contains("555 0199") && !html.contains("Phone")
+        }
+        let sent = "name=New+name&email=a%40example.com&confirm_email=a%40example.com&phone=1&website=https%3A%2F%2Fevil.example&revision=${row.revision}"
+        assert served(mut app, member(2, "Editor"), "/admin/clients/1/edit", true, panel_values(sent)).status == 404
+        assert served(mut app, member(1, "Editor"), "/admin/clients/1/edit", true, panel_values(sent)).status == 303
+        let after = found(app, "clients", 1)?
+        assert after.values.get("name")? == "New name" && after.values.get("phone")? == "555 0199" && after.values.get("website")? == "https://acorn.example"
+    }
+}

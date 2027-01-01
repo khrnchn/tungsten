@@ -82,8 +82,14 @@ priv fn walk(half: u64) needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.F
     state.with { mut run =>
         // A link without roles is there for everyone, wherever it leads.
         run.app.panel.user_links = []
-        // Limits on single records have their own tests.
-        for r in mut run.app.panel.resources { r.policy = .None }
+        // Limits on single records and fields have their own tests.
+        for r in mut run.app.panel.resources {
+            r.policy = .None
+            for f in mut r.fields {
+                f.seen_by = []
+                f.changed_by = []
+            }
+        }
     }
     // One request for each address, and one for each form.
     let all: Vec<Offer> = []

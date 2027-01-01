@@ -106,6 +106,9 @@ test "an entry on the view page opens the same addresses" {
         assert html.contains("<a href=\"https://a.example/?q=1&amp;r=2\" rel=\"noreferrer\">") && !html.contains("/admin/owners/1")
         let second = panel_body(served(mut app, editor, "/admin/items/2", false, []))
         assert !second.contains("href=\"javascript") && second.contains("javascript:alert(1)") && second.contains("<a href=\"/admin/owners/2\">n2</a>")
+        // Neither an entry nor an address may tell what this page leaves out.
+        app.panel.resources[1].fields[2].hides = ["view"]
+        assert !panel_body(served(mut app, editor, "/admin/items/2", false, [])).contains("/admin/owners/2")
     }
 }
 

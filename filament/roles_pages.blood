@@ -48,7 +48,7 @@ priv fn role_fields(app: Application) -> Vec<Field> {
             if app.panel.resource(r.parents.get(key) ?? "") is .Some(parent) && !linked.contains(std.text.lower(parent.plural)) { linked.push(std.text.lower(parent.plural)) }
         }
         let about = if linked.is_empty() { "" } else { "To save records that link to ${std.text.join(linked, " or ")}, this role must see the list of those too." }
-        fields.push(field("can_${r.slug}", "Allowed on ${std.text.lower(r.plural)}", "checkboxes").options(keys).option_labels(labels).repeat_grid(3).hint(about).section(r.plural).full())
+        fields.push(field("can_${r.slug}", "Allowed on ${std.text.lower(r.plural)}", "checkboxes").options(keys).option_labels(labels).repeat_grid(3).hint(about).section(r.plural).full().bulk_toggleable())
     }
     let pages: Vec<str> = []
     let titles: Vec<str> = []

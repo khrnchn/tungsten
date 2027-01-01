@@ -213,7 +213,7 @@ test "actions ask for input, set several fields and recheck their condition" {
         assert app.panel.valid()
         let editor = panel_actor("Editor")
         let detail = panel_body(served(mut app, editor, "/admin/jobs/1", false, []))
-        assert detail.contains("class=\"${btn("danger")}\" href=\"/admin/jobs/1/action/hold\"") && !detail.contains("action/audit")
+        assert detail.contains("href=\"/admin/jobs/1/action/hold\" data-modal class=\"${btn("danger")}\"") && !detail.contains("action/audit")
         assert !panel_body(served(mut app, editor, "/admin/jobs/3", false, [])).contains("action/hold")
         let hold = "/admin/jobs/1/action/hold"
         let ask = panel_body(served(mut app, editor, hold, false, []))
@@ -342,5 +342,149 @@ test "actions ask for structured input" {
         let _ = app.schema.save_all([broken])?
         let batch = plan_batch(app, app.panel.resources[0], editor, panel_values("row_1=3"), panel_values("name=New"), [], .Edit, { _ => "" })?
         assert batch.writes.is_empty() && batch.refused[0].reason == "Steps: What is required."
+    }
+}
+
+test "a link action opens an address made from the record and nothing unsafe" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = release_fixture()?
+        app.panel.resources[0].group_actions = true
+        app.panel.resources[0].actions = [
+            action("find", "Find").url("https://example.com/find?q={name}&at={id}"),
+            action("tag", "Open tag").url("{tag}"),
+            action("mine", "Mine").url("/admin/jobs/{id}/edit").admin_only(),
+            action("later", "Later").url("https://example.com/{id}").disabled_when("state", "Done"),
+        ]
+        assert app.panel.valid()
+        app.schema.save("jobs", 2, 1, panel_values("name=A%26b+%22%2F..&team=Open&state=Active&tag=javascript%3Aalert(1)"))?
+        let viewer = panel_actor("Viewer")
+        for path in ["/admin/jobs", "/admin/jobs/2"] {
+            let html = panel_body(served(mut app, viewer, path, false, []))
+            assert html.contains("href=\"https://example.com/find?q=A%26b%20%22%2F..&amp;at=2\" rel=\"noreferrer\"")
+            assert !html.contains("href=\"javascript:") && !html.contains(">Open tag<") && !html.contains(">Mine<")
+        }
+        assert panel_body(served(mut app, viewer, "/admin/jobs/3", false, [])).contains("<button type=\"button\" disabled class=\"${btn("gray")} fi-disabled\">Later</button>")
+        assert panel_body(served(mut app, panel_actor("Administrator"), "/admin/jobs/2", false, [])).contains("href=\"/admin/jobs/2/edit\" class=")
+        app.panel.resources[0].actions[0] = action("find", "Find").url("https://example.com/{id}", true).tooltip("Search")
+        assert app.panel.valid() && panel_body(served(mut app, viewer, "/admin/jobs/2", false, [])).contains("href=\"https://example.com/2\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"Search (opens in a new tab)\"")
+        // It is no action of the server.
+        for post in [false, true] { assert served(mut app, panel_actor("Administrator"), "/admin/jobs/2/action/find", post, panel_values("revision=2")).status == 404 }
+        assert served(mut app, panel_actor("Administrator"), "/admin/jobs/bulk/action/find", true, panel_values("row_2=2")).status == 404
+        app.panel.resources[0].policy = .Some(policy().allow_all("Administrator").allow("Viewer", [.List, .View]))
+        app.panel.resources[0].scope_key = ""
+        app.panel.resources[0].actions[2].admins_only = false
+        assert app.panel.valid() && !panel_body(served(mut app, viewer, "/admin/jobs/2", false, [])).contains("example.com")
+        for bad in [
+            action("a", "A").url("javascript:alert({id})"), action("a", "A").url("{secret}"), action("a", "A").url("{gone}"), action("a", "A").url("//example.com/{id}"),
+            action("a", "A").url("https://example.com").set("tag", "x"), action("a", "A").url("https://example.com").confirm("Sure?"),
+            action("a", "A").url("https://example.com").bulk(), action("a", "A").url("https://example.com").modal_width("lg"), action("a", "A").url("https://example.com").slide_over(),
+        ] {
+            app.panel.resources[0].actions = [bad.clone()]
+            assert !app.panel.valid()
+        }
+    }
+}
+
+test "a link action leaves out a parent that this person cannot see" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        app.panel.resources[1].group_actions = true
+        app.panel.resources[1].actions = [action("map", "Map").url("https://example.com/boards/{board}")]
+        app.schema.save("posts", 3, 1, panel_values("title=Third&board=2&team=Open&state=Draft"))?
+        for path in ["/admin/posts", "/admin/posts/3"] {
+            assert !panel_body(served(mut app, panel_actor("Editor"), path, false, [])).contains("example.com/boards/2")
+            assert panel_body(served(mut app, panel_actor("Administrator"), path, false, [])).contains("example.com/boards/2")
+        }
+    }
+}
+
+test "a dialog takes the width of its action or opens at the side" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = release_fixture()?
+        let editor = panel_actor("Editor")
+        let plain = panel_body(served(mut app, editor, "/admin/jobs/1/action/hold", false, []))
+        assert plain.contains("<div class=\"fi-modal fi-modal-open\">") && plain.contains("fi-width-4xl")
+        app.panel.resources[0].actions[0] = app.panel.resources[0].actions[0].clone().modal_width("lg").slide_over()
+        app.panel.resources[0].actions[1] = app.panel.resources[0].actions[1].clone().modal_width("screen")
+        assert app.panel.valid()
+        let side = panel_body(served(mut app, editor, "/admin/jobs/1/action/hold", false, []))
+        assert side.contains("<div class=\"fi-modal fi-modal-open fi-modal-slide-over fi-modal-slide-over-from-end\">") && side.contains("fi-align-start fi-width-lg") && !side.contains("fi-width-4xl")
+        assert panel_body(served(mut app, editor, "/admin/jobs/bulk/ask/hold", true, panel_values("row_1=1"))).contains("fi-modal-slide-over")
+        let whole = panel_body(served(mut app, editor, "/admin/jobs/1/action/finish", false, []))
+        assert whole.contains("fi-modal-open fi-width-screen\">") && whole.contains("fi-align-center fi-width-screen")
+        for bad in [action("a", "A").set("tag", "x").modal_width("huge"), action("a", "A").set("tag", "x").modal_width("screen").slide_over()] {
+            app.panel.resources[0].actions = [bad.clone()]
+            assert !app.panel.valid()
+        }
+    }
+}
+
+priv fn led_to(response: http.Response) -> str { response.header("Location") ?? "" }
+
+test "a form leads on to the chosen page with its own message" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = release_fixture()?
+        let editor = panel_actor("Editor")
+        let values = "name=New&team=Open&state=Active"
+        assert led_to(served(mut app, editor, "/admin/jobs/create", true, panel_values(values))) == "/admin/jobs/6"
+        assert app.outbox[0].title == "Record created."
+        app.panel.resources[0].after_create = .Edit
+        app.panel.resources[0].after_save = .List
+        app.panel.resources[0].created_title = "Job <posted>."
+        app.panel.resources[0].saved_title = "Job updated."
+        app.outbox.clear()
+        assert led_to(served(mut app, editor, "/admin/jobs/create", true, panel_values(values))) == "/admin/jobs/7/edit"
+        assert led_to(served(mut app, editor, "/admin/jobs/create", true, panel_values("$values&@another=1"))) == "/admin/jobs/create"
+        // The script reads the new record from the address after a dialog.
+        assert led_to(served(mut app, editor, "/admin/jobs/create", true, panel_values("$values&@dialog=1"))) == "/admin/jobs/9"
+        assert led_to(served(mut app, editor, "/admin/jobs/7/edit", true, panel_values("$values&revision=1"))) == "/admin/jobs"
+        assert app.outbox[0].title == "Job <posted>." && app.outbox[0].url == "/admin/jobs/7"
+        assert app.outbox[3].title == "Job updated." && app.outbox[3].url == "/admin/jobs/7"
+        assert flash_html(app.outbox).contains("Job &lt;posted&gt;.")
+        // An action keeps its own message and leads back to the record.
+        app.outbox.clear()
+        assert led_to(served(mut app, editor, "/admin/jobs/7/action/single", true, panel_values("revision=2"))) == "/admin/jobs/7"
+        assert app.outbox[0].title == "Action completed."
+        // Who may not edit the new record gets to see it.
+        app.panel.resources[0].policy = .Some(policy().allow("Editor", [.List, .View, .Create]))
+        app.panel.resources[0].scope_key = ""
+        assert led_to(served(mut app, editor, "/admin/jobs/create", true, panel_values(values))) == "/admin/jobs/10"
+    }
+}
+
+test "a group gathers its actions behind one button and keeps their rights" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = release_fixture()?
+        app.panel.resources[0].action_groups = [
+            ActionGroup { label: "State <1>", actions: ["finish", "hold"], icon: "bolt" },
+            ActionGroup { label: "Checks", actions: ["audit"] },
+        ]
+        assert app.panel.valid()
+        let editor = panel_actor("Editor")
+        let record = panel_body(served(mut app, editor, "/admin/jobs/1", false, []))
+        assert record.contains("popovertarget=\"actions-jobs-1-0\" class=\"fi-dropdown-trigger ${btn("gray")}\"") && record.contains("<span>State &lt;1&gt;</span>")
+        let menu = record[record.find("id=\"actions-jobs-1-0\"") ?? 0..].clone()
+        assert (menu.find("action/finish") ?? 99999) < (menu.find("action/hold") ?? 0)
+        assert std.text.count(record, "action/hold\"") == 1 && record.contains("action/single\" data-modal class=\"${btn("gray")}\"")
+        // Nothing in the other group is for an editor, so there is no empty button either.
+        assert !record.contains("Checks") && !record.contains("action/audit")
+        assert served(mut app, editor, "/admin/jobs/1/action/audit", true, panel_values("revision=1")).status == 403
+        assert panel_body(served(mut app, panel_actor("Administrator"), "/admin/jobs/1", false, [])).contains("Checks")
+        // On a row it stands beside the links, or beside the menu of the row.
+        let list = panel_body(served(mut app, editor, "/admin/jobs", false, []))
+        assert list.contains("aria-label=\"State &lt;1&gt; for record 1\"") && list.contains("href=\"/admin/jobs/1/edit\"") && !list.contains("action/single")
+        app.panel.resources[0].group_actions = true
+        let both = panel_body(served(mut app, editor, "/admin/jobs", false, []))
+        assert std.text.count(both, "/admin/jobs/1/action/hold\"") == 1 && std.text.count(both, "/admin/jobs/1/action/single\"") == 1
+        assert !panel_body(served(mut app, panel_actor("Viewer"), "/admin/jobs", false, [])).contains("State &lt;1&gt;")
+        for bad in [
+            [ActionGroup { label: "", actions: ["hold"] }], [ActionGroup { label: "A", actions: [] }], [ActionGroup { label: "A", actions: ["gone"] }],
+            [ActionGroup { label: "A", actions: ["hold"], icon: "gone" }], [ActionGroup { label: "A", actions: ["hold", "hold"] }],
+        ] {
+            app.panel.resources[0].action_groups = bad.to_vec()
+            assert !app.panel.valid()
+        }
+        app.panel.resources[0].action_groups = [ActionGroup { label: "A", actions: ["hold"] }, ActionGroup { label: "B", actions: ["hold"] }]
+        assert !app.panel.valid()
     }
 }

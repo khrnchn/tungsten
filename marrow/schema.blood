@@ -32,6 +32,8 @@ pub struct Column {
     pub distinct: bool = false
     /// Another column that the value is unique within, such as the one that holds the owner.
     pub within: str = ""
+    /// Up to three more columns of that kind. Two records that both leave one empty agree on it.
+    pub also_within: Vec<str> = []
     /// Stored values and the text that stands for them when sorting and searching.
     pub labels: Vec<(str, str)> = []
 }
@@ -100,6 +102,8 @@ pub fn Schema.valid(s: Schema) -> bool {
             let name = std.text.lower(c.name)
             if !identifier(name) || system_column(name) || !names.insert(name) { return false }
             if !c.within.is_empty() && !has_column(m, c.within) { return false }
+            // Each one doubles the number of indexes.
+            if c.also_within.len() > 3 || !c.also_within.all({ other => has_column(m, other) && other != c.name }) { return false }
             if c.kind is .Link(parent) && !s.models.any({ model => model.table == parent }) { return false }
         }
         if !has_column(m, m.title) { return false }
@@ -240,11 +244,13 @@ pub fn Schema.create_tables(s: Schema) needs { sql.Db } fails { std.sys.IoError 
             if fresh {
                 let _ = run(scope, .Exec, sql.unsafe_raw("create table \"${m.table}\" (${std.text.join(parts, ", ")})"))?
             }
+            let scoped: Map<str, str> = []
             for c in m.columns {
                 if c.kind is .Link(_) {
                     let _ = run(scope, .Exec, sql.unsafe_raw("create index if not exists \"${m.table}.${c.name}\" on \"${m.table}\" (\"${c.name}\")"))?
                 }
-                for (kind, wanted, keys) in [("unique", c.within.is_empty(), "\"${c.name}\""), ("unique_within", !c.within.is_empty(), "\"${c.within}\", \"${c.name}\"")] {
+                let plain = c.also_within.is_empty()
+                for (kind, wanted, keys) in [("unique", plain && c.within.is_empty(), "\"${c.name}\""), ("unique_within", plain && !c.within.is_empty(), "\"${c.within}\", \"${c.name}\"")] {
                     let name = "\"${m.table}.${c.name}.$kind\""
                     let change = if c.distinct && wanted {
                         step = "Column \"${m.table}.${c.name}\" must be unique, but some records share a value. It"
@@ -252,6 +258,31 @@ pub fn Schema.create_tables(s: Schema) needs { sql.Db } fails { std.sys.IoError 
                     } else { "drop index if exists $name" }
                     let _ = run(scope, .Exec, sql.unsafe_raw(change))?
                 }
+                if !c.distinct || plain { continue }
+                // An index never compares a missing value, so every set of empty columns has an index of its own.
+                let sets: u64 = 1
+                for _ in c.also_within { sets *= 2 }
+                for set in 0..sets {
+                    let keys = if c.within.is_empty() { "" } else { "\"${c.within}\", " }
+                    let rest = ""
+                    let rank: u64 = 1
+                    for other in c.also_within {
+                        if (set / rank) % 2 == 0 { keys.push("\"$other\", ") } else { rest.push(" and \"$other\" is null") }
+                        rank *= 2
+                    }
+                    let name = "${m.table}.${c.name}.unique_scope.$set"
+                    scoped.insert(name.clone(), "CREATE UNIQUE INDEX \"$name\" on \"${m.table}\" ($keys\"${c.name}\") where deleted_at is null$rest")
+                }
+            }
+            // SQLite keeps the text of an index, which tells whether it still has the same columns.
+            for item in run(scope, .Query, sql"select name, sql from sqlite_master where type = 'index' and tbl_name = ${m.table} and name like '%.unique~_scope._' escape '~'")? {
+                let name = text_of(item.vals[0])
+                if scoped.lookup(name) == .Some(text_of(item.vals[1])) { let _ = scoped.remove(name) }
+                else { let _ = run(scope, .Exec, sql"drop index ${quoted(name)}")? }
+            }
+            for name in scoped.keys_view() {
+                step = "\"$name\" keeps values unique, but some records share one. It"
+                let _ = run(scope, .Exec, sql.unsafe_raw(scoped.get(name) ?? ""))?
             }
             for link in m.many {
                 step = "Join table \"${link.through}\""

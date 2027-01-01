@@ -26,8 +26,8 @@ priv fn project_resource() -> Resource {
                 .icons(["check", "warning", "clock"]).colors(["success", "warning", "danger"])
                 .entry_format(column("health", "Health").badge().tone("ok", "success").tone("risk", "warning").tone("late", "danger")),
             field("budget", "Budget", "number").range(0, 999999999).required().prefix("RM").hint("Use whole ringgit.").entry_format(column("budget", "Budget").money("RM")),
-            field("code", "Project code", "text").format("uppercase").starting_with(["PRJ-"]).min_length(7).limit(12).unique().copyable(),
-            field("featured", "Featured project", "toggle").editable_by(["Administrator"]),
+            field("code", "Project code", "text").format("uppercase").starting_with(["PRJ-"]).min_length(7).limit(12).unique().copyable().editable_by(["Administrator"]),
+            field("featured", "Featured project", "toggle"),
             field("start_date", "Start date", "date").before("due_date").section("Schedule").description("The start must come before the due date.").collapsible().persist_collapsed(),
             field("due_date", "Due date", "date"),
 

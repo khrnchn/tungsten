@@ -82,10 +82,12 @@ priv struct StoredFile { slug: str, record: u64, key: str }
 /// Every file that a record or an earlier version of it names.
 priv fn record_files(app: Application, r: Resource, row: marrow.Record) -> Vec<StoredFile> needs { sql.Db } fails { marrow.Error } {
     let out: Vec<StoredFile> = []
-    if app.uploads.is_empty() || !r.fields.any({ f => f.upload() }) { return out }
+    let fields = r.fields.clone()
+    fields.append_move(r.withheld_fields.clone())
+    if app.uploads.is_empty() || !fields.any({ f => f.upload() }) { return out }
     let versions = app.schema.history(r.slug,row.id)?
     for i in 0..=versions.len() {
-        for f in r.fields {
+        for f in fields {
             if !f.upload() { continue }
             let value = if i == 0 { row.values.get(f.name) ?? "" } else { versions[i-1].values.get(f.name) ?? "" }
             if value.is_empty() { continue }
@@ -140,20 +142,24 @@ priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.
     -> http.Response needs { sql.Db, std.sys.Fs, std.sys.Random } fails { marrow.Error, HashNeeded } {
     let creating = row.id == 0
     if !creating && !r.can(s,.Edit,row) { return denied(app.panel,s) }
+    let fields = fields_on(r.fields, if creating { "create" } else { "edit" })
     for part in files {
-        if !r.fields.any({ f => f.upload() && f.name == part.field }) { return http.Response.text(400,"Unexpected file field.") }
+        if !fields.any({ f => f.upload() && f.name == part.field }) { return http.Response.text(400,"Unexpected file field.") }
     }
     let input = params.clone()
-    let active = form_state(r.fields,form_input(r.fields,params,""),false)
+    let typed = form_input(fields,params,"")
+    let fixed = fixed_values(r)
+    for f in fields { if f.barred { typed.insert(f.name.clone(),row.values.get(f.name) ?? (if creating { fixed.get(f.name) ?? "" } else { "" })) } }
+    let active = form_state(fields,typed,false)
     // Without a save the form comes back first, so its files are neither judged nor stored.
     let returning = !(params.get("@rows") ?? "").is_empty() || (creating && params.contains("@go")) || (!creating && sent_revision(params) < row.revision)
     let errors: Map<str,str> = []
     let accepted: Vec<(str, u64)> = []
-    for f in r.fields {
+    for f in fields {
         if !f.upload() { continue }
         if params.contains(f.name) { return http.Response.text(400,"Upload a file instead of submitting a reference.") }
         // Like any other input, a file chosen before its field was hidden is left out.
-        if !active.contains(f.name) { continue }
+        if f.locked || !active.contains(f.name) { continue }
         let items = attachments(row.values.get(f.name) ?? "")
         items.retain { item => params.lookup("remove.${f.name}.${item.key}") != .Some("1") }
         let added: Vec<Attachment> = []
@@ -185,7 +191,7 @@ priv fn save_uploads(mut app: Application, r: Resource, s: Session, row: marrow.
         if items.len() > f.most && !returning { errors.insert(f.name.clone(), "Keep at most ${f.most}.") }
         input.insert(f.name.clone(),if items.is_empty() { "" } else { std.json.encode(items) })
     }
-    if !errors.is_empty() { return edit_page(app,r,s,row,form_input(r.fields,input,""),errors)? }
+    if !errors.is_empty() { return edit_page(app,r,s,row,form_input(fields,input,""),errors)? }
     if !accepted.is_empty() {
         if !private_folder(app.uploads) { fail .Io }
         for (key, i) in accepted {

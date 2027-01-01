@@ -26,7 +26,9 @@ priv fn valid_many(panel: Panel, r: Resource, f: Field, link: ManyLink) -> bool 
     for item in link.extra {
         if !item.saved || item.locked || item.mandatory || item.distinct || item.multi() || item.upload() || item.relation.is_some() { return false }
         if item.kind is "password" | "hidden" | "tags" || !item.children.is_empty() || !item.initial.is_empty() { return false }
-        if item.name is "csrf" | "revision" || !item.controller.is_empty() || !item.depends.is_empty() { return false }
+        if item.name is "csrf" | "revision" || !item.controller.is_empty() || !item.depends.is_empty() || placed(item) { return false }
+        // Nothing resolves these two for the details of a link.
+        if moving(item) || !item.barred_choices.is_empty() { return false }
     }
     fields_valid(link.extra)
 }

@@ -46,6 +46,9 @@ pub struct Resource {
     pub nav_badge: bool = false
     pub badge_key: str = ""
     pub badge_value: str = ""
+    // For the role of this request: what it may not know, and the defaults of all that it cannot fill in.
+    priv withheld_fields: Vec<Field> = []
+    priv withheld_values: Map<str,str> = []
 }
 
 pub struct Panel {
@@ -91,6 +94,7 @@ pub fn Panel.start(move panel: Panel) -> Application needs { sql.Db } fails { st
     let misuse = password_misuse(panel)
     if misuse.is_empty() { misuse = tenancy_misuse(panel) }
     if misuse.is_empty() { misuse = role_misuse(panel) }
+    if misuse.is_empty() { misuse = field_misuse(panel) }
     if !misuse.is_empty() { fail std.sys.io(.Invalid, misuse) }
     if !panel.valid() { fail std.sys.io(.Invalid, "The panel has a missing, repeated or unknown name.") }
     let schema = panel.schema()
@@ -135,7 +139,7 @@ pub fn Panel.schema(panel: Panel) -> marrow.Schema {
             if !f.choice_labels.is_empty() {
                 for i in 0..f.choices.len() { labels.push((f.choices[i].clone(), f.option_label(i))) }
             }
-            columns.push(marrow.Column { name: f.name.clone(), kind, distinct: f.distinct, within: r.owned_by.clone(), labels })
+            columns.push(marrow.Column { name: f.name.clone(), kind, distinct: f.distinct, within: r.owned_by.clone(), also_within: f.scope.clone(), labels })
         }
         if panel.tenancy is .Some(t) && !r.owned_by.is_empty() { columns.push(marrow.column(r.owned_by, .Link(t.resource.slug.clone()))) }
         models.push(marrow.Model {
@@ -154,6 +158,15 @@ priv fn Resource.in_team(r: Resource, move q: marrow.Query, s: Session) -> marro
 /// The live records of a resource in this team, including those that the rules
 /// hide from this user. Tell them no more than that one exists.
 priv fn existing(app: Application, r: Resource, s: Session) -> marrow.Query { r.in_team(app.schema.query(r.slug), s) }
+
+/// Whether another live record already has this value of a unique field, among
+/// those that agree with the `values` to save on all that the field is unique within.
+priv fn already_taken(app: Application, r: Resource, s: Session, f: Field, value: str, values: Map<str,str>, id: u64 = 0) -> bool
+    needs { sql.Db } fails { marrow.Error } {
+    let others = existing(app, r, s).filter(f.name, value).where_sql(sql"t.id <> $id")
+    for key in f.scope { others = others.filter(key, values.get(key) ?? "") }
+    others.count()? > 0
+}
 
 /// Write records of one resource. They get the team of the request here, and a
 /// record of another team makes the whole batch fail.
@@ -269,7 +282,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
             if !identifier(a.name) || !actions.insert(a.name.clone()) || !valid_action(a, names) { return false }
         }
     }
-    password_misuse(panel).is_empty() && tenancy_misuse(panel).is_empty() && role_misuse(panel).is_empty() && panel.schema().valid() && extras_valid(panel)
+    password_misuse(panel).is_empty() && tenancy_misuse(panel).is_empty() && role_misuse(panel).is_empty() && field_misuse(panel).is_empty() && panel.schema().valid() && extras_valid(panel)
 }
 
 /// Why a password field cannot stay as it is configured, and what to do about
@@ -290,8 +303,7 @@ priv fn password_misuse(panel: Panel) -> str {
             let key = f.name
             let used = r.scope_key == key || r.badge_key == key || r.rules().limits.any({ limit => limit.column == key })
             let acted = r.actions.any { a => a.changes().contains(key) || a.when_key == key || a.inputs.any({ i => i.name == key && i.kind != "password" }) }
-            let listed = shown.any { w => w.slug == r.slug && (w.key == key || w.detail == key || w.amount == key || w.trend_key == key || w.filter_key == key
-                || w.filter_date == key || w.filter_select == key || w.columns.any({ c => c.name == key || c.detail_key == key })) }
+            let listed = shown.any { w => w.slug == r.slug && widget_reads(w, key) }
             let problem = if r.columns.any({ c => c.name == key || c.detail_key == key }) { "be a column or its description. Remove it from the columns" }
                 else if r.title == key { "name its records. Choose another title" }
                 else if r.parents.contains(key) { "link to another resource. Use a select" }
@@ -329,7 +341,7 @@ const LISTED: u64 = 50
 /// the first ones that match its other values and its search.
 priv fn schema(app: Application, r: Resource, session: Session, form: Option<Map<str,str>> = .None) -> Vec<Field>
     needs { sql.Db } fails { marrow.Error } {
-    let fields = r.fields.clone()
+    let fields = r.fields.map { f => on_day(f, session.now) }
     for f in mut fields {
         let slug = if f.relation is .Some(link) { link.target.clone() } else { r.parents.get(f.name) ?? { continue } }
         f.linked = true

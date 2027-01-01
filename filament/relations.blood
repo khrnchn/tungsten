@@ -10,7 +10,7 @@ priv fn optional_link(child: Resource, key: str) -> bool {
 
 /// Move a table rendered for `base` onto another page. Its list state is read
 /// back from parameters that start with `prefix`, and `others` keeps the state
-/// of the remaining tables on that page. Links to records are not changed.
+/// of the remaining tables on that page. Links to records keep their address.
 // Escaped cell text cannot contain a quote, so these markers only match real attributes.
 priv fn embed_table(html: str, base: str, path: str, anchor: str, prefix: str, others: Map<str,str>) -> str {
     let out = ""
@@ -24,6 +24,8 @@ priv fn embed_table(html: str, base: str, path: str, anchor: str, prefix: str, o
         let end = part.find("\"") ?? 0
         let own = part[0..end].clone()
         if !own.is_empty() && !own.starts_with("?") {
+            // The script opens these forms over this page and comes back to the table.
+            if own.ends_with("/edit") || own.starts_with("/create") { out.push("data-modal data-stay ") }
             out.push("href=\"$base$part")
             continue
         }
@@ -66,7 +68,8 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
     for child in app.panel.resources {
         if !child.offers(s, .List) { continue }
         for key in child.parents.keys_view() {
-            if child.parents.lookup(key) == .Some(r.slug.clone()) { relations.push((child.clone(), key.clone())) }
+            // A role may not know this link at all.
+            if child.parents.lookup(key) == .Some(r.slug.clone()) && child.fields.any({ f => f.name == key }) { relations.push((child.clone(), key.clone())) }
         }
     }
     for f in r.fields {
@@ -128,7 +131,8 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
         bulk = bulk_item("$path/detach/$relation", "Detach selected", "danger", "m-x-mark", false)
         tools.push("<a class=\"${btn("gray")}\" href=\"$path/attach/$relation\">Attach</a>")
     }
-    tools.push(create_link(child, s, "?$key=${row.id}"))
+    // Without the link on its form a new record would belong to no one.
+    if !child.fields.any({ f => f.name == key && (f.barred || f.hides.contains("create")) }) { tools.push(create_link(child, s, "?$key=${row.id}")) }
     let access = TableAccess {
         context: .Some((child.clone(), s.clone())), across_pages: true, writable: child.offers(s, .Edit), bulk, heading: title, tools, tabs,
         singular: child.singular.clone(), plural: child.plural.clone(),

@@ -65,7 +65,8 @@ priv fn extras_valid(panel: Panel) -> bool {
 
 priv fn nav_badges(app: Application, s: Session) -> Map<str,u64> needs { sql.Db } fails { marrow.Error } {
     let badges: Map<str,u64> = []
-    for r in app.panel.resources {
+    let own = panel_for(app.panel, s)
+    for r in (if own is .Some(panel) { panel.resources.clone() } else { app.panel.resources.clone() }) {
         if (!r.nav_badge && r.badge_key.is_empty()) || !r.offers(s, .List) { continue }
         let query = visible(app, r, s)
         if !r.badge_key.is_empty() { query = query.filter(r.badge_key, r.badge_value) }

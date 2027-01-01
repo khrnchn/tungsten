@@ -1,0 +1,161 @@
+namespace filament
+
+/// Leave this field out of the create form, the edit form or the view page, named "create", "edit" and "view".
+/// Its value is ignored when sent, a new record gets the default and an edit keeps what is stored.
+/// This is about the layout. Lists, actions and the history still show the field, see visible_to.
+pub fn Field.hidden_on(move f: Field, operations: Vec<str>) -> Field { Field { hides: operations.clone(), ..f } }
+
+/// Show this field on these of "create", "edit" and "view" only. See hidden_on.
+pub fn Field.visible_on(move f: Field, operations: Vec<str>) -> Field {
+    // An unknown name stays in the list, so that the panel refuses it.
+    f.hides = operations.filter { name => !(name is "create" | "edit" | "view") }
+    for name in ["create", "edit", "view"] { if !operations.contains(name) { f.hides.push(name.clone()) } }
+    f
+}
+
+/// Only these roles may know this field. For everyone else it does not exist, in forms, lists, filters,
+/// exports, imports, the history, widgets and the assistant, and neither do the actions that use it.
+/// Name every role, also Administrator. A role made in the panel follows the one it is based on.
+pub fn Field.visible_to(move f: Field, roles: Vec<str>) -> Field { Field { seen_by: roles.clone(), ..f } }
+
+/// Only these roles may change this field. Others see it as read only, and get no action that asks for it.
+/// An action that sets a fixed value still works for everyone who may run it.
+pub fn Field.editable_by(move f: Field, roles: Vec<str>) -> Field { Field { changed_by: roles.clone(), ..f } }
+
+/// The fields without the named ones. A tab, step or section that started at one
+/// of those starts at the next field instead, if that one belongs to it.
+priv fn without(fields: Vec<Field>, names: Vec<str>) -> Vec<Field> {
+    let out: Vec<Field> = []
+    let before: Option<Field> = .None
+    for field in fields {
+        let f = field.clone()
+        if before is .Some(start) {
+            let inside = f.page.is_empty()
+            if inside && f.heading.is_empty() && f.notice.is_empty() && f.grid_columns == 0 {
+                f.heading = start.heading.clone()
+                f.container = start.container.clone()
+                f.about = start.about.clone()
+                f.folding = start.folding.clone()
+                f.remember = start.remember
+                f.notice = start.notice.clone()
+                f.explanation = start.explanation.clone()
+                f.grid_columns = start.grid_columns
+            }
+            if inside {
+                f.page = start.page.clone()
+                f.page_icon = start.page_icon.clone()
+                f.page_badge = start.page_badge.clone()
+                f.stepped = start.stepped
+                f.step_about = start.step_about.clone()
+            }
+            f.sideways = f.sideways || start.sideways
+        }
+        let gone = names.contains(f.name)
+        before = if gone { .Some(f.clone()) } else { .None }
+        if !gone { out.push(f) }
+    }
+    out
+}
+
+// Options for the forms, pages and roles of a resource, which mean nothing on any other field.
+priv fn placed(f: Field) -> bool { !f.hides.is_empty() || !f.seen_by.is_empty() || !f.changed_by.is_empty() }
+
+/// The fields that a form or page for this operation has.
+priv fn fields_on(fields: Vec<Field>, operation: str) -> Vec<Field> {
+    let names: Vec<str> = []
+    for f in fields { if f.hides.contains(operation) { names.push(f.name.clone()) } }
+    if names.is_empty() { fields.clone() } else { without(fields, names) }
+}
+
+/// What a new record gets in the fields that this person cannot fill in.
+priv fn fixed_values(r: Resource) -> Map<str, str> {
+    let out = r.withheld_values.clone()
+    for f in r.fields {
+        if f.saved && f.hides.contains("create") && !f.initial.is_empty() { out.insert(f.name.clone(), field_value(f, [], true)) }
+    }
+    out
+}
+
+/// The panel as this person may know it, or none if no field asks for a role. Every page, export and
+/// tool reads its fields from the panel of the request, so what is taken out here is out everywhere.
+priv fn panel_for(panel: Panel, s: Session) -> Option<Panel> {
+    if !panel.resources.any({ r => r.fields.any({ f => !f.seen_by.is_empty() || !f.changed_by.is_empty() }) }) { return .None }
+    let role = if s.own_role is .Some(own) { own.base.clone() } else { s.account.role.clone() }
+    let out = panel.clone()
+    for r in mut out.resources {
+        let gone: Vec<str> = []
+        let barred: Vec<str> = []
+        for f in mut r.fields {
+            let unseen = !f.seen_by.is_empty() && !f.seen_by.contains(role)
+            if !unseen && (f.changed_by.is_empty() || f.changed_by.contains(role)) { continue }
+            if f.saved && !f.initial.is_empty() { r.withheld_values.insert(f.name.clone(), field_value(f, [], true)) }
+            f.locked = true
+            f.barred = true
+            barred.push(f.name.clone())
+            if !unseen { continue }
+            gone.push(f.name.clone())
+            r.withheld_fields.push(f.clone())
+        }
+        r.actions.retain { a => !a.inputs.any({ input => barred.contains(input.name) }) }
+        if gone.is_empty() { continue }
+        r.fields = without(r.fields, gone)
+        r.columns.retain { c => !gone.contains(c.name) }
+        for c in mut r.columns { if gone.contains(c.detail_key) { c.detail_key = "" } }
+        r.tabs.retain { tab => !gone.contains(tab.column) }
+        for key in r.default_filters.keys() { if gone.contains(key.split(".")[0]) { let _ = r.default_filters.remove(key) } }
+        if gone.contains(r.default_sort) { r.default_sort = "" }
+        if gone.contains(r.order_column) { r.order_column = "" }
+        if gone.contains(r.badge_key) { r.nav_badge = false; r.badge_key = "" }
+        // Whether such an action is offered would tell what the field holds.
+        r.actions.retain { a => !gone.any({ name => a.changes().contains(name) || a.when_key == name
+            || (a.hidden_if is .Some(rule) && rule.0 == name) || (a.disabled_if is .Some(other) && other.0 == name) }) }
+        out.widgets.retain { w => w.slug != r.slug || !gone.any({ name => widget_reads(w, name) }) }
+        for p in mut out.pages { p.widgets.retain { w => w.slug != r.slug || !gone.any({ name => widget_reads(w, name) }) } }
+    }
+    .Some(out)
+}
+
+priv fn widget_reads(w: Widget, key: str) -> bool {
+    w.key == key || w.detail == key || w.amount == key || w.trend_key == key || w.filter_key == key
+        || w.filter_date == key || w.filter_select == key || w.columns.any({ c => c.name == key || c.detail_key == key })
+}
+
+/// Why the fields of a form, page or role cannot work as configured, and what to do about it.
+priv fn field_misuse(panel: Panel) -> str {
+    for r in all_resources(panel) {
+        let team = panel.resource(r.slug).is_none()
+        for f in r.fields {
+            let name = "“${f.name}” of ${r.slug}"
+            let limited = !f.seen_by.is_empty() || !f.changed_by.is_empty()
+            if team && (placed(f) || moving(f) || f.children.any({ child => moving(child) })) { return "$name describes a team, whose pages know no roles, operations or moving dates for a field. Remove that option." }
+            for operation in f.hides { if !(operation is "create" | "edit" | "view") { return "$name names the operation “$operation”. Use create, edit or view." } }
+            for roles in [f.seen_by.clone(), f.changed_by.clone()] {
+                if !known_roles(roles, panel.roles) { return "$name names a role that does not exist. Add it to Panel.roles." }
+            }
+            if !f.changed_by.is_empty() && f.locked { return "$name is read only, so nobody can change it. Remove readonly() or editable_by()." }
+            if !f.seen_by.is_empty() && f.name == r.title { return "$name names its records everywhere, so every role must see it. Remove visible_to()." }
+            if f.mandatory && f.saved && f.initial.is_empty() && (limited || f.hides.contains("create")) {
+                return "$name is required, but not everyone who creates a record can fill it in. Give it a default_value()."
+            }
+            let partners = [f.controller.clone(), f.depends.clone()].to_vec()
+            for rule in f.compare.keys_view() { partners.push(f.compare.get(rule) ?? "") }
+            for other in r.fields {
+                if !partners.contains(other.name) { continue }
+                for operation in ["create", "edit", "view"] {
+                    // Only a condition matters on a page that checks nothing.
+                    if operation == "view" && other.name != f.controller { continue }
+                    if other.hides.contains(operation) && !f.hides.contains(operation) { return "$name depends on “${other.name}”, which is hidden on $operation. Hide both there." }
+                }
+                if !other.seen_by.is_empty() && (f.seen_by.is_empty() || !f.seen_by.all({ role => other.seen_by.contains(role) })) {
+                    return "$name would tell about “${other.name}” to roles that may not see that one. Use the same visible_to() on both."
+                }
+            }
+            if f.depends.is_empty() { continue }
+            let target = if f.relation is .Some(link) { link.target.clone() } else { r.parents.get(f.name) ?? "" }
+            if panel.resource(target) is .Some(parent) && parent.fields.any({ other => other.name == f.depends && !other.seen_by.is_empty() }) {
+                return "$name groups its options by “${f.depends}” of $target, which some roles may not see. Remove visible_to() there or options_by() here."
+            }
+        }
+    }
+    ""
+}

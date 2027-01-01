@@ -65,7 +65,8 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
     let columns = lines[top].len()
     if columns > IMPORT_COLUMNS { return Import { problem: "Import at most $IMPORT_COLUMNS columns at a time.", ..result } }
 
-    let fields = schema(app, r, s)?
+    let fields = fields_on(schema(app, r, s)?, "create")
+    let fixed = fixed_values(r)
     // No column can answer a confirmation, so these are not checked either.
     fields.retain { f => f.saved }
     let names: Vec<str> = []
@@ -113,7 +114,7 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
     if taken.len() == 0 { return Import { problem: "No column matches a field. Choose at least one below.", ..result } }
 
     // The first row that holds each value of a unique field.
-    let holders: Map<(str, str),u64> = []
+    let holders: Map<(str, Vec<str>),u64> = []
     for n in top + 1..lines.len() {
         let line = lines[n]
         if !line.any({ cell => !cell.trim().is_empty() }) { continue }
@@ -125,7 +126,7 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
         }
         let input: Map<str,str> = []
         for f in fields {
-            if !f.locked && !f.initial.is_empty() { input.insert(f.name.clone(), f.initial.clone()) }
+            if (!f.locked || f.barred) && !f.initial.is_empty() { input.insert(f.name.clone(), f.initial.clone()) }
         }
         let unresolved: Set<str> = Set.new()
         for i in 0..columns {
@@ -170,7 +171,7 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
             }
         }
         let errors = validate(fields, input)
-        let values = clean(fields, input)
+        let values = merged(clean(fields, input), [], fixed)
         for f in fields {
             if unresolved.contains(f.name) { continue }
             for key in errors.keys_view() {
@@ -180,9 +181,14 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
             if !f.distinct || value.is_empty() || errors.contains(f.name) { continue }
             // The database takes 05 and 5 for the same number.
             if (f.kind == "number" || f.kind == "range") && (try std.num.parse_i64(value)).ok() is .Some(whole) { value = "$whole" }
-            if existing(app, r, s).filter(f.name, value).count()? > 0 { result.errors.push("Row $number, ${f.label}: Another record already has this value.") }
-            else if holders.lookup((f.name.clone(), value.clone())) is .Some(first) { result.errors.push("Row $number, ${f.label}: Row $first has the same value.") }
-            else { holders.insert((f.name.clone(), value), number) }
+            let holder: Vec<str> = [value.clone()]
+            for key in f.scope {
+                let part = values.get(key) ?? ""
+                holder.push(if (try std.num.parse_i64(part)).ok() is .Some(whole) && fields.any({ other => other.name == key && other.kind is "number" | "range" }) { "$whole" } else { part })
+            }
+            if already_taken(app, r, s, f, value, values)? { result.errors.push("Row $number, ${f.label}: Another record already has this value.") }
+            else if holders.lookup((f.name.clone(), holder.clone())) is .Some(first) { result.errors.push("Row $number, ${f.label}: Row $first has the same value.") }
+            else { holders.insert((f.name.clone(), holder), number) }
         }
         let record = marrow.Record { id: number, revision: 0, values }
         if result.errors.len() == before && !r.can(s, .Create, record) {

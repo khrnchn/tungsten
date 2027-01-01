@@ -138,6 +138,10 @@ Resources, with the fields of each:
             }
             if !f.before_text.is_empty() || !f.after_text.is_empty() { out.push(", in ${f.before_text}${f.after_text}") }
             if f.locked { out.push(", cannot be changed") } else if f.mandatory { out.push(", required") }
+            if !f.locked {
+                if f.hides.contains("create") { out.push(", not for new records") }
+                if f.hides.contains("edit") { out.push(", only for new records") }
+            }
             if !f.controller.is_empty() { out.push(", only applies when ${f.controller} is ${f.expected}") }
             out.push("\n")
         }
@@ -202,7 +206,7 @@ priv fn applicable(move q: marrow.Query, fields: Vec<Field>, f: Field) -> marrow
     let value = f.expected.clone()
     while !key.is_empty() {
         let .Some(at) = fields.find_index({ other => other.name == key }) else { return q.where_sql(sql"0") }
-        if fields[at].locked { return q.where_sql(sql"0") }
+        if fields[at].locked && !fields[at].barred { return q.where_sql(sql"0") }
         q = q.filter(key, value)
         value = fields[at].expected.clone()
         key = fields[at].controller.clone()
@@ -254,10 +258,11 @@ priv fn matching(app: Application, r: Resource, s: Session, fields: Vec<Field>, 
 /// Values and differences of a create or update, checked as the forms check them.
 priv fn plan_change(app: Application, r: Resource, s: Session, row: marrow.Record, args: std.json.Value)
     -> Result<(Map<str, str>, Vec<Change>), str> needs { sql.Db } fails { marrow.Error } {
-    let fields = schema(app, r, s)?
+    let fields = fields_on(schema(app, r, s)?, if row.id == 0 { "create" } else { "edit" })
+    let fixed: Map<str, str> = if row.id == 0 { fixed_values(r) } else { [] }
     let input = row.values.clone()
     if row.id == 0 {
-        for f in fields { if !f.locked && !f.initial.is_empty() { input.insert(f.name.clone(), f.initial.clone()) } }
+        for f in fields { if (!f.locked || f.barred) && !f.initial.is_empty() { input.insert(f.name.clone(), f.initial.clone()) } }
     }
     let asked: Vec<str> = []
     for item in json_items(args, "values") {
@@ -277,6 +282,7 @@ priv fn plan_change(app: Application, r: Resource, s: Session, row: marrow.Recor
     fields.retain { f => f.saved }
     let errors = validate(fields, input, row.values)
     let values = clean(fields, input)
+    let outcome = merged(row.values, values, fixed)
     let problems: Vec<str> = []
     for f in fields {
         for key in errors.keys_view() {
@@ -284,14 +290,14 @@ priv fn plan_change(app: Application, r: Resource, s: Session, row: marrow.Recor
             problems.push(if disclosed(f) { "${f.name}: ${errors.get(key) ?? ""}" } else { "This record has a field that only the user can fill in, on its form." })
         }
         let value = values.get(f.name) ?? ""
-        if f.distinct && !value.is_empty() && existing(app, r, s).filter(f.name, value).where_sql(sql"t.id <> ${row.id}").count()? > 0 {
+        if f.distinct && !value.is_empty() && already_taken(app, r, s, f, value, outcome, row.id)? {
             problems.push("${f.name}: Another record already has this value.")
         }
     }
     for name in asked { if !values.contains(name) { problems.push("$name does not apply with the other values of this record.") } }
     if !problems.is_empty() { return .Err(std.text.join(problems, " ")) }
     let updated = row.clone()
-    for name in values.keys_view() { updated.values.insert(name.clone(), values.get(name) ?? "") }
+    updated.values = outcome.clone()
     if !r.can(s, if row.id == 0 { .Create } else { .Edit }, updated) { return .Err("The account of this user cannot save a record like that.") }
     let changes: Vec<Change> = []
     for f in fields {

@@ -110,7 +110,7 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
         let .Some(parent) = app.panel.resource(slug) else { continue }
         if parent.offers(s, .View) { f.related_path = parent.base(s) }
     }
-    let body = infolist(fields, row.values)
+    let body = infolist(fields_on(fields, "view"), row.values)
     body.push(related(app, r, s, row, params)?)
     page(200, shell(app.panel, s, r.slug, "View ${record_title(r,row)}", tools, body, [(record_title(r,row), path.clone()), ("View", "")]))
 }
@@ -153,7 +153,8 @@ priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record,
     let heading = if creating { "Create ${r.singular}" } else { "Edit ${record_title(r,row)}" }
     let submit = if creating { "Create" } else if newer.is_empty() { "Save changes" } else { "Save anyway" }
     let dirty = if errors.is_empty() && newer.is_empty() { "" } else { " data-unsaved" }
-    let fields = schema(app, r, s, .Some(input.clone()))?
+    let fields = fields_on(schema(app, r, s, .Some(input.clone()))?, if creating { "create" } else { "edit" })
+    if !creating { fields = reopened(fields, row.values) }
     let encoding = ""
     for f in mut fields {
         if !f.upload() { continue }

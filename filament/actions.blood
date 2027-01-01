@@ -93,7 +93,7 @@ priv fn valid_action(a: Action, names: Set<str>) -> bool {
     for key in changes.keys_view() {
         if !names.contains(key) { return false }
     }
-    if !fields_valid(a.inputs) || a.inputs.any({ f => f.stepped }) { return false }
+    if !fields_valid(a.inputs) || a.inputs.any({ f => f.stepped || placed(f) }) { return false }
     let asked: Set<str> = Set.new()
     for f in a.inputs {
         if f.upload() || !identifier(f.name) || !asked.insert(f.name.clone()) || changes.contains(f.name) { return false }
@@ -137,24 +137,39 @@ priv fn changed(s: Session, fields: Vec<Field>, row: marrow.Record, values: Map<
     out
 }
 
+// The values of a record after a change, where `fixed` fills what is still empty.
+priv fn merged(stored: Map<str, str>, changes: Map<str, str>, fixed: Map<str, str>) -> Map<str, str> {
+    let out = stored.clone()
+    for key in changes.keys_view() { out.insert(key.clone(), changes.get(key) ?? "") }
+    for key in fixed.keys_view() { if (out.get(key) ?? "").is_empty() { out.insert(key.clone(), fixed.get(key) ?? "") } }
+    out
+}
+
 priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Record,
     params: Map<str, str>, event: str, ability: Ability, only: str = "", move restored: Map<str,Vec<marrow.Pair>> = []) -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     if !(if row.id == 0 { r.offers(s, ability) } else { r.can(s, ability, row) }) { return denied(app.panel, s) }
     let submitted = event == "saved" || event == "created"
-    let input = if submitted { form_input(r.fields, params, "") } else { params.clone() }
-    let fields = schema(app, r, s, .Some(input.clone()))?
-    // Stored values never include unsaved fields, so they cannot be checked here.
-    if !submitted { fields.retain { f => f.saved } }
-    for f in fields {
+    let form = r.clone()
+    // A cell may change a field that the edit form leaves out.
+    for f in mut form.fields { if f.name == only { f.hides = [] } }
+    if row.id == 0 { form.fields = fields_on(form.fields, "create") }
+    else if submitted || event is "confirmed" | "cell" { form.fields = fields_on(form.fields, "edit") }
+    let input = if submitted { form_input(form.fields, params, "") } else { params.clone() }
+    let fixed: Map<str,str> = if row.id == 0 { fixed_values(r) } else { [] }
+    for f in form.fields {
         if !f.locked { continue }
         let _ = input.remove(f.name)
         if row.values.lookup(f.name) is .Some(value) { input.insert(f.name.clone(), value) }
+        else if f.barred && fixed.lookup(f.name) is .Some(value) { input.insert(f.name.clone(), value) }
     }
+    let fields = schema(app, form, s, .Some(input.clone()))?
+    // Stored values never include unsaved fields, so they cannot be checked here.
+    if !submitted { fields.retain { f => f.saved } }
     let command = if submitted { params.get("@rows") ?? "" } else { "" }
     if !command.is_empty() { input = change_rows(fields, input, command) }
     if submitted && row.id > 0 && sent_revision(params) < row.revision {
         for f in fields { if f.kind == "hidden" { input.insert(f.name.clone(), row.values.get(f.name) ?? "") } }
-        return edit_page(app, r, s, row, input, [], newer_version(app, r, s, schema(app, r, s)?, row, input, sent_revision(params))?)?
+        return edit_page(app, r, s, row, input, [], newer_version(app, r, s, schema(app, form, s)?, row, input, sent_revision(params))?)?
     }
     if !command.is_empty() { return edit_page(app, r, s, row, input, [])? }
     if submitted {
@@ -165,11 +180,11 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         }
     }
     let errors = validate(fields, input, row.values)
+    let outcome = merged(row.values, clean(fields, input), fixed)
     for f in fields {
         let value = field_value(f, input, false)
         if !f.distinct || value.is_empty() || errors.contains(f.name) { continue }
-        let others = existing(app, r, s).filter(f.name, value).where_sql(sql"t.id <> ${row.id}")
-        if others.count()? > 0 { errors.insert(f.name.clone(), "Another record already has this value.") }
+        if already_taken(app, r, s, f, value, outcome, row.id)? { errors.insert(f.name.clone(), "Another record already has this value.") }
     }
     if event == "created" && params.lookup("@go") is .Some(step) {
         let target = std.num.parse_u64(step) ?? 0
@@ -186,6 +201,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let changes = clean(fields, input)
     if !only.is_empty() { for key in changes.keys() { if key != only { let _ = changes.remove(key) } } }
     let updated = changed(s, fields, row, changes, submitted)?
+    updated.values = merged(updated.values, [], fixed)
     // An action may leave the state that its own rule asks for.
     if !r.can(s, if event == "action" { Ability.View } else { ability }, updated) {
         let unmet = rules_for(r, s).unmet(s.account, ability, updated)
@@ -241,8 +257,8 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
 /// The classes of a button. The shades follow Filament's own contrast rules for its default palettes.
 priv fn btn(color: str) -> str {
     "fi-btn fi-size-md fi-ac-btn-action${match color {
-        "primary" => " fi-color fi-color-primary fi-bg-color-400 hover:fi-bg-color-300 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-900 hover:fi-text-color-800 dark:fi-text-color-950 dark:hover:fi-text-color-950",
-        "danger" => " fi-color fi-color-danger fi-bg-color-600 hover:fi-bg-color-500 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-0 hover:fi-text-color-0 dark:fi-text-color-0 dark:hover:fi-text-color-0",
+        "primary" | "success" | "warning" => " fi-color fi-color-$color fi-bg-color-400 hover:fi-bg-color-300 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-900 hover:fi-text-color-800 dark:fi-text-color-950 dark:hover:fi-text-color-950",
+        "danger" | "info" => " fi-color fi-color-$color fi-bg-color-600 hover:fi-bg-color-500 dark:fi-bg-color-600 dark:hover:fi-bg-color-500 fi-text-color-0 hover:fi-text-color-0 dark:fi-text-color-0 dark:hover:fi-text-color-0",
         _ => "",
     }}"
 }
@@ -427,7 +443,11 @@ priv fn action_inputs(app: Application, r: Resource, s: Session, a: Action, inpu
 priv fn unlocked(r: Resource, changes: Map<str, str>) -> Resource {
     let open = r.clone()
     for f in mut open.fields {
-        if changes.contains(f.name) { f.locked = false }
+        if changes.contains(f.name) {
+            f.locked = false
+            f.barred = false
+            f.barred_choices.clear()
+        }
     }
     open
 }
@@ -588,19 +608,38 @@ priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, pa
 /// fill in are kept, so locked, inactive and unsaved values stay behind.
 priv fn replica(app: Application, r: Resource, s: Session, row: marrow.Record) -> Map<str, str>
     needs { sql.Db } fails { marrow.Error } {
-    let fields = schema(app, r, s)?
+    let fields = fields_on(schema(app, r, s)?, "create")
     let values = clean(fields, row.values)
     if fields.any({ f => f.relation.is_some() }) { values.insert("@replica", "${row.id}.${row.revision}") }
     for f in fields {
         let value = values.get(f.name) ?? ""
         let chosen: Vec<str> = if f.multi() { list_of(value) } else { [value] }
         let missing = r.parents.contains(f.name) && chosen.any({ id => !f.choices.contains(id) })
-        if f.upload() || f.kind == "password" || missing || r.replicate_except.contains(f.name) { let _ = values.remove(f.name) }
+        if f.upload() || f.kind == "password" || missing || chosen.any({ item => f.barred_choices.contains(item) }) || r.replicate_except.contains(f.name) { let _ = values.remove(f.name) }
     }
     values
 }
 
+/// Answer one request with the panel as this person may know it.
 priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, params: Map<str, str>, files: Vec<FilePart> = [])
+    -> http.Response needs { sql.Db, std.sys.Random, std.sys.Fs } fails { marrow.Error, HashNeeded } {
+    let .Some(own) = panel_for(app.panel, session) else { return routed(mut app, session, path, post, params, files)? }
+    let whole = std.mem.replace(mut app.panel, own)
+    let response = routed(mut app, session, path, post, params, files) catch {
+        HashNeeded { password, against } => {
+            app.panel = move whole
+            fail HashNeeded { password, against }
+        },
+        e => {
+            app.panel = move whole
+            fail e
+        },
+    }
+    app.panel = move whole
+    response
+}
+
+priv fn routed(mut app: Application, session: Session, path: str, post: bool, params: Map<str, str>, files: Vec<FilePart>)
     -> http.Response needs { sql.Db, std.sys.Random, std.sys.Fs } fails { marrow.Error, HashNeeded } {
     if post && !app.table_views.is_empty() && session.id != 0 {
         let live = app.accounts.live_sessions()?

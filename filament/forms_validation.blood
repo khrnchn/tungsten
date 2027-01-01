@@ -19,7 +19,15 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
         for key in f.display.icons.keys_view() {
             if icon_shape(f.display.icons.get(key) ?? "").is_empty() { return false }
         }
-        if !f.rules_valid() { return false }
+        if !f.rules_valid() || !choices_valid(f) { return false }
+        if f.revealed && f.kind != "password" { return false }
+        if f.page.is_empty() && (!f.page_icon.is_empty() || !f.page_badge.is_empty() || f.sideways) { return false }
+        if f.stepped && f.sideways { return false }
+        if f.scope.len() > 3 || (!f.scope.is_empty() && !f.distinct) { return false }
+        for key in f.scope {
+            if key == f.name || !fields.any({ other => other.name == key && other.saved && !other.multi() && other.children.is_empty() && !other.upload() && !(other.kind is "tags" | "rich" | "password") }) { return false }
+        }
+        if !f.page_icon.is_empty() && icon_shape(f.page_icon).is_empty() { return false }
         if !f.depends.is_empty() {
             if !(f.kind is "select" | "radio" | "buttons" | "checkboxes") || f.choice_groups.len() != f.choices.len() { return false }
             let reachable = false
@@ -61,7 +69,7 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
         let names: Set<str> = Set.new()
         for child in f.children {
             if !identifier(child.name) || !names.insert(child.name.clone()) { return false }
-            if child.upload() || child.multi() || child.locked || !child.saved || !child.children.is_empty() { return false }
+            if child.upload() || child.multi() || child.locked || !child.saved || !child.children.is_empty() || placed(child) { return false }
             if !child.heading.is_empty() || !child.page.is_empty() || !child.depends.is_empty() || child.creatable { return false }
             if child.kind is "tags" | "hidden" | "password" | "repeater" | "keyvalue" { return false }
         }
@@ -70,19 +78,59 @@ pub fn fields_valid(fields: Vec<Field>) -> bool {
     true
 }
 
+// What an option of a list adds must fit the kind of control, and name every option once.
+priv fn choices_valid(f: Field) -> bool {
+    for texts in [f.headings.clone(), f.notes.clone(), f.symbols.clone(), f.tones.clone()] {
+        if !texts.is_empty() && texts.len() != f.choices.len() { return false }
+    }
+    if !f.headings.is_empty() && f.kind != "select" { return false }
+    let seen: Vec<str> = []
+    for i in 0..f.headings.len() {
+        let heading = f.headings[i]
+        if heading.is_empty() { return false }
+        if i > 0 && f.headings[i - 1] == heading { continue }
+        if seen.contains(heading) { return false }
+        seen.push(heading.clone())
+    }
+    if !f.notes.is_empty() && !(f.kind is "radio" | "checkboxes") { return false }
+    if (!f.symbols.is_empty() || !f.tones.is_empty()) && f.kind != "buttons" { return false }
+    if f.symbols.any({ name => !name.is_empty() && icon_shape(name).is_empty() }) { return false }
+    if f.tones.any({ name => !(name is "gray" | "primary" | "success" | "danger" | "info" | "warning") }) { return false }
+    if (f.finds || f.picks_all) && f.kind != "checkboxes" { return false }
+    if f.in_line && f.kind != "radio" { return false }
+    let first: Vec<str> = if f.multi() { list_of(f.initial) } else { [f.initial.clone()] }
+    // A new record may start with such an option only where nobody chooses.
+    f.barred_choices.all({ value => f.choices.contains(value) && (f.multi() || f.single_choice()) && (!first.contains(value) || f.locked || f.hides.contains("create")) })
+}
+
+// An option that the record already has stays open to it.
+priv fn reopened(fields: Vec<Field>, stored: Map<str, str>) -> Vec<Field> {
+    let out = fields.clone()
+    for f in mut out {
+        let value = stored.get(f.name) ?? ""
+        let chosen = list_of(value)
+        f.barred_choices.retain { item => item != value && !chosen.contains(item) }
+        for row in rows_of(value) { if !f.children.is_empty() { f.children = reopened(f.children, row) } }
+    }
+    out
+}
+
 /// Return at most one error per active field, keyed by storage name. Errors
 /// inside rows are keyed as name.0.child. `stored` holds the values of the
 /// record as it is, for the passwords that stay the same.
 pub fn validate(all: Vec<Field>, input: Map<str, str>, stored: Map<str, str> = []) -> Map<str, str> {
-    let fields = narrowed(all, input, false)
+    let fields = narrowed(reopened(all, stored), input, false)
     let state = form_state(fields, input, false)
     let errors: Map<str, str> = Map.new()
     for f in fields {
+        if f.locked { continue }
         let .Some(value) = state.lookup(f.name) else { continue }
         // Only a hash is left of a stored password, so its rules no longer apply.
         let kept = stored_password(f, stored)
         if !kept.is_empty() && (value == kept || (value.is_empty() && (state.get(password_source(f)) ?? "").is_empty())) { continue }
-        let error = field_error(f, value)
+        // Its first and last date have moved on since it was saved.
+        let settled = f.rules.moves && stored.lookup(f.name) == .Some(value.clone())
+        let error = field_error(if settled { Field { rules: FieldRules { earliest: "", latest: "", ..f.rules.clone() }, ..f.clone() } } else { f.clone() }, value)
         for rule in f.compare.keys_view() {
             if !error.is_empty() { break }
             let key = f.compare.get(rule) ?? ""
@@ -101,7 +149,13 @@ pub fn validate(all: Vec<Field>, input: Map<str, str>, stored: Map<str, str> = [
         if f.children.is_empty() { continue }
         let data = rows_of(value)
         for i in 0..data.len() {
-            let nested = validate(f.children, data[i])
+            let kept: Map<str, str> = []
+            for old in rows_of(stored.get(f.name) ?? "") {
+                for child in f.children {
+                    if child.rules.moves && old.lookup(child.name) == data[i].lookup(child.name) { kept.insert(child.name.clone(), old.get(child.name) ?? "") }
+                }
+            }
+            let nested = validate(f.children, data[i], kept)
             for key in nested.keys_view() { errors.insert("${f.name}.$i.$key", nested.get(key) ?? "") }
         }
     }
@@ -170,6 +224,7 @@ priv fn field_error(f: Field, value: str) -> str {
             if (f.multi() || !f.choices.is_empty()) && !f.choices.contains(item) {
                 return "Choose from the available options."
             }
+            if f.barred_choices.contains(item) { return "“${shown_choice(f, item)}” can no longer be chosen." }
         }
         if f.kind == "keyvalue" {
             let names: Set<str> = Set.new()
@@ -217,6 +272,7 @@ priv fn field_error(f: Field, value: str) -> str {
     if (f.single_choice() || !f.choices.is_empty()) && !f.choices.contains(value) {
         return "Choose one of the available options."
     }
+    if f.barred_choices.contains(value) { return "“${shown_choice(f, value)}” can no longer be chosen." }
     if f.boolean() && value != "1" { return "Choose yes or no." }
     match f.kind {
         "email" => if !valid_email_address(value) { return "Enter a valid email address." },
@@ -268,11 +324,17 @@ priv fn field_error(f: Field, value: str) -> str {
     ""
 }
 
+priv fn shown_choice(f: Field, value: str) -> str {
+    if f.choices.find_index({ choice => choice == value }) is .Some(at) { f.option_label(at) } else { value.clone() }
+}
+
 pub struct FieldRules {
     pub places: u64 = 0
     pub multiple: str = ""
     pub earliest: str = ""
     pub latest: str = ""
+    // Set for a request whose first and last date follow from the current day.
+    priv moves: bool = false
     pub pattern: str = ""
     pub message: str = ""
     pub required_value: str = ""
@@ -290,6 +352,8 @@ pub fn Field.multiple_of(move f: Field, step: str) -> Field {
 }
 
 /// The first and last date to allow, such as "2027-01-31". Either may be empty.
+/// A bound that moves with the current day in UTC is "today", "today+30" or "today-7", in days.
+/// A record that was saved with an earlier bound keeps its date.
 pub fn Field.date_range(move f: Field, min: str, max: str) -> Field {
     f.rules.earliest = min.clone()
     f.rules.latest = max.clone()
@@ -331,6 +395,29 @@ pub fn Field.message(move f: Field, text: str) -> Field {
     f
 }
 
+priv fn moving(f: Field) -> bool { f.rules.earliest.starts_with("today") || f.rules.latest.starts_with("today") }
+
+// The date that a bound stands for, or nothing if it cannot be read.
+priv fn day_of(bound: str, today: str) -> str {
+    if !bound.starts_with("today") { return bound.clone() }
+    let day = std.time.parse_date(today) ?? { return "" }
+    let shift = bound[5..]
+    if shift.is_empty() { return std.time.format_date(day) }
+    if shift.len() > 6 || !(shift.starts_with("+") || shift.starts_with("-")) { return "" }
+    let days = std.num.parse_u64(shift[1..]) ?? { return "" }
+    std.time.format_date(std.time.add_days(day, if shift.starts_with("-") { 0 - days.to_i64() } else { days.to_i64() }))
+}
+
+/// The field with its moving dates as they are at `now`, also inside rows.
+priv fn on_day(f: Field, now: str) -> Field {
+    let out = f.clone()
+    out.rules.moves = moving(f)
+    out.rules.earliest = day_of(f.rules.earliest, now[0..std.num.min(now.len(), 10)])
+    out.rules.latest = day_of(f.rules.latest, now[0..std.num.min(now.len(), 10)])
+    for child in mut out.children { child = on_day(child, now) }
+    out
+}
+
 priv fn Field.rules_valid(f: Field) -> bool {
     let r = f.rules
     if !r.pattern.is_empty() && (try regex.Matcher.compile("^(?:${r.pattern})$", regex.CompileOptions {})).is_err() { return false }
@@ -342,11 +429,15 @@ priv fn Field.rules_valid(f: Field) -> bool {
         if !step.gt(decimal.Decimal.ZERO) { return false }
         if f.lower is .Some(min) && (decimal.Decimal.from_i64(min).checked_rem(step) ?? decimal.Decimal.ONE) != decimal.Decimal.ZERO { return false }
     }
-    for bound in [r.earliest.clone(), r.latest.clone()] {
+    // Two moving bounds keep their distance, so any day tells whether they are in order.
+    if r.earliest.starts_with("today") && r.latest.starts_with("today") && day_of(r.earliest, "2000-01-01") > day_of(r.latest, "2000-01-01") { return false }
+    for text in [r.earliest.clone(), r.latest.clone()] {
+        let bound = day_of(text, "2000-01-01")
+        if bound.is_empty() && !text.is_empty() { return false }
         if bound.is_empty() { continue }
         if f.kind != "date" || (try std.time.parse_date(bound)).is_err() || bound.starts_with("0000-") { return false }
     }
-    r.latest.is_empty() || r.earliest <= r.latest
+    moving(f) || r.latest.is_empty() || r.earliest <= r.latest
 }
 
 priv fn comparison_error(f: Field, value: str, rule: str, label: str, expected: str) -> str {

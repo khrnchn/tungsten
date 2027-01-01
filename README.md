@@ -221,11 +221,14 @@ The panel uses the driver of the plain Marrow column, which needs no C code. It 
 
 - **Tables:** search, sort, filters, list tabs, groups that collapse, totals, inline editing, reordering, column types, paging, and CSV or Excel export with the columns you choose
 - **Forms:** step-by-step forms, tabs, sections, column layouts, repeaters, tags, multi-selects, markdown, a rich text editor, file and image uploads, and validation on the server
+- **Choices:** groups, descriptions, icons and colors for options, options nobody can pick any more, and search with select all for checkboxes
+- **Fields by page and role:** hide a field on create, edit or view, and say which roles may see it and which may change it, on every page, in exports and for the assistant
+- **Limits:** dates that follow the day, such as `date_range("today", "today+30")`, and values that are unique within other fields, such as `unique(["year"])`
 - **Linked records:** options that follow another field, search on the server for long lists, and a dialog to create a missing one
 - **Many-to-many links:** pick several records in one field, filter by them, show them as badges or a count, and keep details on each link
 - **Detail pages:** badges, icons, colors, images, copy buttons and repeated rows, in the same layout as the form
 - **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
-- **Resources:** relation tables in tabs with attach and detach, trash and restore, and a policy per role and record
+- **Resources:** relation tables in tabs with attach and detach, where records are made and edited in a dialog, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
 - **Accounts:** sign-in with a password and an authenticator app, password reset by email, roles in code and roles made in the panel, teams with their own records and a switcher, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters

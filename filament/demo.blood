@@ -19,10 +19,11 @@ priv fn project_resource() -> Resource {
             field("name", "Project name", "text").required().limit(120),
             field("client_id", "Client", "select").required().placeholder("Select a client"),
 
-            field("status", "Status", "select").required().tab("Overview").entry_format(column("status", "Status").badge().tone("On hold", "warning"))
+            field("status", "Status", "select").required().tab("Overview", "projects").entry_format(column("status", "Status").badge().tone("On hold", "warning"))
                 .options(["Planning", "Active", "On hold", "Completed"]).default_value("Planning"),
             field("hold_reason", "Reason for hold", "text").visible_when("status", "On hold").required().limit(200).full(),
             field("health", "Health", "buttons").options(["ok", "risk", "late"]).option_labels(["On track", "At risk", "Running late"]).default_value("ok")
+                .icons(["check", "warning", "clock"]).colors(["success", "warning", "danger"])
                 .entry_format(column("health", "Health").badge().tone("ok", "success").tone("risk", "warning").tone("late", "danger")),
             field("budget", "Budget", "number").range(0, 999999999).required().prefix("RM").hint("Use whole ringgit.").entry_format(column("budget", "Budget").money("RM")),
             field("code", "Project code", "text").format("uppercase").starting_with(["PRJ-"]).min_length(7).limit(12).unique().copyable(),
@@ -30,13 +31,13 @@ priv fn project_resource() -> Resource {
             field("start_date", "Start date", "date").before("due_date").section("Schedule").description("The start must come before the due date.").collapsible().persist_collapsed(),
             field("due_date", "Due date", "date"),
 
-            field("skills", "Skills", "select").multiple().tab("Scope").placeholder("Choose skills")
+            field("skills", "Skills", "select").multiple().tab("Scope", "list").placeholder("Choose skills")
                 .options(["design", "code", "copy", "photo"]).option_labels(["Design", "Development", "Copywriting", "Photography"]),
             field("channels", "Channels", "checkboxes").options(["Web", "Print", "Social"]),
             field("tags", "Keywords", "tags").limit(24).items(0, 8).hint("Separate keywords with commas."),
             field("labels", "Tags", "select").belongs_to_many("tags", "project_tag", [field("note", "Note", "text").limit(120)]),
 
-            field("milestones", "Milestones", "repeater").tab("Delivery").placeholder("Add milestone").titled_by("title").cloneable().repeat_grid(2).schema([
+            field("milestones", "Milestones", "repeater").tab("Delivery", "flag").placeholder("Add milestone").titled_by("title").cloneable().repeat_grid(2).schema([
                 field("title", "Title", "text").required().limit(80),
                 field("due", "Due", "date"),
                 field("status", "Status", "select").options(["Open", "Blocked", "Done"]).default_value("Open").required(),
@@ -44,7 +45,7 @@ priv fn project_resource() -> Resource {
             ]),
             field("facts", "Facts", "keyvalue").placeholder("Add fact"),
 
-            field("notes", "Notes", "markdown").tab("Notes").limit(3000).hint("Markdown: headings, bold, italic, code, lists and links."),
+            field("notes", "Notes", "markdown").tab("Notes", "page").limit(3000).hint("Markdown: headings, bold, italic, code, lists and links."),
         ],
         columns: [
             column("name", "Project").searchable().sortable().limit(48).description("code"),
@@ -83,7 +84,7 @@ priv fn client_resource() -> Resource {
             field("color", "Brand color", "color"),
             field("logo", "Logo", "image").accept([], 1_048_576),
             field("documents", "Documents", "file").accept(["application/pdf", "text/plain"], 1_048_576).items(0, 3).full(),
-            field("import_id", "CRM number", "text").readonly().prefix("#").section("Internal").description("Set when a client comes from another system.").collapsed().persist_collapsed(),
+            field("import_id", "CRM number", "text").readonly().prefix("#").section("Internal").description("Set when a client comes from another system.").collapsed().persist_collapsed().hidden_on(["create"]),
         ],
         columns: [
             column("name", "Client").searchable().sortable(),
@@ -110,7 +111,7 @@ priv fn task_resource() -> Resource {
             field("project_id", "Project", "select").placeholder("No project"),
             field("start_date", "Start date", "date"),
             field("due_date", "Due date", "date").after("start_date"),
-            field("priority", "Priority", "radio").options(["Low", "Medium", "High"]).default_value("Medium").required(),
+            field("priority", "Priority", "radio").options(["Low", "Medium", "High"]).default_value("Medium").required().inline(),
             field("status", "Status", "select").options(["To do", "In progress", "Done"]).default_value("To do").required(),
             field("waiting_on", "Waiting on", "select").placeholder("Nobody"),
             field("position", "Position", "number").readonly(),
@@ -169,7 +170,7 @@ priv fn invoice_resource() -> Resource {
             field("reference", "Bank reference", "text").column_span(2).limit(60).required_with("paid_on"),
             field("remind_after", "First reminder", "number").fieldset("Reminders").range(1, 90).suffix("days late"),
             field("warn_after", "Final notice", "number").range(1, 180).suffix("days late").greater_than("remind_after"),
-            field("notes", "Notes", "textarea").section("Internal").description("Not shown to the client.").aside().limit(1000),
+            field("notes", "Notes", "textarea").section("Internal").description("Not shown to the client or to viewers.").aside().limit(1000).visible_to(["Administrator", "Editor"]),
         ],
         columns: [
             column("number", "Number").searchable().sortable(),

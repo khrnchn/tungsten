@@ -17,6 +17,8 @@ details:not([open])>summary>.fi-section-collapse-btn{rotate:180deg}
 .fi-fo-repeater-item-header-label>label{display:block;cursor:pointer;overflow:hidden;text-overflow:ellipsis}
 .js [data-redraw]{display:none}
 .fi-tabs-item{position:relative;cursor:pointer}
+@media(max-width:39.99rem){.fi-sc-tabs.fi-vertical{flex-direction:column}.fi-tabs.fi-vertical.fi-contained{border-inline-end-width:0;border-bottom-width:1px}.fi-sc-tabs.fi-vertical .fi-sc-tabs-tab.fi-active{margin:0}}
+[data-reveal] [aria-pressed=false] svg:last-child,[data-reveal] [aria-pressed=true] svg:first-child{display:none}
 .fi-tabs-item:has(:checked){background:var(--gray-50)}.dark .fi-tabs-item:has(:checked){background:#ffffff0d}
 .fi-tabs-item:has(:checked) .fi-tabs-item-label{color:var(--primary-700)}.dark .fi-tabs-item:has(:checked) .fi-tabs-item-label{color:var(--primary-400)}
 .fi-tabs-item:has(:focus-visible){outline:2px solid var(--primary-600);outline-offset:-2px}

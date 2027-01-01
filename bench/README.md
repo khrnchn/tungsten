@@ -6,53 +6,54 @@ Run `bench/run.sh` from the repository root with Docker. It builds the image and
 
 ## Results
 
-Measured on 1 January 2027 on an Apple M5 in Docker, with 15 rounds on two CPU cores. The table shows operations per second, so higher is better. The fastest ORM of each column is bold. Raw SQL is there for comparison.
+Measured on 1 January 2027 on an Apple M5 in Docker, with 15 rounds on two CPU cores. The table shows operations per second, so higher is better. The fastest ORM of each column is bold, and so is any within 1% of it. Raw SQL is there for comparison.
 
 |  | Find by id | Filtered page | Count | Eager load | Read 1,000 | Update | Insert | Insert 1,000 | Peak MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Eloquent | 71,459 | 907 | 2,087 | 7,551 | 725 | 65,471 | 40,304 | 47 | 55 |
-| Drizzle, Node | 34,049 | 899 | 2,039 | 7,949 | 1,488 | 53,655 | 47,129 | 57 | 335 |
-| Drizzle prepared, Node | 593,756 | **939** | **2,139** | 19,591 | 1,584 | 285,632 | 178,332 | 425 | 127 |
-| Drizzle, Bun | 81,543 | 857 | 1,758 | 14,016 | 3,421 | 103,000 | 78,233 | 116 | 92 |
-| Drizzle prepared, Bun | 601,788 | 875 | 1,835 | 31,709 | 3,644 | **342,330** | **233,572** | **848** | 75 |
-| Raw SQL, PDO | 866,817 | 964 | 2,159 | 71,469 | 3,827 | 343,817 | 245,316 | 873 | 35 |
-| Raw SQL, better-sqlite3 | 793,760 | 962 | 2,203 | 60,158 | 4,510 | 219,133 | 221,447 | 683 | 108 |
-| Raw SQL, bun:sqlite | 994,662 | 883 | 1,822 | 77,343 | 7,223 | 358,172 | 254,176 | 1,152 | 68 |
-| Raw SQL, Blood | 333,292 | 617 | 970 | 37,133 | 4,225 | 148,410 | 119,465 | 181 | 24 |
-| Marrow | 271,898 | 569 | 874 | 37,202 | 4,144 | 108,572 | 97,961 | 233 | 26 |
-| Marrow records | 259,080 | 563 | 876 | 29,724 | 2,367 | 60,493 | 98,240 | 234 | 26 |
-| Marrow with history | 271,316 | 569 | 875 | 37,151 | 4,126 | 36,773 | 39,486 | 173 | 26 |
-| Marrow on libsqlite | **675,447** | 783 | 1,878 | **55,666** | **4,904** | 290,327 | 179,335 | 402 | 15 |
-| Marrow records on libsqlite | 614,406 | 772 | 1,868 | 41,301 | 2,615 | 126,995 | 180,438 | 401 | 15 |
-| Marrow with history on libsqlite | 674,687 | 784 | 1,878 | 55,511 | 4,881 | 86,770 | 118,030 | 297 | 21 |
+| Eloquent | 66,152 | 815 | **1,937** | 7,279 | 688 | 64,061 | 39,586 | 122 | 55 |
+| Drizzle, Node | 32,862 | 849 | 1,890 | 7,280 | 1,401 | 50,720 | 44,117 | 112 | 252 |
+| Drizzle prepared, Node | 542,912 | **866** | 1,900 | 17,418 | 1,447 | 242,365 | 166,661 | 508 | 127 |
+| Drizzle, Bun | 76,038 | 824 | 1,702 | 13,218 | 3,193 | 96,711 | 75,383 | 216 | 92 |
+| Drizzle prepared, Bun | 476,996 | 833 | 1,709 | 29,537 | 3,365 | **319,489** | **219,733** | **880** | 77 |
+| Raw SQL, PDO | 855,028 | 936 | 2,081 | 70,126 | 3,761 | 337,990 | 242,036 | 1,052 | 36 |
+| Raw SQL, better-sqlite3 | 732,685 | 945 | 2,126 | 59,988 | 4,393 | 256,819 | 217,976 | 1,100 | 108 |
+| Raw SQL, bun:sqlite | 987,799 | 836 | 1,698 | 73,263 | 6,864 | 326,884 | 240,992 | 1,319 | 69 |
+| Raw SQL, Blood | 357,201 | 577 | 902 | 35,059 | 3,964 | 151,244 | 119,237 | 449 | 24 |
+| Marrow | 292,505 | 565 | 802 | 39,231 | 3,869 | 106,151 | 100,209 | 345 | 26 |
+| Marrow records | 283,673 | 564 | 788 | 29,637 | 2,111 | 61,393 | 100,822 | 357 | 26 |
+| Marrow with history | 290,000 | 556 | 792 | 37,715 | 3,758 | 35,988 | 39,827 | 237 | 26 |
+| Marrow on libsqlite | **670,369** | **871** | 1,764 | 60,246 | **4,848** | 293,149 | 187,839 | 645 | 13 |
+| Marrow records on libsqlite | 614,387 | **864** | 1,758 | 42,319 | 2,478 | 129,111 | 191,914 | 647 | 14 |
+| Marrow with history on libsqlite | 661,344 | 851 | 1,805 | **60,869** | **4,875** | 87,054 | 119,201 | 394 | 20 |
 
 What this says about Marrow:
 
-- **Against Eloquent**, it wins six of eight workloads with either driver. With the C driver those six are 4 to 9 times as fast. Eloquent is faster at the filtered page and the count.
-- **Against Drizzle at its best**, prepared statements included, the C driver wins finding, eager loading and reading 1,000 books. Drizzle wins the filtered page, the count, the update and both inserts.
+- **Against Eloquent**, the C driver wins seven of eight workloads, six of them by 4.6 to 10 times. Eloquent is 10% faster at the count. The default driver wins those six by 1.7 to 5.6 times and loses the filtered page and the count.
+- **Against Drizzle at its best**, prepared statements included, the C driver wins finding, eager loading and reading 1,000 books, and the filtered page is level. Drizzle wins the count by 8%, the update by 9%, one insert by 17% and 1,000 inserts by 36%.
 - **The default driver**, written in Blood, wins eager loading and reading 1,000 books. It loses the other six to prepared Drizzle.
 - **The filtered page and the count** are where Marrow does extra work: it skips trashed records and ignores case when it sorts. On the default driver the engine is slower there too, as the raw SQL rows show.
+- **Inserts** also keep a revision and two timestamps, and return the saved record.
 
 <details>
 <summary>Latency in microseconds, p50 / p99</summary>
 
 |  | Find by id | Filtered page | Count | Eager load | Read 1,000 | Update | Insert | Insert 1,000 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Eloquent | 14 / 19 | 1,128 / 1,553 | 478 / 541 | 132 / 150 | 1,376 / 1,481 | 15 / 28 | 24 / 42 | 21,085 / 23,119 |
-| Drizzle, Node | 26 / 44 | 1,143 / 1,542 | 489 / 539 | 122 / 208 | 651 / 878 | 17 / 27 | 19 / 33 | 16,575 / 25,089 |
-| Drizzle prepared, Node | 1.6 / 2.1 | 1,100 / 1,475 | 467 / 509 | 50 / 97 | 615 / 796 | 3.1 / 4.3 | 5 / 12 | 2,272 / 5,415 |
-| Drizzle, Bun | 11 / 20 | 1,199 / 1,582 | 569 / 608 | 67 / 225 | 279 / 470 | 8.7 / 17 | 11 / 24 | 8,626 / 9,248 |
-| Drizzle prepared, Bun | 1.3 / 2 | 1,179 / 1,558 | 544 / 676 | 29 / 57 | 267 / 451 | 2.5 / 3.8 | 3.8 / 11 | 1,154 / 3,255 |
-| Raw SQL, PDO | 1.1 / 1.3 | 1,073 / 1,423 | 462 / 508 | 14 / 19 | 261 / 295 | 2.6 / 3 | 3.7 / 9.7 | 1,121 / 1,456 |
-| Raw SQL, better-sqlite3 | 1.1 / 1.7 | 1,073 / 1,440 | 454 / 486 | 16 / 25 | 213 / 390 | 3 / 4.4 | 4.1 / 11 | 1,395 / 1,914 |
-| Raw SQL, bun:sqlite | 1 / 1.7 | 1,165 / 1,540 | 546 / 589 | 12 / 28 | 135 / 267 | 2.4 / 3.3 | 3.5 / 10 | 824 / 1,332 |
-| Raw SQL, Blood | 3 / 3.3 | 1,642 / 2,062 | 1,033 / 1,132 | 27 / 34 | 236 / 263 | 6.1 / 13 | 7.6 / 16 | 5,499 / 5,925 |
-| Marrow | 3.6 / 4 | 1,783 / 2,193 | 1,142 / 1,219 | 27 / 41 | 242 / 266 | 8.5 / 18 | 9.5 / 17 | 4,269 / 4,771 |
-| Marrow records | 3.8 / 4.3 | 1,796 / 2,218 | 1,140 / 1,266 | 34 / 41 | 422 / 460 | 16 / 29 | 9.5 / 17 | 4,270 / 4,751 |
-| Marrow with history | 3.7 / 4.4 | 1,782 / 2,182 | 1,142 / 1,247 | 27 / 33 | 242 / 269 | 26 / 45 | 26 / 35 | 5,678 / 6,456 |
-| Marrow on libsqlite | 1.5 / 1.6 | 1,306 / 1,792 | 533 / 569 | 18 / 28 | 204 / 228 | 3.1 / 7.5 | 5.2 / 11 | 2,455 / 2,828 |
-| Marrow records on libsqlite | 1.6 / 1.8 | 1,330 / 1,824 | 537 / 570 | 24 / 34 | 384 / 419 | 7.2 / 12 | 5.2 / 11 | 2,466 / 4,145 |
-| Marrow with history on libsqlite | 1.5 / 1.6 | 1,307 / 1,790 | 533 / 566 | 18 / 24 | 204 / 241 | 9.6 / 19 | 7.5 / 16 | 3,310 / 3,933 |
+| Eloquent | 15 / 41 | 1,221 / 2,422 | 512 / 769 | 136 / 250 | 1,435 / 2,704 | 15 / 55 | 25 / 37 | 7,962 / 13,698 |
+| Drizzle, Node | 27 / 63 | 1,229 / 2,001 | 525 / 723 | 132 / 274 | 694 / 1,130 | 18 / 56 | 20 / 62 | 8,651 / 14,395 |
+| Drizzle prepared, Node | 1.6 / 2.8 | 1,185 / 2,176 | 505 / 891 | 55 / 113 | 676 / 1,128 | 3.4 / 9.6 | 5.4 / 14 | 1,915 / 4,001 |
+| Drizzle, Bun | 11 / 26 | 1,279 / 2,337 | 601 / 950 | 72 / 278 | 302 / 558 | 9.4 / 19 | 12 / 33 | 4,652 / 7,130 |
+| Drizzle prepared, Bun | 1.3 / 3.3 | 1,245 / 2,093 | 576 / 866 | 32 / 124 | 283 / 578 | 2.7 / 5.6 | 4 / 12 | 1,122 / 1,970 |
+| Raw SQL, PDO | 1.2 / 2.8 | 1,135 / 2,055 | 475 / 774 | 14 / 22 | 264 / 447 | 2.7 / 6 | 3.8 / 11 | 932 / 1,736 |
+| Raw SQL, better-sqlite3 | 1.2 / 2 | 1,112 / 1,588 | 464 / 1,037 | 16 / 27 | 217 / 401 | 3 / 4.9 | 4.1 / 12 | 854 / 1,499 |
+| Raw SQL, bun:sqlite | 1 / 1.7 | 1,239 / 2,675 | 581 / 1,141 | 12 / 34 | 142 / 303 | 2.6 / 4.4 | 3.7 / 12 | 720 / 1,504 |
+| Raw SQL, Blood | 2.8 / 3.7 | 1,770 / 3,151 | 1,106 / 1,618 | 28 / 36 | 251 / 472 | 6.1 / 14 | 7.6 / 23 | 2,231 / 3,304 |
+| Marrow | 3.4 / 6.3 | 1,765 / 3,782 | 1,247 / 2,250 | 26 / 43 | 257 / 302 | 8.5 / 25 | 9.3 / 25 | 2,833 / 4,585 |
+| Marrow records | 3.5 / 5.8 | 1,791 / 3,389 | 1,249 / 1,986 | 34 / 44 | 462 / 847 | 15 / 41 | 9.1 / 26 | 2,783 / 3,673 |
+| Marrow with history | 3.4 / 8.5 | 1,788 / 2,777 | 1,254 / 2,948 | 26 / 71 | 261 / 406 | 26 / 56 | 25 / 48 | 4,129 / 6,945 |
+| Marrow on libsqlite | 1.5 / 2.1 | 1,205 / 2,460 | 561 / 1,143 | 16 / 37 | 207 / 482 | 3 / 10 | 5 / 12 | 1,522 / 4,597 |
+| Marrow records on libsqlite | 1.6 / 4.2 | 1,212 / 1,909 | 557 / 762 | 23 / 31 | 405 / 616 | 7.2 / 17 | 4.9 / 13 | 1,527 / 3,011 |
+| Marrow with history on libsqlite | 1.5 / 1.8 | 1,213 / 2,428 | 551 / 1,095 | 16 / 47 | 207 / 376 | 9.7 / 24 | 7.5 / 20 | 2,462 / 4,623 |
 
 </details>
 

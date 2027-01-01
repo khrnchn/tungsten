@@ -25,6 +25,7 @@ pub struct Query {
     priv guards: Vec<(str, Guard)> = []
     priv trash: Trash = .Without
     priv conditions: Vec<sql.Query> = []
+    priv related: Vec<LinkCondition> = []
     priv order: Vec<sql.Query> = []
     priv ordered_by_id: bool = false
     priv picked: Vec<str> = []
@@ -41,6 +42,9 @@ pub fn Schema.query(s: Schema, table: str) -> Query {
     let parents: Vec<Model> = []
     for c in model.columns {
         if c.kind is .Link(table_name) && s.model(table_name) is .Some(parent) { parents.push(parent) }
+    }
+    for link in model.many {
+        if s.model(link.target) is .Some(target) { parents.push(target) }
     }
     Query { model, parents }
 }
@@ -72,6 +76,11 @@ priv fn Query.column(mut q: Query, name: str) -> Column {
     column(name, if name == "id" || name == "revision" { .Number } else { .Text })
 }
 
+/// Whether the name selects a set of linked records.
+pub fn Query.links_many(q: Query, name: str) -> bool {
+    q.model.many.any { link => link.name == name }
+}
+
 /// Whether this column holds the ID of a record in another table.
 pub fn Query.links(q: Query, name: str) -> bool {
     q.model.columns.any { c => c.name == name && c.kind is .Link(_) }
@@ -80,6 +89,10 @@ pub fn Query.links(q: Query, name: str) -> bool {
 /// Match any of these stored values. "" matches a record without one, and a list
 /// matches if it contains one of them.
 pub fn Query.any_of(move q: Query, name: str, values: Vec<str>) -> Query {
+    if q.links_many(name) {
+        q.related.push(.Matches(name.clone(), values.clone()))
+        return q
+    }
     let c = q.column(name)
     let target = sql"t.${quoted(name)}"
     let parts: Vec<sql.Query> = []
@@ -196,7 +209,9 @@ priv fn contains_text(value: sql.Query, term: str) -> sql.Query {
 pub fn Query.containing(move q: Query, names: Vec<str>, text: str) -> Query {
     let parts: Vec<sql.Query> = [sql"0"]
     let term = std.text.lower(text)
+    let links: Vec<str> = []
     for name in names {
+        if q.links_many(name) { links.push(name.clone()); continue }
         let c = q.column(name)
         parts.push(contains_text(q.display_value(c), term))
         if !(c.kind is .List) { continue }
@@ -204,6 +219,10 @@ pub fn Query.containing(move q: Query, names: Vec<str>, text: str) -> Query {
             if !std.text.lower(label).contains(term) { continue }
             parts.push(sql"instr(t.${quoted(name)}, ${std.json.encode(value)}) > 0")
         }
+    }
+    if !links.is_empty() {
+        q.related.push(.Search(links, term, parts))
+        return q
     }
     q.where_sql(sql.join_queries(parts, " or "))
 }
@@ -256,6 +275,11 @@ priv fn Query.push_where(q: Query, mut out: sql.QueryBuilder) {
         out.push_query(condition)
         word = " and "
     }
+    for condition in q.related {
+        out.lit(word)
+        out.push_query(q.link_condition(condition))
+        word = " and "
+    }
     // Last, because it rarely rules a record out.
     match q.trash {
         .Without => { out.lit(word); out.lit("t.deleted_at is null") },
@@ -292,6 +316,7 @@ priv fn Query.read(q: Query, scope: sql.TxScope) -> Vec<Record> needs { sql.Db }
     q.push_order(mut query)
     let out: Vec<Record> = []
     for item in run(scope, .Query, query.finish())? { out.push(record_from(names, item)) }
+    if !q.model.many.is_empty() && q.picked.is_empty() && !out.is_empty() { q.load_ids(scope, mut out)? }
     out
 }
 
@@ -429,4 +454,135 @@ priv fn record_from(names: Vec<str>, item: sql.Record) -> Record {
     }
     for i in 0..names.len() { row.values.insert(names[i].clone(), text_of(item.vals[i + 2])) }
     row
+}
+
+// Keep relationship predicates until the query runs. A guard added after
+// a filter must also apply to the rows inside its subquery.
+priv enum LinkCondition {
+    Matches(str, Vec<str>),
+    Search(Vec<str>, str, Vec<sql.Query>),
+}
+
+priv fn Query.link_from(q: Query, link: Many) -> sql.Query {
+    let rules = [sql"p.deleted_at is null"].to_vec()
+    for target in q.parents {
+        if target.table != link.target { continue }
+        for rule in q.guard_conditions(target, "p") { rules.push(rule.clone()) }
+        break
+    }
+    sql"from ${quoted(link.through)} j join ${quoted(link.target)} p on p.id = j.target_id where ${sql.join_queries(rules, " and ")}"
+}
+
+priv fn Query.link_condition(q: Query, condition: LinkCondition) -> sql.Query {
+    match condition {
+        .Matches(name, values) => {
+            let .Some(link) = q.model.many.find({ l => l.name == name }) else { return sql"0" }
+            let from = q.link_from(link)
+            let choices: Vec<sql.Query> = [sql"0"]
+            if values.contains("") { choices.push(sql"t.id not in (select j.owner_id $from)") }
+            let ids: Vec<sql.Query> = []
+            for value in values {
+                if (try std.num.parse_i64(value)).ok() is .Some(id) { ids.push(sql"$id") }
+            }
+            if !ids.is_empty() { choices.push(sql"t.id in (select j.owner_id $from and p.id in (${sql.join_queries(ids, ", ")}))") }
+            sql"(${sql.join_queries(choices, " or ")})"
+        },
+        .Search(names, term, plain) => {
+            let parts = plain.clone()
+            for link in q.model.many {
+                if !names.contains(link.name) { continue }
+                let .Some(target) = q.parents.find({ p => p.table == link.target }) else { continue }
+                let title = sql"p.${quoted(target.title)}"
+                parts.push(sql"t.id in (select j.owner_id ${q.link_from(link)} and ${contains_text(title, term)})")
+            }
+            sql"(${sql.join_queries(parts, " or ")})"
+        },
+    }
+}
+
+pub struct Linked {
+    pub record: Record
+    pub extra: Map<str,str>
+}
+
+// Materialize the owner set first, so its order and limit apply to owners,
+// never to the number of related records.
+priv fn Query.link_rows(q: Query, name: str, counts: bool) -> Vec<sql.Record> needs { sql.Db } fails { Error } {
+    if q.invalid { fail .Invalid }
+    let .Some(link) = q.model.many.find({ l => l.name == name }) else { fail .Invalid }
+    let .Some(target) = q.parents.find({ p => p.table == link.target }) else { fail .Invalid }
+    let owners = sql.begin(8, 256)
+    owners.lit("select t.id")
+    q.push_from(mut owners)
+    if q.most.is_some() { q.push_order(mut owners) }
+    let columns: Vec<sql.Query> = [sql"t.id"]
+    let order = sql"order by t.id, p.id"
+    if counts {
+        columns.push(sql"count(*)")
+        order = sql"group by t.id"
+    } else {
+        columns.push(sql"p.id")
+        columns.push(sql"p.revision")
+        for key in stored_names(target) { columns.push(sql"p.${quoted(key)}") }
+        for c in link.columns { columns.push(sql"j.${quoted(c.name)}") }
+    }
+    let rules = q.guard_conditions(target, "p")
+    rules.push(sql"p.deleted_at is null")
+    run(.Auto, .Query, sql"select ${sql.join_queries(columns, ", ")} from (${owners.finish()}) t join ${quoted(link.through)} j on j.owner_id = t.id join ${quoted(link.target)} p on p.id = j.target_id where ${sql.join_queries(rules, " and ")} $order")?
+}
+
+/// One query for all matching owners. A missing key means no visible links.
+pub fn Query.linked(q: Query, name: str) -> Map<u64, Vec<Linked>> needs { sql.Db } fails { Error } {
+    let .Some(link) = q.model.many.find({ l => l.name == name }) else { fail .Invalid }
+    let .Some(target) = q.parents.find({ p => p.table == link.target }) else { fail .Invalid }
+    let names = stored_names(target)
+    let out: Map<u64, Vec<Linked>> = []
+    for item in q.link_rows(name, false)? {
+        let id = whole_number(item.vals[0])
+        let row = Record { id: whole_number(item.vals[1]), revision: whole_number(item.vals[2]), values: [] }
+        for i in 0..names.len() { row.values.insert(names[i].clone(), text_of(item.vals[3 + i])) }
+        let extra: Map<str,str> = []
+        for i in 0..link.columns.len() { extra.insert(link.columns[i].name.clone(), text_of(item.vals[3 + names.len() + i])) }
+        let group = out.remove(id) ?? []
+        group.push(Linked { record: row, extra })
+        out.insert(id, group)
+    }
+    out
+}
+
+pub fn Query.link_counts(q: Query, name: str) -> Map<u64,u64> needs { sql.Db } fails { Error } {
+    let out: Map<u64,u64> = []
+    for item in q.link_rows(name, true)? { out.insert(whole_number(item.vals[0]), whole_number(item.vals[1])) }
+    out
+}
+
+priv fn allowed_ids(model: Model, guards: Vec<(str, Guard)>) -> sql.Query {
+    let q = Query { model: model.clone(), guards: guards.clone() }
+    let out = sql.begin(4, 128)
+    out.lit("select t.id")
+    q.push_from(mut out)
+    out.finish()
+}
+
+priv fn Query.load_ids(q: Query, scope: sql.TxScope, mut out: Vec<Record>) needs { sql.Db } fails { Error } {
+    // SQLite limits the parameters of a statement, so a long list takes several.
+    for link in q.model.many {
+        let ids: Map<u64,Vec<str>> = []
+        let at = 0u64
+        while at < out.len() {
+            let keys: Vec<sql.Query> = []
+            for row in out[at..std.num.min(at + 1000, out.len())] { keys.push(sql"${row.id}") }
+            for item in run(scope, .Query, sql"select j.owner_id, p.id ${q.link_from(link)} and j.owner_id in (${sql.join_queries(keys, ", ")}) order by j.owner_id, p.id")? {
+                let owner = whole_number(item.vals[0])
+                let group = ids.remove(owner) ?? []
+                group.push(text_of(item.vals[1]))
+                ids.insert(owner, group)
+            }
+            at += 1000
+        }
+        for row in mut out {
+            let value = if ids.remove(row.id) is .Some(group) { std.json.encode(group) } else { "" }
+            row.values.insert(link.name.clone(), value)
+        }
+    }
 }

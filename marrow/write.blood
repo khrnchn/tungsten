@@ -5,6 +5,8 @@ pub struct Write {
     pub id: u64 = 0
     pub revision: u64 = 0
     pub values: Map<str, str>
+    pub links: Vec<LinkEdit> = []
+    pub guards: Vec<(str, Guard)> = []
     /// Who made the change, and when in whole UTC seconds such as
     /// 2027-01-01T08:00:00Z. An empty time takes the clock of the database.
     pub actor: str = ""
@@ -38,7 +40,7 @@ pub fn Schema.save(s: Schema, table: str, id: u64, revision: u64, values: Map<st
 pub fn Schema.save_all(s: Schema, batch: Vec<Write>) -> Vec<Record> needs { sql.Db } fails { Error } {
     if batch.is_empty() { fail .Invalid }
     // One statement is already all or nothing. Kept history takes a second one.
-    if batch.len() == 1 && !s.models[s.model_index(batch[0].table)?].history { return write_all(s, .Auto, batch)? }
+    if batch.len() == 1 && batch[0].links.is_empty() && batch[0].guards.is_empty() && !s.models[s.model_index(batch[0].table)?].history { return write_all(s, .Auto, batch)? }
     in_transaction { scope => write_all(s, scope, batch)? }?
 }
 
@@ -58,11 +60,18 @@ priv fn write_all(s: Schema, scope: sql.TxScope, batch: Vec<Write>) -> Vec<Recor
         let writes: Vec<sql.BatchOp> = []
         for i in start..end {
             let m = s.models[s.model_index(batch[i].table)?]
+            // Keep a pair change together with its owner's revision.
+            if !m.many.is_empty() || !batch[i].links.is_empty() || !batch[i].guards.is_empty() {
+                if i == start { out.push(s.write_linked(scope, m, batch[i], now)?) }
+                end = i
+                break
+            }
             if m.history && batch[i].id != 0 {
                 for key in m.withheld { writes.push(prepared(.Query, sql"select ${quoted(key)} from ${quoted(m.table)} where id = ${batch[i].id}")?) }
             }
             writes.push(prepared(.Returning, write_query(m, batch[i], now)?)?)
         }
+        if writes.is_empty() { continue }
         let results = sql.Db.run_batch(scope, writes) catch { e => fail error_from(e) }
         let revisions: Vec<sql.BatchOp> = []
         let result_index: u64 = 0
@@ -179,7 +188,131 @@ priv fn move_records(s: Schema, table: str, selection: Vec<Record>, event: str, 
         for row in selection {
             let items = run(scope, .Returning, sql"update ${quoted(table)} set deleted_at = $deleted, updated_at = $time, revision = revision + 1 where id = ${row.id} and revision = ${row.revision} and deleted_at $state returning id, revision, ${sql.join_queries(columns, ", ")}")?
             let row = record_from(names, items.pop() ?? { fail Error.Conflict })
-            if m.history { let _ = run(scope, .Exec, revision(m, row, event, actor, []))? }
+            if m.history { let _ = run(scope, .Exec, revision(m, snapshot(scope, m, row)?, event, actor, []))? }
         }
     }?
+}
+
+/// A target ID and the values that belong to this pair only.
+@derive(std.Json)
+pub struct Pair {
+    pub id: u64
+    pub extra: Map<str,str> = []
+}
+
+@derive(Copy)
+pub enum LinkMode {
+    Attach,
+    Detach,
+    Edit,
+    /// Replace the visible set. Omitted extra columns keep their old values.
+    Sync,
+}
+
+pub struct LinkEdit {
+    pub name: str
+    pub mode: LinkMode
+    pub pairs: Vec<Pair>
+}
+
+/// Apply this query's guards to both endpoints during save_all. Filters,
+/// pagination and sort order are for reads only.
+pub fn Query.protect(q: Query, move write: Write) -> Write {
+    if q.invalid || q.model.table != write.table {
+        write.guards.push((write.table.clone(), .Nothing))
+    } else {
+        write.guards = q.guards.clone()
+    }
+    write
+}
+
+priv fn Schema.write_linked(s: Schema, scope: sql.TxScope, m: Model, write: Write, now: sql.Query) -> Record
+    needs { sql.Db } fails { Error } {
+    let allowed = allowed_ids(m, write.guards)
+    let before: Map<str,str> = []
+    if write.id != 0 {
+        if !write.guards.is_empty() && run(scope, .Query, sql"$allowed and t.id = ${write.id}")?.is_empty() { fail .Invalid }
+        for name in m.withheld {
+            if !has_column(m, name) { continue }
+            let old = run(scope, .Query, sql"select ${quoted(name)} from ${quoted(m.table)} where id = ${write.id}")?
+            if !old.is_empty() { before.insert(name.clone(), text_of(old[0].vals[0])) }
+        }
+    }
+    let items = run(scope, .Returning, write_query(m, write, now)?)?
+    let saved = record_from(stored_names(m), items.pop() ?? { fail .Conflict })
+    if !write.guards.is_empty() && run(scope, .Query, sql"$allowed and t.id = ${saved.id}")?.is_empty() { fail .Invalid }
+    for edit in write.links { s.apply_links(scope, m, saved.id, write.guards, edit)? }
+    if m.history {
+        let withheld = m.withheld.filter { key =>
+            (before.get(key) ?? "") != (saved.values.get(key) ?? "") || write.links.any({ edit => edit.name == key })
+        }
+        let event = if write.id == 0 { "created" } else { "updated" }
+        let _ = run(scope, .Exec, revision(m, snapshot(scope, m, saved)?, event, write.actor, withheld))?
+    }
+    saved
+}
+
+priv fn Schema.apply_links(s: Schema, scope: sql.TxScope, m: Model, owner: u64, guards: Vec<(str,Guard)>, edit: LinkEdit)
+    needs { sql.Db } fails { Error } {
+    let .Some(link) = m.many.find({ l => l.name == edit.name }) else { fail .Invalid }
+    let .Some(target) = s.model(link.target) else { fail .Invalid }
+    let join = quoted(link.through)
+    let allowed = allowed_ids(target, guards)
+    let seen: Set<u64> = Set.new()
+    let keep: Vec<sql.Query> = [sql"0"]
+    for pair in edit.pairs {
+        if pair.id == 0 || !seen.insert(pair.id) { fail .Invalid }
+        let id = pair.id
+        if run(scope, .Query, sql"$allowed and t.id = $id")?.is_empty() { fail .Invalid }
+        let where_pair = sql"owner_id = $owner and target_id = $id"
+        if edit.mode is .Detach {
+            if !pair.extra.is_empty() { fail .Invalid }
+            if run(scope, .Returning, sql"delete from $join where $where_pair returning target_id")?.is_empty() { fail .Invalid }
+            continue
+        }
+        let names: Vec<sql.Query> = [sql"owner_id", sql"target_id"]
+        let data: Vec<sql.Query> = [sql"$owner", sql"$id"]
+        let changes: Vec<sql.Query> = []
+        for name in pair.extra.keys_view() {
+            let .Some(c) = link.columns.find({ column => column.name == name }) else { fail .Invalid }
+            let value = value_for(c, pair.extra.get(name) ?? "")?
+            names.push(quoted(name))
+            data.push(sql"$value")
+            changes.push(sql"${quoted(name)} = $value")
+        }
+        if edit.mode is .Edit {
+            if changes.is_empty() { fail .Invalid }
+            if run(scope, .Returning, sql"update $join set ${sql.join_queries(changes, ", ")} where $where_pair returning target_id")?.is_empty() { fail .Invalid }
+            continue
+        }
+        let insert = sql"insert into $join (${sql.join_queries(names, ", ")}) values (${sql.join_queries(data, ", ")})"
+        if edit.mode is .Sync {
+            keep.push(sql"$id")
+            let conflict = if changes.is_empty() { sql"nothing" } else { sql"update set ${sql.join_queries(changes, ", ")}" }
+            insert = sql"$insert on conflict (owner_id, target_id) do $conflict"
+        }
+        let _ = run(scope, .Exec, insert)?
+    }
+    if edit.mode is .Sync {
+        let _ = run(scope, .Exec, sql"delete from $join where owner_id = $owner and target_id in ($allowed) and target_id not in (${sql.join_queries(keep, ", ")})")?
+    }
+}
+
+// The revision belongs to the owner. Keep the pairs even when a target is
+// temporarily in the trash. Readers apply their current visibility rules.
+priv fn snapshot(scope: sql.TxScope, m: Model, row: Record) -> Record needs { sql.Db } fails { Error } {
+    let saved = row.clone()
+    for link in m.many {
+        if m.withheld.contains(link.name) { continue }
+        let names: Vec<sql.Query> = [sql"target_id"]
+        for c in link.columns { names.push(quoted(c.name)) }
+        let pairs: Vec<Pair> = []
+        for item in run(scope, .Query, sql"select ${sql.join_queries(names, ", ")} from ${quoted(link.through)} where owner_id = ${row.id} order by target_id")? {
+            let pair = Pair { id: whole_number(item.vals[0]) }
+            for i in 0..link.columns.len() { pair.extra.insert(link.columns[i].name.clone(), text_of(item.vals[i + 1])) }
+            pairs.push(move pair)
+        }
+        if !pairs.is_empty() { saved.values.insert(link.name.clone(), std.json.encode(pairs)) }
+    }
+    saved
 }

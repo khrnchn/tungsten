@@ -1336,7 +1336,13 @@ function upgradeRich(native) {
 
   arrowKeys(bar);
   bar.addEventListener('mousedown', event => event.preventDefault());
-  bar.addEventListener('click', event => { const tool = event.target.closest('button'); if (tool) run(tool.dataset.richTool); });
+  bar.addEventListener('click', event => {
+    const tool = event.target.closest('button');
+    if (!tool) return;
+    // The selection event of a quick key press may still be waiting.
+    moved();
+    run(tool.dataset.richTool);
+  });
   bar.hidden = false;
   wrapper.querySelector('[data-rich-hint]').remove();
   frame.removeAttribute('style');

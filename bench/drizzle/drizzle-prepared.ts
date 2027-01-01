@@ -31,6 +31,21 @@ const insert = db
         updatedAt: placeholder('now'),
     })
     .prepare()
+const size = 20
+const insertMany = db
+    .insert(books)
+    .values(
+        Array.from({ length: size }, (_, i) => ({
+            title: placeholder(`title${i}`),
+            authorId: placeholder(`authorId${i}`),
+            price: placeholder(`price${i}`),
+            inPrint: placeholder(`inPrint${i}`),
+            published: placeholder(`published${i}`),
+            createdAt: placeholder('now'),
+            updatedAt: placeholder('now'),
+        })),
+    )
+    .prepare()
 
 main(
     {
@@ -44,7 +59,18 @@ main(
         insert_many: (rows) =>
             db.transaction(() => {
                 let id = 0
-                for (const book of rows) id = Number(insert.run({ ...book, now: now() }).lastInsertRowid)
+                for (let start = 0; start < rows.length; start += size) {
+                    const values: Record<string, unknown> = { now: now() }
+                    for (let i = 0; i < size; i++) {
+                        const book = rows[start + i]
+                        values[`title${i}`] = book.title
+                        values[`authorId${i}`] = book.authorId
+                        values[`price${i}`] = book.price
+                        values[`inPrint${i}`] = book.inPrint
+                        values[`published${i}`] = book.published
+                    }
+                    id = Number(insertMany.run(values).lastInsertRowid)
+                }
                 return id
             }),
     },

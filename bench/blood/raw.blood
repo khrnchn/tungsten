@@ -65,7 +65,18 @@ fn insert_many(books: [bench.harness.NewBook]) -> i64 needs { sql.Db, std.sys.Cl
     sql.tx { mut tx: sql.Tx =>
         let id = 0
         provide { sql.InTx(tx.id()) } {
-            for book in books { id = insert(book)? }
+            for page in 0..(books.len() + 19) / 20 {
+                let now = bench.harness.now()
+                let rows: Vec<sql.Query> = []
+                for book in books[page * 20..std.num.min(page * 20 + 20, books.len())] {
+                    rows.push(sql"(${book.title}, ${book.author_id}, ${book.price}, ${book.in_print}, ${book.published}, $now, $now)")
+                }
+                let new = sql"""
+                    INSERT INTO books (title, author_id, price, in_print, published, created_at, updated_at)
+                    VALUES ${sql.join_queries(rows, ", ")} RETURNING id
+                """.with_prepare(.Always).returning_all<NewId>()?
+                for row in new { id = std.num.max(id, row.id) }
+            }
         }
         id
     }?

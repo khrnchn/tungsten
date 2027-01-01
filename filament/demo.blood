@@ -115,6 +115,7 @@ priv fn task_resource() -> Resource {
             field("waiting_on", "Waiting on", "select").placeholder("Nobody"),
             field("position", "Position", "number").readonly(),
             field("hours", "Estimate", "number").range(0, 999).decimal(2).multiple_of("0.25").suffix("hours"),
+            field("labels", "Tags", "select").belongs_to_many("tags", "task_tag").full(),
             field("details", "Details", "rich").placeholder("What does done look like?").limit(2000),
         ],
         columns: [
@@ -125,6 +126,7 @@ priv fn task_resource() -> Resource {
             column("position", "Position").numeric().sortable().toggleable(),
             column("hours", "Estimate").numeric().suffix(" h").sortable().summarize(),
             column("due_date", "Due date").sortable().date("%d %b %Y").date_filter().group_by_day(),
+            column("labels", "Tags").link_count().multi_filter().toggleable(),
         ],
         actions: [
             action("start", "Start").set("status", "In progress").only_when("status", "To do").bulk(),
@@ -384,6 +386,7 @@ pub fn demo_data() -> Vec<marrow.Write> {
             }
             // Tasks that need an answer from the client of their project.
             if tasks == 3 { item.values.insert("waiting_on", "4") }
+            if tasks % 3 == 1 { item.links.push(marrow.LinkEdit { name: "labels", mode: .Attach, pairs: [marrow.Pair { id: 2 }, marrow.Pair { id: 3 }] }) }
             if tasks == 2 || tasks == 13 { item.values.insert("waiting_on", "3") }
         }
     }

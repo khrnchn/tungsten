@@ -18,6 +18,8 @@ priv struct AccountInput {
     kind: str = "password"
     // What a browser or password manager may fill in.
     fills: str = "off"
+    // The keyboard that a phone shows, if not the usual one.
+    mode: str = ""
     value: str = ""
     hint: str = ""
     required: bool = true
@@ -30,6 +32,7 @@ priv fn account_input(f: AccountInput, errors: Map<str, str>) -> str {
     let invalid = if error.is_empty() { "" } else { " fi-invalid" }
     let mark = if f.required { "<sup aria-hidden=\"true\" class=\"fi-fo-field-label-required-mark\">*</sup>" } else { "" }
     let input = "<input class=\"fi-input\" id=\"$id\" name=\"${f.name}\" type=\"${f.kind}\" autocomplete=\"${f.fills}\" value=\"${esc(f.value)}\""
+    if !f.mode.is_empty() { input.push(" inputmode=\"${f.mode}\"") }
     if f.required { input.push(" required") }
     if f.focused { input.push(" autofocus") }
     let notes: Vec<str> = []
@@ -47,14 +50,16 @@ priv fn account_input(f: AccountInput, errors: Map<str, str>) -> str {
     out
 }
 
-priv fn sign_in_page(panel: Panel, email: str, error: str) -> str {
+/// `note` says what happened before, and `recover` offers a way in without the password.
+priv fn sign_in_page(panel: Panel, email: str, error: str, note: str = "", recover: bool = false) -> str {
     let errors: Map<str, str> = []
     if !error.is_empty() { errors.insert("email", error.clone()) }
     let form = "<form class=\"fi-sc-form\" method=\"post\" action=\"/login\"><div class=\"fi-sc fi-sc-has-gap fi-grid\">"
     form.push(account_input(AccountInput { name: "email", label: "Email address", kind: "email", fills: "username", value: email.clone(), focused: true }, errors))
     form.push(account_input(AccountInput { name: "password", label: "Password", fills: "current-password" }, errors))
+    if recover { form.push("<a class=\"fi-link fi-size-sm\" href=\"/forgot-password\">Forgot password?</a>") }
     form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn("primary")}\">Sign in</button></div></div></form>")
-    simple_page("Sign in", "", panel.brand, form)
+    simple_page("Sign in", note, panel.brand, form)
 }
 
 /// `key` is the secret from the server terminal. It is never sent back to the page.
@@ -72,8 +77,9 @@ priv fn first_admin_page(panel: Panel, name: str, email: str, errors: Map<str, s
 }
 
 /// The profile form with the open sessions below it. `form` holds what to show
-/// in the name and email fields. Passwords are never filled in again.
-priv fn profile_page(who: SignedIn, form: ProfileForm, errors: Map<str, str>, sessions: Vec<OpenSession>) -> str {
+/// in the name and email fields. Passwords are never filled in again. `security`
+/// is the HTML of a section between the two.
+priv fn profile_page(who: SignedIn, form: ProfileForm, errors: Map<str, str>, sessions: Vec<OpenSession>, security: str = "") -> str {
     let out = "<form class=\"fi-sc-form\" method=\"post\" action=\"/admin/profile\">${hidden("csrf", who.csrf)}<div class=\"fi-sc fi-sc-has-gap fi-grid\">"
     for f in [
         AccountInput { name: "name", label: "Name", kind: "text", fills: "name", value: form.name.clone(), focused: true },
@@ -82,7 +88,7 @@ priv fn profile_page(who: SignedIn, form: ProfileForm, errors: Map<str, str>, se
         AccountInput { name: "confirmation", label: "Confirm new password", fills: "new-password", required: false },
         AccountInput { name: "current", label: "Current password", fills: "current-password", required: false, hint: "Needed to change your email address or password." },
     ] { out.push(account_input(f, errors)) }
-    out.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button type=\"submit\" class=\"${btn("primary")}\">Save changes</button><a href=\"/admin\" class=\"${btn("gray")}\">Cancel</a></div></div></form>")
+    out.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button type=\"submit\" class=\"${btn("primary")}\">Save changes</button><a href=\"/admin\" class=\"${btn("gray")}\">Cancel</a></div></div></form>$security")
 
     out.push("<section class=\"fi-section fi-section-has-header\" aria-labelledby=\"sessions\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 id=\"sessions\" class=\"fi-section-header-heading\">Browser sessions</h2><p class=\"fi-section-header-description\">Sign out any browser you do not recognize, then change your password.</p></div></div></header><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><ul class=\"fi-sc fi-sc-has-gap fi-sc-dense fi-grid\">")
     for item in sessions {

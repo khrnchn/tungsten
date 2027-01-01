@@ -42,7 +42,7 @@ cd tungsten
 make run
 ```
 
-Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one account per role and prints their passwords in the terminal, once. They go with the demo data in `.build/panel.db`. Delete that file and the folder `.build/panel.db.uploads` to start again with new ones.
+Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one account per role and prints their passwords in the terminal, once. They go with the demo data in `.build/panel.db`. Delete that file, `.build/panel.db.key` and the folder `.build/panel.db.uploads` to start again with new ones.
 
 | Variable | What it sets |
 | --- | --- |
@@ -50,13 +50,16 @@ Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one accoun
 | `FILAMENT_PORT` | Port, 8789 by default |
 | `FILAMENT_DATA` | Path of the SQLite database, `.build/panel.db` with `make run` |
 | `FILAMENT_UPLOADS` | Folder of uploaded files, the database path with `.uploads` added by default |
+| `FILAMENT_KEY_FILE` | File with the key for two-factor secrets, the database path with `.key` added by default. The first start makes it |
+| `FILAMENT_URL` | Public address of the panel, such as `https://panel.example.com`, if a proxy on this machine serves it. Links in emails start with it |
+| `FILAMENT_MAIL_HOST` | Mail server for password resets, see below. Without one nobody can ask for a reset |
 | `FILAMENT_SEED` | Set to `0` to start without demo data and demo accounts |
 | `FILAMENT_AI_KEY` | Key of your AI provider. Without one the assistant is off |
 | `FILAMENT_AI_PROVIDER` | `gemini`, `anthropic` or `openai`, `gemini` by default. `openai` also covers servers that speak its chat completions format |
 | `FILAMENT_AI_MODEL` | Model to ask. Only `openai` has no default |
 | `FILAMENT_AI_URL` | Address to post requests to, if it is not the provider's own. It must use HTTPS |
 
-The database stores the names of uploaded files, and the folder holds the files themselves. To back up, stop the panel and copy the database and that folder together. Restore both from the same copy: the panel deletes files at the start that no record names.
+The database stores the names of uploaded files, and the folder holds the files themselves. To back up, stop the panel and copy the database and that folder together. Restore both from the same copy: the panel deletes files at the start that no record names. Back up the key file as well, but somewhere else.
 
 ## Accounts and roles
 
@@ -70,7 +73,48 @@ A database without accounts asks for its first administrator. Only someone with 
 
 Administrators create and disable accounts on the Users page. They set roles there, and temporary passwords that must be changed at the next sign-in. The last active administrator cannot be disabled or given another role. Everyone can change their own name, email and password in their profile, and sign out their other browsers.
 
-A resource can replace these rules with its own policy. This one lets editors delete tasks, but only finished ones:
+### Two-factor sign-in
+
+Anyone can add an authenticator app in their profile, with their password and a first code. The panel then asks for a code after every password, and no session exists before that code is right. Eight recovery codes, shown once, each replace one code for someone without their phone. Adding, removing or renewing any of this signs out the other browsers of that account.
+
+- A code works once, and for at most 90 seconds. Five wrong ones close the second step for that account for up to 15 minutes. A browser that signed in before has five tries of its own.
+- An administrator can turn it off on the Users page for someone who lost their phone. That person gets a notification.
+- `Panel { require_two_factor: true }` lets nobody past the setup page without it.
+
+What someone learns from a stolen database file:
+
+| In the file | What it gives away |
+| --- | --- |
+| Names, email addresses, roles and your records | Everything, they are not encrypted |
+| Passwords | Argon2id hashes, so weak passwords can still be guessed |
+| Secrets of authenticator apps | Nothing without the key file. They are encrypted with AES-256-GCM |
+| Recovery codes, sessions and reset links | SHA-256 of long random values, which cannot be guessed |
+
+Someone with both the database and the key file can make valid codes, which is why the two belong in different backups. Without the key file, codes from apps are refused and only recovery codes work. An administrator can then turn it off for each person, who sets it up again.
+
+### Password reset by email
+
+With a mail server the sign-in page shows "Forgot password?". The answer is the same for known and unknown addresses, and the email goes out afterwards. Its link works once and for an hour, and a newer one replaces it. A new password ends all sessions of the account, and a second factor is still asked for. Each address gets five requests an hour and the whole panel 60, so someone who uses those up blocks resets for everybody until the hour is over.
+
+```sh
+FILAMENT_URL=https://panel.example.com
+FILAMENT_MAIL_HOST=smtp.example.com
+FILAMENT_MAIL_FROM=panel@example.com
+FILAMENT_MAIL_USER=panel
+FILAMENT_MAIL_PASSWORD=...
+```
+
+| Variable | What it sets |
+| --- | --- |
+| `FILAMENT_MAIL_PORT` | Port, 587 by default |
+| `FILAMENT_MAIL_SECURITY` | `starttls` by default, or `tls` from the first byte, the default on port 465. `none` works only for a server on the same machine |
+| `FILAMENT_MAIL_CA` | PEM file of certificates to trust instead of those of the system |
+
+The mail server must speak TLS 1.3, the only version that Blood supports. The panel never falls back to an unencrypted connection. An email that cannot be sent is reported in the terminal, without the address, and is not tried again.
+
+### Policies
+
+A resource can replace the rules of the three roles with its own policy. This one lets editors delete tasks, but only finished ones:
 
 ```blood
 policy: .Some(policy().allow_all("Administrator")
@@ -137,17 +181,17 @@ The panel uses the driver of the plain Marrow column, which needs no C code. It 
 - **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
 - **Resources:** relation tables in tabs with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
-- **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
+- **Accounts:** sign-in with a password and an authenticator app, password reset by email, roles, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters
 - **Panel:** notifications, navigation groups and badges, accent color (any hex, or `"blood"` for the reds of the logo), light and dark themes, and search across all resources
 - **Live updates:** a change shows on every other open page that lists it, usually within half a second, and links swap the page in place. A page with unsaved input, an open menu or a selection shows a notice instead. Each session gets four live pages at a time
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
-Not here yet: a rich text editor, nested repeaters, password reset by email, two-factor sign-in, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
+Not here yet: a rich text editor, nested repeaters, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
 
 ## Before you use it
 
-Do not put this on the internet. It listens on your own machine only and has no HTTPS. Passwords, also those in password fields of your resources, are stored as Argon2id hashes and session tokens as SHA-256, but Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
+Do not put this on the internet. It listens on your own machine only and has no HTTPS of its own. Passwords, also those in password fields of your resources, are stored as Argon2id hashes and session tokens as SHA-256, but Blood itself is pre-alpha, and its authors say not to use its cryptography in production.
 
 ## Development
 

@@ -22,7 +22,10 @@ priv fn sample_pages() -> Vec<str> needs { sql.Db } fails { marrow.Error, std.sy
         new_password_page(app.panel, SignedIn { id: 1, account: admin.account.clone(), csrf: "" }, []),
         profile_page(SignedIn { id: 1, account: admin.account.clone(), csrf: "" }, ProfileForm { name: "", email: "" }, [], [
             OpenSession { id: 1, agent: "", started: 0, seen: 0 }, OpenSession { id: 2, agent: "", started: 0, seen: 0 },
-        ]),
+        ], "${two_factor_section(.None)}${two_factor_section(.Some(1))}"),
+        verify_page(app.panel, []), recovery_codes_page(["abc"]),
+        sign_in_page(app.panel, "", "", "Your password has been reset.", true), forgot_password_page(app.panel, "", marrow.values([("email", "Wrong.")])), reset_password_page(app.panel, "token", "ana@example.com", []),
+        two_factor_setup_page(app.panel, SignedIn { id: 1, account: admin.account.clone(), csrf: "" }, std.bytes.of_str("secret"), "sealed", []),
     ]
     for path in [
         "/admin", "/admin?from=x", "/admin?pick=Completed", "/admin/reports", "/admin/search?q=trail", "/admin/search?q=zzz", "/admin/nothing",

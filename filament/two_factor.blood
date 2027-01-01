@@ -1,0 +1,273 @@
+namespace filament
+
+const CODE_SECONDS: i64 = 30
+// Three of a million codes are right at any time, so these tries last longer than those of a password.
+const CODE_TRIES: i64 = 5
+const CODE_WINDOW: i64 = 900
+const PENDING_AGE: i64 = 600
+const RECOVERY_CODES: u64 = 8
+
+/// Read the key that protects the secrets of authenticator apps in the
+/// database, or make one. Keep this file apart from the database. Without this
+/// call the panel does not offer two-factor authentication.
+pub fn Accounts.open_key(mut a: Accounts, path: str) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? {
+        let fresh = std.sys.Random.bytes(32) catch { _ => fail std.sys.io(.Other { code: 5 }, path) }
+        let file = std.sys.AtomicFile.create(path, 0o600)?
+        file.write_all(std.bytes.of_str("${std.enc.hex_str(fresh)}\n")) catch {
+            e => {
+                file.abort()
+                fail e
+            }
+        }
+        file.commit_durable(.Ordered)?
+    }
+    let bytes = std.sys.Fs.read(path)?
+    let key = std.enc.hex_decode_vec((std.text.from_utf8_slice(bytes) ?? "").trim()) ?? []
+    if key.len() != 32 { fail std.sys.io(.Invalid, "$path does not hold a key of the panel. Restore it from a backup.") }
+    a.key = key
+}
+
+/// Whether the key opens the secrets in the database. It does not after the
+/// file was lost or swapped, and then only recovery codes work.
+pub fn Accounts.key_fits(a: Accounts) -> bool needs { sql.Db } fails { marrow.Error } {
+    for row in a.schema.query("panel_two_factor").get()? {
+        if unseal(a.key, "account ${row.values.get("account") ?? ""}", row.values.get("secret") ?? "").is_empty() { return false }
+    }
+    true
+}
+
+// Encrypt with AES-256-GCM. What was sealed for one purpose does not open for another.
+priv fn seal(key: Vec<u8>, purpose: str, secret: Vec<u8>) -> str needs { std.sys.Random } fails { marrow.Error } {
+    let nonce = std.sys.Random.bytes(12) catch { _ => fail .Io }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(nonce)
+    std.crypto.aes_gcm_seal(key, nonce, std.bytes.of_str(purpose), secret, mut out) catch { _ => fail .Invalid }
+    std.enc.base64_str(out.view_of(), .UrlNoPad)
+}
+
+// Empty if it was not sealed with this key for this purpose.
+priv fn unseal(key: Vec<u8>, purpose: str, sealed: str) -> Vec<u8> {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(sealed), .UrlNoPad) ?? []
+    if key.is_empty() || bytes.len() < 12 { return [] }
+    let out = std.bytes.Bytes.new()
+    let opened = try std.crypto.aes_gcm_open(key, bytes[0..12], std.bytes.of_str(purpose), bytes[12..], mut out)
+    if opened.is_err() { return [] }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// The code of RFC 6238 with SHA-1 and six digits, which is what every app supports.
+priv fn code_at(secret: Vec<u8>, step: i64) -> str {
+    let counter = std.bytes.Bytes.new()
+    counter.push_u64_be(step.to_u64())
+    let mac = std.crypto.hmac_sha1(secret, counter.view_of())
+    let at = (mac[19] & 15).to_u64()
+    let number: u64 = 0
+    for i in 0..4 { number = (number << 8) | mac[at + i].to_u64() }
+    let digits = "${(number & 0x7fffffff) % 1000000}"
+    "${"0".repeat(6 - digits.len())}$digits"
+}
+
+// The step that this code belongs to. The clock of a phone may be one step off,
+// and no code works again after one from the same step or a later one.
+priv fn step_of(secret: Vec<u8>, code: str, used: i64, now: i64) -> Option<i64> {
+    let digits = code.replace(" ", "")
+    for step in now / CODE_SECONDS - 1..=now / CODE_SECONDS + 1 {
+        if step > used && std.crypto.ct_eq(code_at(secret, step), digits) { return .Some(step) }
+    }
+    .None
+}
+
+priv fn recovery_digest(account: u64, code: str) -> str {
+    digest("$account ${std.text.lower(code).replace("-", "").replace(" ", "").trim()}")
+}
+
+// Replaces the codes this account had. Each has 100 random bits, so a fast hash is enough.
+priv fn make_recovery_codes(a: Accounts, account: u64) -> Vec<str> needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let old = a.schema.query("panel_recovery_codes").filter("account", "$account").get()?
+    if !old.is_empty() { a.schema.delete("panel_recovery_codes", old)? }
+    let codes: Vec<str> = []
+    let batch: Vec<marrow.Write> = []
+    for _ in 0..RECOVERY_CODES {
+        let text = std.text.lower(std.enc.base32_str(std.sys.Random.bytes(13) catch { _ => fail .Io }, .StandardNoPad))
+        let code = "${text[0..10]}-${text[10..20]}"
+        batch.push(marrow.Write { table: "panel_recovery_codes", id: 0, revision: 0, values: marrow.values([
+            ("account", "$account"), ("token", recovery_digest(account, code)),
+        ]) })
+        codes.push(code)
+    }
+    let _ = a.schema.save_all(batch)?
+    codes
+}
+
+/// The unused recovery codes, or nothing if this account has no second factor.
+pub fn Accounts.two_factor(a: Accounts, account: u64) -> Option<u64> needs { sql.Db } fails { marrow.Error } {
+    if a.schema.query("panel_two_factor").filter("account", "$account").count()? == 0 { return .None }
+    .Some(a.schema.query("panel_recovery_codes").filter("account", "$account").count()?)
+}
+
+/// What a person typed as their second factor. One of the two is enough.
+pub struct SecondFactor {
+    pub code: str = ""
+    pub recovery: str = ""
+}
+
+// Use up this code. Returns messages by field, and nothing if it was right.
+priv fn use_second_factor(a: Accounts, account: u64, sent: SecondFactor, now: i64) -> Map<str, str> needs { sql.Db } fails { marrow.Error } {
+    let errors: Map<str, str> = []
+    if sent.code.is_empty() && !sent.recovery.is_empty() {
+        let found = a.schema.query("panel_recovery_codes").filter("account", "$account").filter("token", recovery_digest(account, sent.recovery)).get()?
+        if found.is_empty() { errors.insert("recovery_code", "The recovery code you entered is invalid.") }
+        else { a.schema.delete("panel_recovery_codes", found)? }
+        return errors
+    }
+    let .Some(row) = a.schema.query("panel_two_factor").filter("account", "$account").first()? else { fail .Conflict }
+    let secret = unseal(a.key, "account $account", row.values.get("secret") ?? "")
+    if !secret.is_empty() && step_of(secret, sent.code, number_in(row, "step"), now) is .Some(step) {
+        row.values.insert("step", "$step")
+        let _ = a.schema.save("panel_two_factor", row.id, row.revision, row.values)?
+    } else { errors.insert("code", "The code you entered is invalid.") }
+    errors
+}
+
+// Remember for a while that this browser knew the password. This is not a session.
+priv fn begin_second_step(a: Accounts, account: marrow.Record, now: i64) -> str needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let old = a.schema.query("panel_pending").where_sql(sql"t.expires <= $now").get()?
+    for row in a.schema.query("panel_pending").filter("account", "${account.id}").limit(100, SESSIONS_PER_ACCOUNT - 1).get()? {
+        if !old.any({ other => other.id == row.id }) { old.push(row.clone()) }
+    }
+    if !old.is_empty() { a.schema.delete("panel_pending", old)? }
+    let token = std.enc.hex_str(std.sys.Random.bytes(32) catch { _ => fail .Io })
+    let _ = a.schema.save("panel_pending", 0, 0, marrow.values([
+        ("token", digest(token)), ("account", "${account.id}"), ("credential", digest(account.values.get("password") ?? "")), ("expires", "${now + PENDING_AGE}"),
+    ]))?
+    token
+}
+
+// Whose second step this browser is at, if their password and second factor are still the same.
+priv fn pending_account(a: Accounts, token: str, now: i64) -> Option<marrow.Record> needs { sql.Db } fails { marrow.Error } {
+    let .Some(row) = a.schema.query("panel_pending").filter("token", digest(token)).first()? else { return .None }
+    if number_in(row, "expires") <= now { return .None }
+    let id = std.num.parse_u64(row.values.get("account") ?? "") ?? 0
+    let .Some(account) = a.schema.query("panel_accounts").filter("disabled", "0").find(id)? else { return .None }
+    if row.values.lookup("credential") != .Some(digest(account.values.get("password") ?? "")) || a.two_factor(id)?.is_none() { return .None }
+    .Some(account)
+}
+
+pub enum SecondStep {
+    /// The same tokens as after a sign-in with a password alone.
+    Open { session: str, device: str },
+    /// Messages by field.
+    Refused(Map<str, str>),
+    /// The first step is missing or too old.
+    Expired,
+}
+
+/// Finish a sign-in that stopped at SignIn.Verify. `pending` is its token.
+pub fn Accounts.verify(a: Accounts, pending: str, sent: SecondFactor, browser: Credentials, now: i64) -> SecondStep
+    needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let .Some(account) = pending_account(a, pending, now)? else { return .Expired }
+    // Like the password, so that someone who stole that cannot lock the owner out here.
+    let subject = if known_device(a, browser.device, account.id, now)? is .Some(id) { "device code $id" } else { "code ${account.id}" }
+    let subjects: Vec<(str, i64)> = [(subject, CODE_TRIES)]
+    let errors: Map<str, str> = []
+    let wait = begin_try(a, subjects, now, CODE_WINDOW)?
+    if wait > 0 { errors.insert(if sent.code.is_empty() && !sent.recovery.is_empty() { "recovery_code" } else { "code" }, "Too many attempts. Please try again in $wait seconds.") }
+    else { errors = use_second_factor(a, account.id, sent, now)? }
+    if !errors.is_empty() { return .Refused(errors) }
+    forgive_try(a, subjects)?
+    a.schema.delete("panel_pending", a.schema.query("panel_pending").filter("token", digest(pending)).get()?)?
+    let .Open { session, device } = admit(a, account.id, browser, now)? else { fail .Conflict }
+    .Open { session: session.clone(), device: device.clone() }
+}
+
+/// A new secret for the setup page. It means nothing before turn_on_two_factor
+/// gets it back from the same session.
+pub fn Accounts.new_secret(a: Accounts, who: SignedIn) -> str needs { std.sys.Random } fails { marrow.Error } {
+    if a.key.is_empty() { fail .Invalid }
+    seal(a.key, "setup ${who.id}", std.sys.Random.bytes(20) catch { _ => fail .Io })?
+}
+
+pub struct TwoFactorResult {
+    /// Messages by field. Nothing was changed if there are any.
+    pub errors: Map<str, str> = []
+    /// The new recovery codes. They cannot be read again.
+    pub codes: Vec<str> = []
+}
+
+// Messages about the password of a signed-in person, and nothing if it is right.
+// The caller forgives the try that this counts.
+priv fn confirm_password(a: Accounts, who: SignedIn, password: str, now: i64, done: Vec<PasswordHash>) -> Map<str, str>
+    needs { sql.Db } fails { marrow.Error, HashNeeded } {
+    let errors: Map<str, str> = []
+    let .Some(row) = a.schema.query("panel_accounts").find(who.account.id)? else { fail .Conflict }
+    let wait = if done.is_empty() { begin_try(a, [("account ${who.account.id}", 5)], now)? } else { 0 }
+    let stored = row.values.get("password") ?? ""
+    if wait > 0 { errors.insert("current", "Too many attempts. Please try again in $wait seconds.") }
+    else if !std.crypto.ct_eq(hash_from(done, password, stored)?, stored) { errors.insert("current", "The password is incorrect.") }
+    errors
+}
+
+/// Start to ask this account for codes, and end its other sessions. `secret`
+/// comes from new_secret. Fails with Conflict if there is a second factor already.
+pub fn Accounts.turn_on_two_factor(a: Accounts, who: SignedIn, secret: str, password: str, code: str, now: i64, done: Vec<PasswordHash>)
+    -> TwoFactorResult needs { sql.Db, std.sys.Random } fails { marrow.Error, HashNeeded } {
+    if a.two_factor(who.account.id)?.is_some() { fail .Conflict }
+    let plain = unseal(a.key, "setup ${who.id}", secret)
+    if plain.is_empty() { fail .Invalid }
+    let errors = confirm_password(a, who, password, now, done)?
+    if !errors.is_empty() { return TwoFactorResult { errors } }
+    let .Some(step) = step_of(plain, code, 0, now) else {
+        errors.insert("code", "The code you entered is invalid.")
+        return TwoFactorResult { errors }
+    }
+    forgive_try(a, [("account ${who.account.id}", 5)])?
+    let _ = a.schema.save("panel_two_factor", 0, 0, marrow.values([
+        ("account", "${who.account.id}"), ("secret", seal(a.key, "account ${who.account.id}", plain)?), ("step", "$step"),
+    ]))?
+    a.end_sessions(who.account.id, who.id)?
+    TwoFactorResult { codes: make_recovery_codes(a, who.account.id)? }
+}
+
+// The password and then the second factor of a signed-in person.
+priv fn confirm_both(a: Accounts, who: SignedIn, password: str, sent: SecondFactor, now: i64, done: Vec<PasswordHash>) -> Map<str, str>
+    needs { sql.Db } fails { marrow.Error, HashNeeded } {
+    if a.two_factor(who.account.id)?.is_none() { fail .Conflict }
+    let errors = confirm_password(a, who, password, now, done)?
+    if !errors.is_empty() { return errors }
+    forgive_try(a, [("account ${who.account.id}", 5)])?
+    let subjects: Vec<(str, i64)> = [("code ${who.account.id}", CODE_TRIES)]
+    let wait = begin_try(a, subjects, now, CODE_WINDOW)?
+    if wait > 0 { errors.insert("code", "Too many attempts. Please try again in $wait seconds.") }
+    else { errors = use_second_factor(a, who.account.id, sent, now)? }
+    if errors.is_empty() { forgive_try(a, subjects)? }
+    errors
+}
+
+/// Stop asking this account for codes, and end its other sessions. Returns
+/// messages by field, and nothing once it is done.
+pub fn Accounts.turn_off_two_factor(a: Accounts, who: SignedIn, password: str, sent: SecondFactor, now: i64, done: Vec<PasswordHash>) -> Map<str, str>
+    needs { sql.Db } fails { marrow.Error, HashNeeded } {
+    let errors = confirm_both(a, who, password, sent, now, done)?
+    if errors.is_empty() { a.remove_two_factor(who.account.id, who.id)? }
+    errors
+}
+
+/// Replace the recovery codes and end the other sessions.
+pub fn Accounts.new_recovery_codes(a: Accounts, who: SignedIn, password: str, sent: SecondFactor, now: i64, done: Vec<PasswordHash>)
+    -> TwoFactorResult needs { sql.Db, std.sys.Random } fails { marrow.Error, HashNeeded } {
+    let errors = confirm_both(a, who, password, sent, now, done)?
+    if !errors.is_empty() { return TwoFactorResult { errors } }
+    a.end_sessions(who.account.id, who.id)?
+    TwoFactorResult { codes: make_recovery_codes(a, who.account.id)? }
+}
+
+/// Take the second factor from an account without asking its owner, and end
+/// its sessions except the one to keep. Only for an administrator.
+pub fn Accounts.remove_two_factor(a: Accounts, account: u64, keep: u64 = 0) needs { sql.Db } fails { marrow.Error } {
+    for table in ["panel_two_factor", "panel_recovery_codes", "panel_pending"] {
+        let rows = a.schema.query(table).filter("account", "$account").get()?
+        if !rows.is_empty() { a.schema.delete(table, rows)? }
+    }
+    a.end_sessions(account, keep)?
+}

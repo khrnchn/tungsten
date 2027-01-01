@@ -54,6 +54,8 @@ pub struct Panel {
     pub groups: Vec<NavGroup> = []
     /// A color such as "#7c3aed", or "blood" for the reds of the logo. Empty keeps the default amber.
     pub accent: str = ""
+    /// Nobody gets past the setup page before they have a second factor. Needs Accounts.open_key.
+    pub require_two_factor: bool = false
 }
 
 /// A panel with its tables in place. Make one with Panel.start.

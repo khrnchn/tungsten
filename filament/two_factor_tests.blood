@@ -1,0 +1,356 @@
+namespace filament
+
+const FACTOR_KEY: str = "0123456789abcdef0123456789abcdef"
+
+// The code that an app shows for this account at this time.
+priv fn app_code(a: Accounts, account: u64, now: i64) -> str needs { sql.Db } fails { marrow.Error } {
+    let .Some(row) = a.schema.query("panel_two_factor").filter("account", "$account").first()? else { fail .Conflict }
+    code_at(unseal(a.key, "account $account", row.values.get("secret") ?? ""), now / CODE_SECONDS)
+}
+
+priv fn turn_on(a: Accounts, who: SignedIn, secret: str, password: str, code: str, now: i64) -> TwoFactorResult needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let done: Vec<PasswordHash> = []
+    loop {
+        let needed = try { return a.turn_on_two_factor(who, secret, password, code, now, done)? } catch {
+            HashNeeded { password, against } => HashNeeded { password, against },
+            e => fail e,
+        }
+        done.push(needed.hash()?)
+    }
+}
+
+priv fn turn_off(a: Accounts, who: SignedIn, password: str, sent: SecondFactor, now: i64) -> Map<str,str> needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let done: Vec<PasswordHash> = []
+    loop {
+        let needed = try { return a.turn_off_two_factor(who, password, sent, now, done)? } catch {
+            HashNeeded { password, against } => HashNeeded { password, against },
+            e => fail e,
+        }
+        done.push(needed.hash()?)
+    }
+}
+
+// The token of the first step, after the right password.
+priv fn first_step(a: Accounts, email: str, now: i64, device: str = "") -> str needs { sql.Db, std.sys.Random } fails { marrow.Error } {
+    let .Verify(token) = attempt(a, email, OWNER_PASSWORD, now, device)? else { fail .Invalid }
+    token.clone()
+}
+
+// Ana with an app since this time. Returns her session and the recovery codes.
+priv fn factor_fixture(mut a: Accounts, now: i64) -> (SignedIn, Vec<str>) needs { sql.Db, std.sys.Random } fails { marrow.Error, NotFound } {
+    a.key = std.bytes.of_str(FACTOR_KEY)
+    let (token, _) = enter(a, "ana@example.com", now)?
+    let who = a.session(token, now)?.get()?
+    let secret = a.new_secret(who)?
+    let result = turn_on(a, who, secret, OWNER_PASSWORD, code_at(unseal(a.key, "setup ${who.id}", secret), now / CODE_SECONDS), now)?
+    if !result.errors.is_empty() { fail .Invalid }
+    (who, result.codes.clone())
+}
+
+test "codes follow RFC 6238" {
+    // Appendix B lists eight digits, and an app shows the last six of them.
+    let secret = std.bytes.of_str("12345678901234567890")
+    for (at, listed) in [(59i64, "94287082"), (1111111109, "07081804"), (1111111111, "14050471"), (1234567890, "89005924"), (2000000000, "69279037"), (20000000000, "65353130")] {
+        assert code_at(secret, at / CODE_SECONDS) == listed[2..]
+        let step: i64 = at / CODE_SECONDS
+        assert step_of(secret, listed[2..], 0, at) == .Some(step)
+        // One step early and late, for a clock that is slightly wrong.
+        assert step_of(secret, "${listed[2..5]} ${listed[5..]}", 0, at + CODE_SECONDS) == .Some(step)
+        assert step == 1 || step_of(secret, listed[2..], 0, at - CODE_SECONDS) == .Some(step)
+        assert step_of(secret, listed[2..], 0, at + 2 * CODE_SECONDS).is_none()
+        // Once used, neither it nor an older one works again.
+        assert step_of(secret, listed[2..], step, at).is_none() && step_of(secret, listed[2..], step + 1, at).is_none()
+    }
+    for wrong in ["", "28708", "2870820", "abcdef", "94287082"] { assert step_of(secret, wrong, 0, 59).is_none() }
+}
+
+test "a sealed secret opens only with its key and for its purpose" {
+    provide { std.sys.Random.Live } {
+        let key = std.bytes.of_str(FACTOR_KEY)
+        let secret = std.bytes.of_str("12345678901234567890")
+        let sealed = seal(key, "account 1", secret)?
+        assert unseal(key, "account 1", sealed) == secret && seal(key, "account 1", secret)? != sealed
+        let changed = if sealed.starts_with("A") { "B${sealed[1..]}" } else { "A${sealed[1..]}" }
+        for wrong in ["", "AAAA", changed, sealed[0..sealed.len() - 2].clone(), "$sealed="] { assert unseal(key, "account 1", wrong).is_empty() }
+        assert unseal(key, "account 2", sealed).is_empty() && unseal(key, "setup 1", sealed).is_empty()
+        assert unseal(std.bytes.of_str(FACTOR_KEY.replace("0", "1")), "account 1", sealed).is_empty() && unseal([], "account 1", sealed).is_empty()
+    }
+}
+
+test "the key file is private, kept and never replaced when it is damaged" {
+    provide { std.sys.Host } {
+        let folder = "/tmp/tungsten-key-${std.sys.Clock.wall()}"
+        std.sys.Fs.make_dir_all(folder)?
+        defer std.sys.Fs.remove_tree(folder) ?? {}
+        provide { sql.sqlite.Memory } {
+            let a = Accounts.start()?
+            let path = "$folder/panel.key"
+            a.open_key(path)?
+            assert a.key.len() == 32 && (std.sys.Fs.stat(path)?).mode & 0o777 == 0o600
+            let again = Accounts.start()?
+            again.open_key(path)?
+            assert again.key == a.key
+            std.sys.write_text(path, "nonsense")?
+            assert (try again.open_key(path)).is_err() && std.sys.Fs.read_text(path)? == "nonsense"
+        }
+    }
+}
+
+test "a password alone opens no session once there is a second factor" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let (old, _) = enter(a, "ana@example.com", 90000)?
+        let (who, codes) = factor_fixture(mut a, 90000)?
+        // Turning it on ends the other sessions, and its code is used up.
+        assert a.session(old, 90000)?.is_none() && a.open_sessions(1, 90000)?.len() == 1 && codes.len() == 8
+        let pending = first_step(a, "ana@example.com", 90000)?
+        assert a.open_sessions(1, 90000)?.len() == 1 && a.session(pending, 90000)?.is_none()
+        let browser = Credentials { email: "", password: "", agent: "Firefox/140" }
+        assert a.verify(pending, SecondFactor { code: app_code(a, 1, 90000)? }, browser, 90000)? is .Refused(_)
+        assert attempt(a, "ana@example.com", "wrong", 90000)? is .Refused
+
+        let later: i64 = 90060
+        let sent = SecondFactor { code: app_code(a, 1, later)? }
+        assert a.verify("", sent, browser, later)? is .Expired && a.verify(digest(pending), sent, browser, later)? is .Expired
+        let .Open { session, device } = a.verify(pending, sent, browser, later)? else { fail marrow.Error.Invalid }
+        assert (a.session(session, later)?.get()?).account.id == 1 && !device.is_empty() && a.open_sessions(1, later)?.len() == 2
+        // Neither the first step nor the code works twice.
+        assert a.verify(pending, SecondFactor { code: app_code(a, 1, later + 30)? }, browser, later + 30)? is .Expired
+        let next = first_step(a, "ana@example.com", later)?
+        assert a.verify(next, sent, browser, later)? is .Refused(_)
+        // The first step runs out, and a new password ends it.
+        assert pending_account(a, next, later + PENDING_AGE - 1)?.is_some()
+        assert a.verify(next, SecondFactor { code: app_code(a, 1, later + PENDING_AGE)? }, browser, later + PENDING_AGE)? is .Expired
+        let third = first_step(a, "ana@example.com", later)?
+        let _ = add_account(a, "Ben", "Administrator")?
+        a.set_disabled(1, true)?
+        assert pending_account(a, third, later)?.is_none()
+        a.set_disabled(1, false)?
+        assert pending_account(a, third, later)?.is_some()
+        assert set_temporary(a, 1, "temporary words")?.is_empty() && pending_account(a, third, later)?.is_none()
+        assert who.account.id == 1
+    }
+}
+
+test "each recovery code works once and only for its account" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let (who, codes) = factor_fixture(mut a, 90000)?
+        let ben = add_account(a, "Ben", "Editor")?
+        let _ = a.schema.save("panel_two_factor", 0, 0, marrow.values([("account", "$ben"), ("secret", "x"), ("step", "0")]))?
+        let browser = Credentials { email: "", password: "" }
+        let unique: Set<str> = Set.new()
+        for code in codes { assert code.len() == 21 && unique.insert(code.clone()) }
+        let his = first_step(a, "ben@example.com", 90000)?
+        assert a.verify(his, SecondFactor { recovery: codes[0].clone() }, browser, 90000)? is .Refused(_)
+        for typed in [codes[0].clone(), " ${std.text.upper(codes[1]).replace("-", " ")} "] {
+            let pending = first_step(a, "ana@example.com", 90000)?
+            assert a.verify(pending, SecondFactor { recovery: typed.clone() }, browser, 90000)? is .Open { .. }
+            let again = first_step(a, "ana@example.com", 90000)?
+            let .Refused(errors) = a.verify(again, SecondFactor { recovery: typed.clone() }, browser, 90000)? else { fail marrow.Error.Invalid }
+            assert errors.lookup("recovery_code") == .Some("The recovery code you entered is invalid.")
+        }
+        assert a.two_factor(1)? == .Some(6)
+        // New ones replace those that are left.
+        let done: Vec<PasswordHash> = [HashNeeded { password: OWNER_PASSWORD, against: (a.schema.query("panel_accounts").find(1)?.get()?).values.get("password")? }.hash()?]
+        let fresh = a.new_recovery_codes(who, OWNER_PASSWORD, SecondFactor { recovery: codes[2].clone() }, 90000, done)?
+        assert fresh.errors.is_empty() && fresh.codes.len() == 8 && a.two_factor(1)? == .Some(8) && !fresh.codes.contains(codes[3])
+        assert a.open_sessions(1, 90000)?.len() == 1
+        assert !use_second_factor(a, 1, SecondFactor { recovery: codes[3].clone() }, 90000)?.is_empty()
+    }
+}
+
+test "wrong codes run out, also over several first steps, but not for a known browser" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let (_, device) = enter(a, "ana@example.com", 90000)?
+        let (_, codes) = factor_fixture(mut a, 90000)?
+        let browser = Credentials { email: "", password: "" }
+        for i in 0..5 {
+            let pending = first_step(a, "ana@example.com", 90000)?
+            let sent = if i % 2 == 0 { SecondFactor { code: "12345" } } else { SecondFactor { recovery: "nope" } }
+            assert a.verify(pending, sent, browser, 90000)? is .Refused(_)
+        }
+        for now in [90000i64, 90000 + CODE_WINDOW - 1] {
+            let pending = first_step(a, "ana@example.com", now)?
+            let .Refused(errors) = a.verify(pending, SecondFactor { code: app_code(a, 1, now)? }, browser, now)? else { fail marrow.Error.Invalid }
+            assert (errors.get("code")?).starts_with("Too many attempts. Please try again in ")
+            // The browser that Ana used before still gets in.
+            let own = first_step(a, "ana@example.com", now, device)?
+            if now == 90000 { assert a.verify(own, SecondFactor { recovery: codes[0].clone() }, Credentials { email: "", password: "", device: device.clone() }, now)? is .Open { .. } }
+        }
+        let later = 90000 + CODE_WINDOW
+        let pending = first_step(a, "ana@example.com", later)?
+        assert a.verify(pending, SecondFactor { code: app_code(a, 1, later)? }, browser, later)? is .Open { .. }
+    }
+}
+
+test "turning it on and off takes the password and a code" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let (token, _) = enter(a, "ana@example.com", 90000)?
+        let who = a.session(token, 90000)?.get()?
+        assert (try a.new_secret(who)).is_err()
+        a.key = std.bytes.of_str(FACTOR_KEY)
+        let secret = a.new_secret(who)?
+        let code = code_at(unseal(a.key, "setup ${who.id}", secret), 90000 / CODE_SECONDS)
+        assert (turn_on(a, who, secret, "wrong", code, 90000)?).errors.lookup("current") == .Some("The password is incorrect.")
+        assert (turn_on(a, who, secret, OWNER_PASSWORD, "000", 90000)?).errors.lookup("code") == .Some("The code you entered is invalid.")
+        assert a.two_factor(1)?.is_none() && attempt(a, "ana@example.com", OWNER_PASSWORD, 90000)? is .Open { .. }
+        // A secret belongs to the session that it was made for.
+        let other = SignedIn { id: who.id + 1, account: who.account.clone(), csrf: "" }
+        assert (try turn_on(a, other, secret, OWNER_PASSWORD, code, 90000)).is_err()
+        assert (turn_on(a, who, secret, OWNER_PASSWORD, code, 90000)?).codes.len() == 8
+        assert (try turn_on(a, who, secret, OWNER_PASSWORD, code, 90000)).is_err()
+
+        let (now, sent) = (90090i64, SecondFactor { code: app_code(a, 1, 90090)? })
+        assert turn_off(a, who, "wrong", sent, now)?.contains("current") && turn_off(a, who, OWNER_PASSWORD, SecondFactor {}, now)?.contains("code")
+        assert a.two_factor(1)? == .Some(8)
+        assert turn_off(a, who, OWNER_PASSWORD, sent, now)?.is_empty() && a.two_factor(1)?.is_none()
+        assert a.schema.query("panel_recovery_codes").count()? == 0 && a.session(token, now)?.is_some()
+        assert attempt(a, "ana@example.com", OWNER_PASSWORD, now)? is .Open { .. }
+    }
+}
+
+test "another key opens no secret, and a recovery code still does" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let a = accounts_fixture()?
+        let (_, codes) = factor_fixture(mut a, 90000)?
+        let code = app_code(a, 1, 90060)?
+        assert a.key_fits()?
+        a.key = std.bytes.of_str(FACTOR_KEY.replace("0", "1"))
+        assert !a.key_fits()?
+        let pending = first_step(a, "ana@example.com", 90060)?
+        let browser = Credentials { email: "", password: "" }
+        assert a.verify(pending, SecondFactor { code }, browser, 90060)? is .Refused(_)
+        assert a.verify(pending, SecondFactor { recovery: codes[0].clone() }, browser, 90060)? is .Open { .. }
+    }
+}
+
+test "the database file holds no secret, recovery code or first step" {
+    provide { std.sys.Host } {
+        let folder = "/tmp/tungsten-factor-${std.sys.Clock.wall()}"
+        std.sys.Fs.make_dir_all(folder)?
+        defer std.sys.Fs.remove_tree(folder) ?? {}
+        let hidden_texts: Vec<Vec<u8>> = []
+        let stored = ""
+        provide { sql.sqlite.Open("$folder/panel.db", .{}) } {
+            let a = accounts_fixture()?
+            let (_, codes) = factor_fixture(mut a, 90000)?
+            stored = (a.schema.query("panel_two_factor").first()?.get()?).values.get("secret")?
+            let secret = unseal(a.key, "account 1", stored)
+            let pending = first_step(a, "ana@example.com", 90000)?
+            hidden_texts = [secret.clone(), std.bytes.of_str(std.enc.base32_str(secret, .StandardNoPad)), std.bytes.of_str(std.enc.hex_str(secret)), std.bytes.of_str(pending), a.key.clone()]
+            for code in codes {
+                hidden_texts.push(std.bytes.of_str(code))
+                hidden_texts.push(std.bytes.of_str(code.replace("-", "")))
+            }
+        }
+        let bytes: Vec<u8> = []
+        for file in std.sys.Fs.list(folder)? { bytes.append_move(std.sys.Fs.read("$folder/${file.name}")?) }
+        assert std.bytes.find(bytes, 0, bytes.len(), std.bytes.of_str(stored)) < bytes.len()
+        for text in hidden_texts { assert text.len() > 15 && std.bytes.find(bytes, 0, bytes.len(), text) == bytes.len() }
+    }
+}
+
+test "the server asks for the second step in the browser that took the first" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        std.sys.Clock.Test.advance(std.time.seconds(90000))
+        let login = "email=editor%40example.com&password=correct+horse+battery"
+        let me = cookie_pair(exchange(state, "POST", "/login", "", login), "filament_9000")
+        // Without a key there is nothing to set up.
+        assert !exchange(state, "GET", "/admin/profile", me, "").body.contains("Two-factor") && exchange(state, "GET", "/admin/profile/two-factor", me, "").status == 404
+        state.with { mut run => run.app.accounts.key = std.bytes.of_str(FACTOR_KEY) }
+        let profile = exchange(state, "GET", "/admin/profile", me, "").body
+        let csrf = csrf_of(profile)
+        assert profile.contains("Two-factor authentication (2FA)") && profile.contains(">Disabled</span>") && profile.contains("href=\"/admin/profile/two-factor\">Set up</a>")
+        for path in ["/admin/profile/two-factor/off", "/admin/profile/two-factor/codes"] { assert exchange(state, "GET", path, me, "").location == "/admin/profile" }
+        assert exchange(state, "GET", "/admin/profile/two-factor/else", me, "").status == 404 && exchange(state, "GET", "/admin/profile/two-factor", "", "").location == "/login"
+
+        let setup = exchange(state, "GET", "/admin/profile/two-factor", me, "").body
+        let sealed = setup.split("name=\"secret\" value=\"")[1].split("\"")[0].clone()
+        let secret = std.enc.base32_decode_vec(std.bytes.of_str(setup.split("data-copy=\"")[1].split("\"")[0]), .StandardNoPad)?
+        assert secret.len() == 20 && setup.contains("<svg class=\"fi-sc-image") && !setup.contains("otpauth")
+        let now = state.with { _ => std.time.wall_ns() / 1000000000 }
+        let form = "secret=$sealed&current=correct+horse+battery&code="
+        let code = code_at(secret, now / CODE_SECONDS)
+        assert exchange(state, "POST", "/admin/profile/two-factor", me, "$form$code").status == 403
+        // A mistake keeps the drawn secret, so the phone does not need to scan again.
+        let wrong = exchange(state, "POST", "/admin/profile/two-factor", me, "csrf=$csrf&${form}12")
+        assert wrong.status == 422 && wrong.body.contains(sealed) && wrong.body.contains("The code you entered is invalid.") && !wrong.body.contains("correct horse")
+        let stale = exchange(state, "POST", "/admin/profile/two-factor", me, "csrf=$csrf&secret=x$sealed&current=correct+horse+battery&code=$code")
+        assert stale.status == 422 && stale.body.contains("This page was too old.") && !stale.body.contains(sealed)
+        let on = exchange(state, "POST", "/admin/profile/two-factor", me, "csrf=$csrf&$form$code")
+        assert on.status == 200 && on.body.split("<li>").len() == 9 && on.body.contains("download=\"recovery-codes.txt\"")
+        let recovery = on.body.split("ui-monospace,monospace\">")[1].split("<")[0].clone()
+        // Sent again by a reload, it shows nothing.
+        assert exchange(state, "POST", "/admin/profile/two-factor", me, "csrf=$csrf&$form$code").location == "/admin/profile"
+        let shown = exchange(state, "GET", "/admin/profile", me, "").body
+        assert shown.contains("Authenticator app has been enabled") && shown.contains("8 recovery codes are left.") && !shown.contains(recovery)
+
+        // The right password alone leads to the second page, without a session.
+        let first = exchange(state, "POST", "/login", "", login)
+        assert first.status == 303 && first.location == "/login/verify" && first.cookies.len() == 1 && first.cookies[0].contains("; Path=/login; Max-Age=600; HttpOnly; SameSite=Strict")
+        let pending = cookie_pair(first, "filament_pending_9000")
+        for path in ["/admin", "/admin/posts", "/login/verify"] { assert exchange(state, "GET", path, "", "").location == "/login" }
+        assert exchange(state, "GET", "/admin", pending.replace("pending_", ""), "").location == "/login"
+        let asked = exchange(state, "GET", "/login/verify", pending, "")
+        assert asked.status == 200 && asked.body.contains("Verify your identity") && asked.body.contains("autocomplete=\"one-time-code\"")
+        assert exchange(state, "POST", "/login/verify", "", "recovery_code=$recovery").location == "/login"
+        let refused = exchange(state, "POST", "/login/verify", pending, "code=$code")
+        assert refused.status == 403 && refused.cookies.is_empty() && refused.body.contains("The code you entered is invalid.")
+        let mistyped = exchange(state, "POST", "/login/verify", pending, "recovery_code=nope").body
+        assert mistyped.contains("<details open>") && mistyped.contains("The recovery code you entered is invalid.")
+        std.sys.Clock.Test.advance(std.time.seconds(30))
+        let entered = exchange(state, "POST", "/login/verify", pending, "code=${code_at(secret, now / CODE_SECONDS + 1)}")
+        assert entered.status == 303 && entered.location == "/admin" && entered.cookies.len() == 3
+        let there = cookie_pair(entered, "filament_9000")
+        assert exchange(state, "GET", "/admin", there, "").status == 200 && exchange(state, "GET", "/login/verify", pending, "").location == "/login"
+
+        // Nothing about it leaves through the pages of an administrator.
+        let admin = cookie_pair(exchange(state, "POST", "/login", "", "email=administrator%40example.com&password=correct+horse+battery"), "filament_9000")
+        let stored = state.with { mut run => (run.app.accounts.schema.query("panel_two_factor").first()?.get()?).values.get("secret")? }
+        for path in ["/admin/users", "/admin/users/2", "/admin/users?q=${stored[0..8]}", "/admin/panel_two_factor", "/admin/panel_two_factor/export", "/admin/search?q=${stored[0..8]}"] {
+            let page = exchange(state, "GET", path, admin, "").body
+            assert !page.contains(stored) && !page.contains(std.enc.base32_str(secret, .StandardNoPad))
+        }
+        // An administrator can take it away, and the owner hears about it.
+        let own = csrf_of(exchange(state, "GET", "/admin/users/2", admin, "").body)
+        assert exchange(state, "GET", "/admin/users/2", admin, "").body.contains("Enabled, 8 unused recovery codes")
+        assert exchange(state, "POST", "/admin/users/2/two-factor", there, "csrf=${csrf_of(exchange(state, "GET", "/admin", there, "").body)}").status == 403
+        assert exchange(state, "GET", "/admin/users/2/two-factor", admin, "").body.contains("Turn off two-factor authentication for Editor?")
+        assert exchange(state, "POST", "/admin/users/2/two-factor", admin, "").status == 403
+        assert exchange(state, "POST", "/admin/users/2/two-factor", admin, "csrf=$own").location == "/admin/users/2"
+        assert exchange(state, "GET", "/admin", there, "").location == "/login" && exchange(state, "GET", "/admin", me, "").location == "/login"
+        let back = cookie_pair(exchange(state, "POST", "/login", "", login), "filament_9000")
+        assert exchange(state, "GET", "/admin/notifications", back, "").body.contains("Administrator did this as an administrator.")
+    }
+}
+
+test "a panel that requires a second factor opens nothing else before" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = server_fixture()?
+        defer { let _ = state.into_inner() }
+        std.sys.Clock.Test.advance(std.time.seconds(90000))
+        state.with { mut run =>
+            run.app.accounts.key = std.bytes.of_str(FACTOR_KEY)
+            run.app.panel.require_two_factor = true
+        }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=administrator%40example.com&password=correct+horse+battery"), "filament_9000")
+        for path in ["/", "/admin", "/admin/posts", "/admin/posts/export", "/admin/profile", "/admin/profile/two-factor/off", "/admin/users"] {
+            assert exchange(state, "GET", path, me, "").location == "/admin/profile/two-factor"
+        }
+        assert exchange(state, "GET", "/live", me, "").status == 204
+        let setup = exchange(state, "GET", "/admin/profile/two-factor", me, "").body
+        assert setup.contains("Set up two-factor authentication</h1>") && setup.contains("action=\"/logout\"") && !setup.contains("Cancel")
+        let csrf = csrf_of(setup)
+        assert exchange(state, "POST", "/admin/posts/1/delete", me, "csrf=$csrf&revision=1").location == "/admin/profile/two-factor"
+        let sealed = setup.split("name=\"secret\" value=\"")[1].split("\"")[0].clone()
+        let code = state.with { mut run => code_at(unseal(run.app.accounts.key, "setup 1", sealed), std.time.wall_ns() / 1000000000 / CODE_SECONDS) }
+        assert exchange(state, "POST", "/admin/profile/two-factor", me, "csrf=$csrf&secret=$sealed&current=correct+horse+battery&code=$code").status == 200
+        assert exchange(state, "GET", "/admin/posts", me, "").status == 200
+        assert exchange(state, "POST", "/logout", me, "csrf=$csrf").location == "/login"
+    }
+}

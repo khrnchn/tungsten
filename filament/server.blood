@@ -86,12 +86,33 @@ priv fn enter_panel(gate: Gate, app: Application, theme_name: str, params: Map<s
         admit(app.accounts, (app.accounts.find(sent.email)? ?? { fail .Conflict }).id, sent, now)?
     } else { app.accounts.sign_in(sent, now, done)? }
     match result {
-        .Open { session, device } => redirect("/admin")
-            .with_header("Set-Cookie", session_cookie(gate.port, session))
-            .with_added_header("Set-Cookie", "filament_device_${gate.port}=$device; Path=/login; Max-Age=$DEVICE_AGE; HttpOnly; SameSite=Strict"),
-        .Refused => page(403, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, sent.email, "These credentials do not match our records."), theme_name, app.panel.accent)),
-        .Wait(seconds) => page(429, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, sent.email, "Too many login attempts. Please try again in $seconds seconds."), theme_name, app.panel.accent)),
+        .Open { session, device } => signed_in(gate, session, device),
+        .Verify(token) => redirect("/login/verify")
+            .with_header("Set-Cookie", "filament_pending_${gate.port}=$token; Path=/login; Max-Age=$PENDING_AGE; HttpOnly; SameSite=Strict"),
+        .Refused => page(403, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, sent.email, "These credentials do not match our records.", "", app.accounts.mail.ready()), theme_name, app.panel.accent)),
+        .Wait(seconds) => page(429, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, sent.email, "Too many login attempts. Please try again in $seconds seconds.", "", app.accounts.mail.ready()), theme_name, app.panel.accent)),
     }
+}
+
+// The second step of a sign-in, for the one browser that holds the cookie of the first.
+priv fn verify(gate: Gate, app: Application, theme_name: str, pending: str, post: bool, params: Map<str,str>, browser: Credentials, now: i64)
+    -> http.Response needs { std.sys.Random, sql.Db } fails { marrow.Error } {
+    let errors: Map<str,str> = []
+    if post {
+        match app.accounts.verify(pending, SecondFactor { code: params.get("code") ?? "", recovery: params.get("recovery_code") ?? "" }, browser, now)? {
+            .Open { session, device } => return signed_in(gate, session, device)
+                .with_added_header("Set-Cookie", "filament_pending_${gate.port}=; Path=/login; Max-Age=0; HttpOnly; SameSite=Strict"),
+            .Refused(messages) => errors = messages.clone(),
+            .Expired => return redirect("/login"),
+        }
+    } else if pending_account(app.accounts, pending, now)?.is_none() { return redirect("/login") }
+    page(if post { 403 } else { 200 }, document("Verify your identity - ${app.panel.brand}", "", verify_page(app.panel, errors), theme_name, app.panel.accent))
+}
+
+priv fn signed_in(gate: Gate, session: str, device: str) -> http.Response {
+    redirect("/admin")
+        .with_header("Set-Cookie", session_cookie(gate.port, session))
+        .with_added_header("Set-Cookie", "filament_device_${gate.port}=$device; Path=/login; Max-Age=$DEVICE_AGE; HttpOnly; SameSite=Strict")
 }
 
 priv fn session_cookie(port: u16, token: str) -> str {
@@ -123,7 +144,8 @@ priv fn profile(gate: Gate, app: Application, who: SignedIn, s: Session, path: s
             return back.with_header("Set-Cookie", session_cookie(gate.port, result.session))
         }
     }
-    let content = "${flash_html(s.flash)}${profile_page(who, form, result.errors, app.accounts.open_sessions(who.account.id, now)?)}"
+    let security = if app.accounts.key.is_empty() { "" } else { two_factor_section(app.accounts.two_factor(who.account.id)?) }
+    let content = "${flash_html(s.flash)}${profile_page(who, form, result.errors, app.accounts.open_sessions(who.account.id, now)?, security)}"
     page(if result.errors.is_empty() { 200 } else { 422 }, document("Profile - ${app.panel.brand}", "", content, s.theme, app.panel.accent))
 }
 
@@ -131,14 +153,16 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
     needs { std.sys.Fs, std.sys.Random, std.sys.Clock, sql.Db, http.SseHub } fails { marrow.Error, HashNeeded } {
     if http.unmatched_response(req) is .Some(res) { return res }
     let host = req.header("Host") ?? ""
-    if host != "127.0.0.1:${gate.port}" && host != "localhost:${gate.port}" { return http.Response.status(400) }
+    let public = app.accounts.mail.url.clone()
+    let origin = if !public.is_empty() && public.ends_with("://$host") { public } else { "http://$host" }
+    if origin != public && host != "127.0.0.1:${gate.port}" && host != "localhost:${gate.port}" { return http.Response.status(400) }
     let post = req.method() == .Post
     let content = req.header("Content-Type") ?? ""
     let kind = std.text.lower(content.split(";")[0].trim())
     let multipart_form = post && kind == "multipart/form-data"
     if post {
-        let origin = req.header("Origin") ?? ""
-        if !origin.is_empty() && origin != "http://$host" { return http.Response.status(403) }
+        let sender = req.header("Origin") ?? ""
+        if !sender.is_empty() && sender != origin { return http.Response.status(403) }
         if !multipart_form && kind != "application/x-www-form-urlencoded" { return http.Response.status(415) }
     }
     let path = std.text.from_utf8_slice(req.path()) ?? { return http.Response.status(400) }
@@ -189,6 +213,11 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
         return problem(app.panel, Session { account: who.account.clone(), csrf: who.csrf.clone(), theme: theme_name.clone() }, 413,
             "This page can send at most $MOST_VALUES values${if multipart_form { " and 16 files" } else { "" }} at once. ${if post { "Nothing was saved. Go back to the form and remove some rows or options." } else { "Go back and choose fewer." }}")
     }
+    if path == "/login/verify" {
+        let browser = Credentials { email: "", password: "", session: token, device: http.Cookie.get(cookie, "filament_device_${gate.port}") ?? "", agent }
+        return verify(gate, app, theme_name, http.Cookie.get(cookie, "filament_pending_${gate.port}") ?? "", post, params, browser, now)?
+    }
+    if path == "/forgot-password" || path == "/reset-password" { return recover(mut app, theme_name, path, post, params, now, done)? }
     if path == "/login" {
         let device = http.Cookie.get(cookie, "filament_device_${gate.port}") ?? ""
         if post {
@@ -196,7 +225,7 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
             return enter_panel(gate, app, theme_name, params, sent, now, done)?
         }
         if app.accounts.unused()? { return page(200, document("Set up - ${app.panel.brand}", "", first_admin_page(app.panel, "", "", []), theme_name, app.panel.accent)) }
-        return page(200, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, "", ""), theme_name, app.panel.accent))
+        return page(200, document("Sign in - ${app.panel.brand}", "", sign_in_page(app.panel, "", "", if params.contains("reset") { "Your password has been reset." } else { "" }, app.accounts.mail.ready()), theme_name, app.panel.accent))
     }
     // Only this status makes a browser give up on a stream without an error in its console.
     let .Some(who) = app.accounts.session(token, now)? else { return if path == "/live" { http.Response.status(204) } else { redirect("/login") } }
@@ -217,6 +246,9 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
         }
         return page(if post { 422 } else { 200 }, document("Choose a password - ${app.panel.brand}", "", new_password_page(app.panel, who, errors), theme_name, app.panel.accent))
     }
+    if app.panel.require_two_factor && path != "/admin/profile/two-factor" && app.accounts.two_factor(who.account.id)?.is_none() {
+        return if path == "/live" { http.Response.status(204) } else { redirect("/admin/profile/two-factor") }
+    }
     if path == "/" || path == "/admin/password" { return redirect("/admin") }
     if !path.starts_with("/admin/") && path != "/admin" && path != "/live" { return http.Response.status(404) }
     // The script asks for pages that a person may never see, so those must not use up a message.
@@ -233,7 +265,6 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
         if choice != "light" && choice != "dark" && choice != "system" { return http.Response.status(400) }
         // Return to the page the form was on, unless it only exists as a POST.
         let back = "/admin"
-        let origin = "http://$host"
         let from = req.header("Referer") ?? ""
         if from.starts_with("$origin/admin") {
             let target = from[origin.len()..].clone()
@@ -250,10 +281,12 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
         return redirect(back).with_header("Set-Cookie", "filament_theme_${gate.port}=$choice; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
     }
     let response = try {
-        if path == "/admin/profile" || path.starts_with("/admin/profile/") {
+        if path == "/admin/profile/two-factor" || path.starts_with("/admin/profile/two-factor/") {
+            two_factor(mut app, who, session, path, post, params, now, done)?
+        } else if path == "/admin/profile" || path.starts_with("/admin/profile/") {
             profile(gate, app, who, session, path, post, params, agent, now, done)?
         } else if path == "/admin/users" || path.starts_with("/admin/users/") {
-            users(mut app, session, path, post, params, done)?
+            users(mut app, session, path, post, params, done, now)?
         } else {
             dispatch(mut app, session, path, post, params, files)?
         }
@@ -289,6 +322,11 @@ priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request, conn: http.Con
         let needed = try {
             let (response, news) = state.with { mut run =>
                 let response = handle_request(run.gate, mut run.app, req, conn, done)?
+                // A cookie from the public address must never travel without HTTPS.
+                let public = run.app.accounts.mail.url
+                if public.starts_with("https://") && public.ends_with("://${req.header("Host") ?? ""}") {
+                    response.headers = response.headers.replace("; HttpOnly;", "; HttpOnly; Secure;")
+                }
                 // Any POST may have ended sessions, of this account or of others.
                 if req.method() == .Post { forget_ended(mut run.app)? }
                 let news = take_news(mut run.app, req.method() == .Post)?
@@ -309,14 +347,16 @@ priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request, conn: http.Con
 priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>): http.Exchange needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let id: u32 = 1
-        for path in ["/", "/panel.js", "/filament.css", "/inter.woff2", "/admin"] {
+        for path in ["/", "/panel.js", "/filament.css", "/inter.woff2", "/admin", "/forgot-password"] {
             b.add(.Get, path, id)?
             id += 1
         }
         b.add(.Post, "/logout", id)?
+        b.add(.Post, "/forgot-password", id + 1)?
+        id += 1
         b.add(.Get, "/live", STREAM_ROUTE)?
         // These may hash a password, which must not hold up the thread of all other requests.
-        for path in ["/login", "/admin/profile", "/admin/password", "/admin/users/create", "/admin/users/{id}/password",
+        for path in ["/login", "/login/verify", "/reset-password", "/admin/profile", "/admin/profile/two-factor", "/admin/profile/two-factor/{act}", "/admin/password", "/admin/users/create", "/admin/users/{id}/password",
             "/admin/{slug}/create", "/admin/{slug}/{id}/edit", "/admin/{slug}/{id}/action/{arg}"] {
             b.add(.Get, path, id + 1)?
             b.add_with_plan(.Post, path, id + 2, .Worker {})?
@@ -385,10 +425,29 @@ priv fn take_jobs(jobs: std.sync.Channel<Job>, state: std.sync.Mutex<Runtime>) n
     }
 }
 
+// Look up who asked for a new password and write to them, apart from the
+// requests. A slow mail server holds up nobody, and no answer depends on it.
+priv fn send_resets(state: std.sync.Mutex<Runtime>, ended: std.sync.Channel<bool>)
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio, tls.Tls } {
+    while ended.recv_timeout(1000000000) is .Err(.Timeout) {
+        for email in state.with({ mut run => std.mem.take(mut run.app.accounts.asked) }) {
+            let (mail, brand, token) = state.with { mut run =>
+                let token: Option<Option<str>> = try run.app.accounts.new_reset(email, std.time.wall_ns() / 1000000000)
+                (run.app.accounts.mail.clone(), run.app.panel.brand.clone(), token ?? .None)
+            }
+            let .Some(secret) = token else { continue }
+            mail.send(brand, email, "Reset your password", reset_email(brand, mail.url, secret)) catch {
+                MailError { why } => std.sys.Stdio.eprintln("The email to reset a password was not sent: $why.")
+            }
+        }
+    }
+}
+
 /// Run the panel on the database in scope. This also prepares its tables.
 pub fn serve(move app: Application, setup_key: str, port: u16)
-    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client }
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks, tls.Tls, http.Client }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    if app.panel.require_two_factor && app.accounts.key.is_empty() { fail std.sys.io(.Invalid, "require_two_factor needs a key. Call Accounts.open_key first.") }
     // Still higher than any page from before a restart.
     app.live.version = (std.time.wall_ns() / 1000000).to_u64()
     let topics = app.panel.resources.len() + 2
@@ -398,7 +457,7 @@ pub fn serve(move app: Application, setup_key: str, port: u16)
 }
 
 priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
-    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.Client, http.SseHub }
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks, tls.Tls, http.Client, http.SseHub }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     let pool = http.WorkerPool.new(http.WorkerConfig { workers: 2, offload: http.OffloadOptions { max_in_flight: 16 } })?
     defer pool.release()
@@ -424,7 +483,12 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
                     }
                 })
             }
+            let ended = std.sync.Channel.new<bool>(1)
+            defer ended.release()
+            let mailing = fork { send_resets(state, ended) }
             defer {
+                ended.close()
+                mailing.join_ok()
                 questions.close()
                 asking.join_ok()
                 pool.close()

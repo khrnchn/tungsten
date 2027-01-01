@@ -1,7 +1,7 @@
 namespace filament
 
 // Only an administrator gets here. Every change ends with a message on the next page.
-priv fn users(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>, done: Vec<PasswordHash>)
+priv fn users(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>, done: Vec<PasswordHash>, now: i64 = 0)
     -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id)?, ..session.clone() }
     if s.account.role != "Administrator" { return denied(app.panel, s) }
@@ -52,9 +52,16 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
     let person = account_from(row)
     let disabled = row.values.lookup("disabled") == .Some("1")
     let last = last_administrator(app.accounts, row)?
+    let codes = app.accounts.two_factor(id)?
     let errors: Map<str,str> = []
     let input: Map<str,str> = []
     input.insert("role", person.role.clone())
+    if act == "two-factor" && !post && codes.is_some() && id != s.account.id {
+        return page(200, shell(app.panel, s, "users", "Turn off two-factor authentication", "", modal(Modal {
+            target: "$base/two-factor", cancel: base.clone(), heading: "Turn off two-factor authentication for ${person.name}?", inputs: hidden("csrf", s.csrf),
+            description: "They are signed out everywhere, and their password alone is enough to sign in until they set it up again. Make sure that it is really them who asked.", submit: "Turn off", danger: true, symbol: "lock-closed",
+        })))
+    }
     if act == "disable" && !post && !disabled && !last {
         return page(200, shell(app.panel, s, "users", "Disable user", "", modal(Modal {
             target: "$base/disable", cancel: base.clone(), heading: "Disable ${person.name}?", inputs: hidden("csrf", s.csrf),
@@ -62,7 +69,7 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
         })))
     }
     if !act.is_empty() {
-        if !post { return if act is "disable" | "role" | "password" { redirect(base) } else { http.Response.status(404) } }
+        if !post { return if act is "disable" | "role" | "password" | "two-factor" { redirect(base) } else { http.Response.status(404) } }
         let title = ""
         if act == "role" || act == "disable" {
             let chosen = params.get("role") ?? ""
@@ -83,6 +90,14 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
             input.insert("password", params.get("password") ?? "")
             errors = app.accounts.set_temporary_password(id, params.get("password") ?? "", done)?
             title = "Temporary password set."
+        } else if act == "two-factor" && id != s.account.id {
+            if codes.is_none() { return redirect(base) }
+            app.accounts.remove_two_factor(id)?
+            app.accounts.notify(id, Notification {
+                tone: .Warning, title: "Two-factor authentication was turned off", url: "/admin/profile",
+                body: "${s.account.name} did this as an administrator. Set it up again in your profile.",
+            }, now)?
+            title = "Two-factor authentication turned off."
         } else { return http.Response.status(404) }
         if errors.is_empty() {
             app.outbox.push(Notification { title, body: person.name.clone(), url: base.clone() })
@@ -93,7 +108,8 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
     let about: Map<str,str> = []
     about.insert("email", person.email.clone())
     about.insert("state", state)
-    let body = infolist([field("email", "Email address", "text"), field("state", "Status", "text")], about)
+    about.insert("second", if codes is .Some(left) { "Enabled, $left unused recovery codes" } else { "Disabled" })
+    let body = infolist([field("email", "Email address", "text"), field("state", "Status", "text"), field("second", "Two-factor authentication", "text")], about)
     let note = if last { "This is the last active administrator, so the role stays and the account cannot be disabled." }
         else { "Another role signs this person out everywhere." }
     body.push(page_section("Role", note, "", "<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"$base/role\">${hidden("csrf", s.csrf)}${render_fields([role], input, errors)}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Save role</button></div></div></form>"))
@@ -101,6 +117,11 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
         body.push(page_section("Password", "Change your own password in your profile.", "<a class=\"${btn("gray")}\" href=\"/admin/profile\">Open profile</a>", ""))
     } else {
         body.push(page_section("Password", "A temporary password signs this person out everywhere.", "", "<form class=\"fi-sc-form\" novalidate autocomplete=\"off\" method=\"post\" action=\"$base/password\">${hidden("csrf", s.csrf)}${render_fields([temporary], input, errors)}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Set password</button></div></div></form>"))
+    }
+    if codes.is_some() {
+        let (advice, link) = if id == s.account.id { ("Manage your own authenticator app in your profile.", "<a class=\"${btn("gray")}\" href=\"/admin/profile\">Open profile</a>") }
+            else { ("Turn this off for someone who lost their phone and their recovery codes.", "<a class=\"${btn("danger")}\" href=\"$base/two-factor\" data-modal>Turn off</a>") }
+        body.push(page_section("Two-factor authentication", advice, link, ""))
     }
     let tools = if disabled { "<form method=\"post\" action=\"$base/enable\">${hidden("csrf", s.csrf)}<button class=\"${btn("primary")}\">Enable</button></form>" }
         else if last { "" }

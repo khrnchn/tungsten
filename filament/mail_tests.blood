@@ -1,0 +1,199 @@
+namespace filament
+
+// What the fake mail server below does wrong, if anything.
+@derive(std.Eq, Copy)
+priv enum MailFault { Nothing, NoStartTls, BareAnswer, EarlyAnswer, LoginOnly, NoLogin, WrongPassword, UnknownPerson, Silent, Rambling }
+
+priv fn mail_keys(host: str, now: i64) -> (str, tls.ServerConfig) fails { tls.CertWriteError, tls.ServerConfigError } {
+    let validity = tls.CertValidity { not_before: std.time.Timestamp { ns: now - 86400000000000 }, not_after: std.time.Timestamp { ns: now + 86400000000000 } }
+    let (authority, leaf) = ([7u8; 32], [9u8; 32])
+    let ca = tls.cert_ca_p256(tls.CertAuthority { common_name: "Test", key: authority, serial: [1u8; 16], validity })?
+    let chain: Vec<Vec<u8>> = [tls.cert_leaf_p256(host, validity, ca, authority, leaf, [2u8; 16])?]
+    let roots = std.text.from_utf8_slice(tls.cert_pem(ca)) ?? ""
+    (roots.clone(), tls.ServerConfig { identities: [tls.ServerIdentity { chain, key: tls.ServerKey.p256(leaf)? }], fallback: .Some(0) })
+}
+
+// Takes one connection and returns every line that it got, marked with "tls "
+// where those were encrypted.
+priv fn fake_mail(listener: std.os.Fd, security: MailSecurity, fault: MailFault, name: str, now: i64) -> Vec<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, tls.CertWriteError, tls.ServerConfigError } {
+    let (_, keys) = mail_keys(name, now)?
+    let server = tls.Tls.open_server(keys)?
+    defer tls.Tls.close_server(move server)
+    let heard: Vec<str> = []
+    let fd = std.sys.Net.accept(listener)?
+    let deadline = http.read_deadline(std.sys.Clock.now(), 5000)
+    if security == .StartTls {
+        let got = std.bytes.Bytes.new()
+        for answer in [
+            "220-fake\r\n220 ready\r\n",
+            if fault == .NoStartTls { "250-fake\r\n250 AUTH PLAIN\r\n" } else if fault == .BareAnswer { "250\r\n" } else { "250-fake\r\n250-AUTH PLAIN\r\n250 STARTTLS\r\n" },
+            if fault == .EarlyAnswer { "220 go\r\n250 AUTH PLAIN\r\n" } else { "220 go\r\n" },
+        ] {
+            if fault != .Silent { std.sys.Net.send(fd, std.bytes.of_str(answer)) ?? {} }
+            if !answer.starts_with("220 go") && (std.sys.Net.recv_upto(fd, mut got, 1000) ?? 0) == 0 { break }
+        }
+        for line in (std.text.from_utf8_slice(got.view_of()) ?? "").split("\r\n") { if !line.is_empty() { heard.push(line.clone()) } }
+        if fault is .NoStartTls | .BareAnswer | .EarlyAnswer | .Silent {
+            // Whatever else comes, up to the end of the connection.
+            let more = std.bytes.Bytes.new()
+            while (std.sys.Net.recv_upto(fd, mut more, 1000) ?? 0) > 0 {}
+            if more.len() > 0 { heard.push("more") }
+            std.sys.Net.close(move fd)?
+            return heard
+        }
+    }
+    let socket = if security == .Plain { http.Socket.from_fd(move fd)? } else {
+        std.sys.Net.set_nonblocking(fd, true) ?? {}
+        http.Socket.handshake(tls.io.Handshake.server_manual(server, move fd, [3u8; 32])?, deadline)?
+    }
+    defer socket.close()
+    let mark = if socket.is_tls() { "tls " } else { "" }
+    if security != .StartTls { socket.write_all(b"220 ready\r\n", deadline)? }
+    let in_data = false
+    while (socket.read_line_str(2000, deadline) ?? .None) is .Some(line) {
+        heard.push("$mark$line")
+        let answer = if in_data && line != "." { "" }
+            else if line == "." { "250 taken\r\n" }
+            else if line.starts_with("EHLO") {
+                match fault {
+                    .LoginOnly => "250-fake\r\n250 AUTH LOGIN\r\n",
+                    .NoLogin => "250-fake\r\n250 SIZE 1000\r\n",
+                    .Rambling => "250-x\r\n".repeat(200),
+                    _ => "250-fake\r\n250-AUTH LOGIN PLAIN\r\n250 SIZE 1000\r\n",
+                }
+            }
+            else if line == "AUTH LOGIN" { "334 VXNlcm5hbWU6\r\n" }
+            else if line == "cGFuZWw=" { "334 UGFzc3dvcmQ6\r\n" }
+            else if line.starts_with("AUTH") || line == "czNjcmV0w6k=" { if fault == .WrongPassword { "535 no\r\n" } else { "235 welcome\r\n" } }
+            else if line.starts_with("RCPT") && fault == .UnknownPerson { "550 nobody <ana@example.com>\r\n" }
+            else if line == "DATA" { "354 go on\r\n" }
+            else if line == "QUIT" { "221 bye\r\n" }
+            else { "250 ok\r\n" }
+        in_data = line == "DATA" || in_data && line != "."
+        socket.write_all(std.bytes.of_str(answer), deadline)?
+    }
+    heard
+}
+
+// Sends one email and returns what the server heard and why the sending failed.
+priv fn deliver(security: MailSecurity, fault: MailFault = .Nothing, name: str = "localhost", trusted: bool = true, login: bool = true) -> (Vec<str>, str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls }
+    fails { std.sys.IoError, tls.Error, tls.CertWriteError, tls.ServerConfigError } {
+    let now = std.sys.Clock.wall().ns
+    let (roots, unused) = mail_keys(name, now)?
+    tls.ServerConfig.wipe(move unused)
+    if !trusted { roots = "" }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    defer { std.sys.Net.close(move listener) ?? {} }
+    let config = MailConfig {
+        url: "http://127.0.0.1:9000", host: "localhost", port: std.sys.Net.local_port(listener)?, security: security.clone(), roots, from: "panel@example.com",
+        user: if login { "panel" } else { "" }, password: std.Redacted.new("s3cret\u{e9}"),
+    }
+    scope {
+        let listening = fork { (try fake_mail(listener, security, fault, name, now)).ok() ?? ["broken"] }
+        let sent = try config.send("Doors & Söhne", "ana@example.com", "Reset your password", "Hello!\nA link of some length, so that this text needs more than one line: https://panel.example.com/reset-password?token=abc\n.\n")
+        (listening.join_ok(), if sent is .Err(e) { e.why.clone() } else { "" })
+    }
+}
+
+test "an email arrives whole, and only the greeting travels before TLS" {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } {
+        for (security, mark, before) in [(MailSecurity.Plain, "", 0u64), (MailSecurity.Tls, "tls ", 0), (MailSecurity.StartTls, "tls ", 2)] {
+            let (heard, why) = deliver(security)?
+            assert why == ""
+            if before == 2 { assert heard[0] == "EHLO [127.0.0.1]" && heard[1] == "STARTTLS" }
+            let said: Vec<str> = []
+            for line in heard[before..] {
+                assert line.starts_with(mark)
+                said.push(line[mark.len()..].clone())
+            }
+            assert said[0..5].to_vec() == ["EHLO [127.0.0.1]", "AUTH PLAIN AHBhbmVsAHMzY3JldMOp", "MAIL FROM:<panel@example.com>", "RCPT TO:<ana@example.com>", "DATA"]
+            assert said[said.len() - 2..].to_vec() == [".", "QUIT"]
+            let email = std.text.join(said[5..said.len() - 2].to_vec(), "\n").split("\n\n")
+            assert email.len() == 2 && email[0].contains("\nFrom: =?UTF-8?B?RG9vcnMgJiBTw7ZobmU=?= <panel@example.com>\nTo: <ana@example.com>\nSubject: =?UTF-8?B?UmVzZXQgeW91ciBwYXNzd29yZA==?=\nMessage-ID: <")
+            assert email[0].starts_with("Date: ") && email[0].split("\n")[0].ends_with(" +0000")
+            for line in email[1].split("\n") { assert line.len() <= 76 }
+            let text = std.text.from_utf8_slice(std.enc.base64_decode_vec(std.bytes.of_str(email[1].replace("\n", "")), .Standard)?) ?? ""
+            assert text.starts_with("Hello!\r\n") && text.ends_with("token=abc\r\n.\r\n")
+        }
+    }
+}
+
+test "a login goes out only over TLS that checks out" {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } {
+        for (security, fault, name, trusted, expected) in [
+            (MailSecurity.StartTls, MailFault.NoStartTls, "localhost", true, "the server does not offer STARTTLS"),
+            (MailSecurity.StartTls, MailFault.BareAnswer, "localhost", true, "the server does not offer STARTTLS"),
+            (MailSecurity.StartTls, MailFault.EarlyAnswer, "localhost", true, "the server gave an unexpected answer before TLS"),
+            (MailSecurity.StartTls, MailFault.Nothing, "mail.example.com", true, "the certificate of localhost is not valid for it"),
+            (MailSecurity.Tls, MailFault.Nothing, "mail.example.com", true, "the certificate of localhost is not valid for it"),
+            (MailSecurity.Tls, MailFault.Nothing, "localhost", false, "the certificate of localhost is not valid for it"),
+        ] {
+            let (heard, why) = deliver(security, fault, name, trusted)?
+            assert why == expected
+            for line in heard { assert line is "EHLO [127.0.0.1]" | "STARTTLS" | "broken" }
+        }
+    }
+}
+
+test "other machines never get an unencrypted email" {
+    // The name decides nothing. What it stands for does.
+    let config = MailConfig { host: "localhost", port: 25, security: .Plain, from: "panel@example.com" }
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { provide { std.sys.Dns.Memory } {
+        std.sys.DnsTable.set("localhost", ["192.0.2.1"])
+        let sent = try config.send("Doors", "ana@example.com", "Hello", "Hello")
+        assert sent is .Err(e) && e.why == "localhost is another machine, and the connection to it would not be encrypted"
+    } }
+}
+
+test "a refusal says why, without the address or the password" {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } {
+        for (fault, login, expected) in [
+            (MailFault.LoginOnly, true, ""), (.NoLogin, false, ""),
+            (.NoLogin, true, "the server offers neither AUTH PLAIN nor AUTH LOGIN"), (.WrongPassword, true, "the server answered 535 instead of 235"),
+            (.UnknownPerson, true, "the server answered 550 instead of 25"), (.Rambling, true, "the server stopped answering"),
+        ] {
+            let (_, why) = deliver(.Plain, fault, "localhost", true, login)?
+            assert why == expected
+        }
+        let config = MailConfig { host: "localhost", port: 1, security: .Plain, from: "panel@example.com" }
+        assert (try config.send("Doors", "ana@example.com\r\nRCPT TO:<eve@example.com>", "Hello", "Hello")) is .Err(e) && e.why == "the address is not valid"
+    }
+}
+
+test "a header holds any text and nothing else" {
+    let long = encoded_words("Ein sehr langer Name für ein Verwaltungsprogramm\r\nBcc: eve@example.com")
+    for line in long.split("\r\n ") { assert line.len() <= 75 && line.starts_with("=?UTF-8?B?") && line.ends_with("?=") && !line.contains("\n") }
+    assert encoded_words("").is_empty()
+}
+
+test "mail settings that cannot work stop the start" {
+    let good = [("FILAMENT_URL", "https://panel.example.com/"), ("FILAMENT_MAIL_HOST", "mail.example.com"), ("FILAMENT_MAIL_FROM", "panel@example.com")]
+    provide { std.sys.MemFs } {
+        provide { std.sys.Env.Test } { assert !mail_config()?.ready() }
+        provide { std.sys.Env.Test } {
+            for (key, value) in good { std.sys.Env.TestControl.set(key, value) }
+            let c = mail_config()?
+            assert c.ready() && c.url == "https://panel.example.com" && c.port == 587 && c.security == .StartTls
+        }
+        for (name, value, problem) in [
+            ("FILAMENT_URL", "", "needs FILAMENT_URL"), ("FILAMENT_URL", "http://panel.example.com", "must start with https://"),
+            ("FILAMENT_URL", "https://panel.example.com/admin", "without a path"), ("FILAMENT_URL", "https://me@panel.example.com", "without a path"),
+            ("FILAMENT_URL", "panel", "must be an address"), ("FILAMENT_MAIL_PORT", "0", "between 1 and 65535"),
+            ("FILAMENT_MAIL_SECURITY", "maybe", "starttls, tls or none"), ("FILAMENT_MAIL_FROM", "panel", "address to send from"),
+            ("FILAMENT_MAIL_USER", "panel", "or neither"),
+        ] {
+            provide { std.sys.Env.Test } {
+                for (key, kept) in good { std.sys.Env.TestControl.set(key, kept) }
+                std.sys.Env.TestControl.set(name, value)
+                let refused = try mail_config()
+                assert refused is .Err(e) && e.path.contains(problem)
+            }
+        }
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("FILAMENT_URL", "http://localhost:8789")
+            assert mail_config()?.url == "http://localhost:8789"
+        }
+    }
+}

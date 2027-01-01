@@ -66,3 +66,19 @@ test "every accent keeps readable text in both themes" {
         assert contrast(shade(css, "--primary-700"), white) >= 4.5 && contrast(shade(css, "--primary-800"), white) >= 4.5
     }
 }
+
+test "the blood accent is readable and its danger buttons are not solid" {
+    let base = palette_css()
+    let css = accent_css("blood")
+    let white: f64 = 1.0
+    for surface in [white, shade(base, "--gray-100"), shade(css, "--primary-50")] {
+        assert contrast(shade(css, "--primary-700"), surface) >= 4.5
+    }
+    for text in ["--primary-300", "--primary-400"] {
+        assert contrast(shade(css, text), shade(base, "--gray-800")) >= 4.5
+    }
+    for back in ["--primary-600", "--primary-700"] { assert contrast(shade(css, back), white) >= 4.5 }
+    assert contrast(shade(base, "--danger-700"), shade(base, "--danger-50")) >= 4.5
+    assert contrast(shade(base, "--danger-400"), shade(base, "--gray-900")) >= 4.5
+    assert css.contains(".fi-color-danger{--bg:transparent;")
+}

@@ -22,7 +22,8 @@ priv fn project_resource() -> Resource {
             field("status", "Status", "select").required().tab("Overview").entry_format(column("status", "Status").badge().tone("On hold", "warning"))
                 .options(["Planning", "Active", "On hold", "Completed"]).default_value("Planning"),
             field("hold_reason", "Reason for hold", "text").visible_when("status", "On hold").required().limit(200).full(),
-            field("health", "Health", "buttons").options(["ok", "risk", "late"]).option_labels(["On track", "At risk", "Running late"]).default_value("ok"),
+            field("health", "Health", "buttons").options(["ok", "risk", "late"]).option_labels(["On track", "At risk", "Running late"]).default_value("ok")
+                .entry_format(column("health", "Health").badge().tone("ok", "success").tone("risk", "warning").tone("late", "danger")),
             field("budget", "Budget", "number").range(0, 999999999).required().prefix("RM").hint("Use whole ringgit.").entry_format(column("budget", "Budget").money("RM")),
             field("code", "Project code", "text").format("uppercase").starting_with(["PRJ-"]).min_length(7).limit(12).unique().copyable(),
             field("featured", "Featured project", "toggle"),
@@ -202,7 +203,7 @@ priv fn demo_accounts(accounts: Accounts) -> str needs { sql.Db, std.sys.Random 
 pub fn demo_panel() -> Panel {
     Panel {
         brand: "Tungsten",
-        accent: "#c2410c",
+        accent: "blood",
         resources: [project_resource(), client_resource(), task_resource(), invoice_resource()],
         groups: [NavGroup { label: "Workspace" }, NavGroup { label: "Help", collapsed: true }],
         links: [NavLink { label: "Filament docs", url: "https://filamentphp.com/docs", group: "Help" }],

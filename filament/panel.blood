@@ -52,7 +52,7 @@ pub struct Panel {
     pub links: Vec<NavLink> = []
     pub user_links: Vec<NavLink> = []
     pub groups: Vec<NavGroup> = []
-    /// A color such as "#7c3aed". Empty keeps the default amber.
+    /// A color such as "#7c3aed", or "blood" for the reds of the logo. Empty keeps the default amber.
     pub accent: str = ""
 }
 

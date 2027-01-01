@@ -70,7 +70,7 @@ priv fn extras_valid(panel: Panel) -> bool {
     for g in panel.groups {
         if g.label.is_empty() || !groups.insert(g.label.clone()) { return false }
     }
-    if !panel.accent.is_empty() && parse_hex(panel.accent).is_none() { return false }
+    if !panel.accent.is_empty() && panel.accent != "blood" && parse_hex(panel.accent).is_none() { return false }
     widgets_valid(panel, panel.widgets)
 }
 

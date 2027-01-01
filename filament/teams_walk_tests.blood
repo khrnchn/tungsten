@@ -1,0 +1,168 @@
+namespace filament
+
+/// A link or one way to send a form, as a page offered it.
+priv struct Offer { url: str, post: bool, values: Vec<(str, str)> = [] }
+
+priv struct Control { form: str, kind: str, name: str, value: str, action: str = "", method: str = "", chosen: bool = false }
+
+priv fn attribute(tag: str, name: str) -> str {
+    let mark = " $name=\""
+    let at = (tag.find(mark) ?? { return "" }) + mark.len()
+    let end = tag[at..].find("\"") ?? { return "" }
+    tag[at..at + end].clone().replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+/// Everything that a person could open or send from this page inside the panel.
+priv fn offers(html: str) -> Vec<Offer> {
+    let out: Vec<Offer> = []
+    let controls: Vec<Control> = []
+    let forms: Map<str, (str, str)> = []
+    let form = ""
+    let select = Control { form: "", kind: "", name: "", value: "" }
+    for tag in html.split("<")[1..] {
+        for name in ["href", "data-record", "data-url", "src"] {
+            let url = attribute(tag, name)
+            if url.starts_with("/admin/") { out.push(Offer { url, post: false }) }
+        }
+        let inside = tag.split(">")[0]
+        if tag.starts_with("form ") {
+            let id = attribute(tag, "id")
+            form = if id.is_empty() { "form ${forms.len()}" } else { id }
+            forms.insert(form.clone(), (attribute(tag, "action"), attribute(tag, "method")))
+        } else if tag.starts_with("/form") { form = "" }
+        let home = attribute(inside, "form")
+        if home.is_empty() { home = form.clone() }
+        if tag.starts_with("input ") {
+            controls.push(Control { form: home, kind: attribute(inside, "type"), name: attribute(inside, "name"), value: attribute(inside, "value") })
+        } else if tag.starts_with("button") {
+            controls.push(Control { form: home, kind: "submit", name: attribute(inside, "name"), value: attribute(inside, "value"), action: attribute(inside, "formaction"), method: attribute(inside, "formmethod") })
+        } else if tag.starts_with("textarea") {
+            controls.push(Control { form: home, kind: "text", name: attribute(inside, "name"), value: tag[std.num.min(inside.len() + 1, tag.len())..].clone() })
+        } else if tag.starts_with("select") {
+            select = Control { form: home, kind: "select", name: attribute(inside, "name"), value: "" }
+        } else if tag.starts_with("option") && !select.name.is_empty() {
+            // The last option is as good as any, unless one is chosen.
+            if inside.ends_with(" selected") || !select.chosen { select.value = attribute(inside, "value") }
+            if inside.ends_with(" selected") { select.chosen = true }
+        } else if tag.starts_with("/select") && !select.name.is_empty() {
+            controls.push(select.clone())
+            select.name = ""
+            select.chosen = false
+        }
+    }
+    for button in controls {
+        if button.kind != "submit" { continue }
+        let (action, method) = forms.get(button.form) ?? { continue }
+        if !button.action.is_empty() { action = button.action.clone() }
+        if !action.starts_with("/admin/") { continue }
+        let values: Vec<(str, str)> = []
+        for c in controls {
+            if c.form != button.form || c.kind == "submit" || c.name.is_empty() { continue }
+            // Radio buttons share a name, and the server takes each name once.
+            values.retain { pair => pair.0 != c.name }
+            values.push((c.name.clone(), c.value.clone()))
+        }
+        values.retain { pair => pair.0 != button.name }
+        if !button.name.is_empty() { values.push((button.name.clone(), button.value.clone())) }
+        out.push(Offer { url: action, post: method == "post" || button.method == "post", values })
+    }
+    out
+}
+
+/// What makes an offer a new one: its address, and the names that it sends.
+priv fn outline(offer: Offer) -> str {
+    let names: Vec<str> = []
+    let parts = offer.url.split("?")
+    if parts.len() > 1 { for pair in parts[1].split("&") { names.push(pair.split("=")[0].clone()) } }
+    for (name, _) in offer.values { names.push(name.clone()) }
+    names.sort()
+    names.dedup()
+    "${offer.post} ${parts[0].split("#")[0]} ${std.text.join(names, " ")}"
+}
+
+priv fn encoded(values: Vec<(str, str)>) -> str {
+    let out = ""
+    for (name, value) in values {
+        if !out.is_empty() { out.push("&") }
+        std.url.encode_component(mut out, name)
+        out.push("=")
+        std.url.encode_component(mut out, value)
+    }
+    out
+}
+
+// The administrator of team 2 opens every page and every form that links lead
+// to. Then the one of team 1 sends the same requests, once as they are and once
+// below their own team. Nothing here names a resource or a page, so a new one is
+// covered as soon as something links to it.
+test "no address of one team works for a member of another" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        let owner = live_cookie(state, "zebra")
+        let todo: Vec<Offer> = [Offer { url: "/admin/2", post: false }]
+        let known: Set<str> = Set.new()
+        let found: Vec<Offer> = []
+        while !todo.is_empty() {
+            let offer = todo.pop()?
+            if !(offer.url == "/admin/2" || offer.url.starts_with("/admin/2/") || offer.url.starts_with("/admin/2?")) || !known.insert(outline(offer)) { continue }
+            found.push(offer.clone())
+            if offer.post {
+                // The pages that only a form opens, such as the question before a bulk action.
+                if !(offer.url.ends_with("/bulk") || offer.url.contains("/bulk/ask/") || offer.url.ends_with("/trash/delete")) { continue }
+            }
+            let query = if offer.post || offer.values.is_empty() { "" } else { "?${encoded(offer.values)}" }
+            let page = exchange(state, if offer.post { "POST" } else { "GET" }, "${offer.url.split("#")[0]}$query", owner, if offer.post { encoded(offer.values) } else { "" })
+            assert page.status < 500
+            for next in offers(page.body) { todo.push(next.clone()) }
+        }
+        // An import runs only after someone pasted text, which this walk does not do.
+        for r in state.with({ mut run => run.app.panel.resources.clone() }) {
+            if r.importable { found.push(Offer { url: "/admin/2/${r.slug}/import/run", post: true, values: [("csrf", ""), ("csv", "${r.fields[0].label}\nMaple")] }) }
+        }
+        let addresses = ""
+        for offer in found { addresses.push("${outline(offer)}\n") }
+        state.with { mut run =>
+            for r in run.app.panel.resources { assert addresses.contains("/admin/2/${r.slug} ") }
+            for p in run.app.panel.pages { assert addresses.contains("/admin/2/${p.slug} ") }
+        }
+        let missing = ""
+        // A few that prove the walk got deep enough.
+        for part in ["/projects/3/edit", "/projects/3/history/2", "/projects/bulk/action/complete", "/clients/trash/restore", "/clients/trash/purge", "/tasks/4/cell/name", "/tasks/reorder", "/projects/import/run", "/users/2/teams", "/assistant", "/profile", "/projects/3/attach/@labels", "/projects/3/pair/@labels.3", "/projects/export/options"] {
+            if !addresses.contains("/admin/2$part") { missing.push("$part ") }
+        }
+        assert missing == ""
+
+        let thief = live_cookie(state, "acorn")
+        let csrf = csrf_of(exchange(state, "GET", "/admin/1", thief, "").body)
+        let before = state.with { mut run => belongings(run.app, 2)? }
+        let people = state.with { mut run => std.json.encode(run.app.accounts.schema.query("panel_members").filter("team", "2").get()?) }
+        let problems = ""
+        for offer in found {
+            let values = offer.values.clone()
+            for pair in mut values {
+                // What a person types may come back, so it cannot be the mark of the other team.
+                pair.1 = if pair.0 == "csrf" { csrf.clone() } else { pair.1.replace("Zebra", "Maple").replace("zebra", "maple").replace("/admin/2", "/admin/1") }
+            }
+            let method = if offer.post { "POST" } else { "GET" }
+            let form = encoded(values)
+            let url = offer.url.split("#")[0].replace("Zebra", "Maple").replace("zebra", "maple")
+            if !offer.post && !form.is_empty() { url = "$url?$form" }
+            let theirs = exchange(state, method, url, thief, if offer.post { form.clone() } else { "" })
+            if theirs.status != 404 || theirs.body != exchange(state, method, url.replace("/admin/2", "/admin/99"), thief, if offer.post { form.clone() } else { "" }).body {
+                problems.push("$method $url answered ${theirs.status}\n")
+            }
+            let own = exchange(state, method, url.replace("/admin/2", "/admin/1"), thief, if offer.post { form.clone() } else { "" })
+            let shown = own.body
+            if own.location.starts_with("/admin/1") { shown.push(exchange(state, "GET", own.location.split("#")[0].clone(), thief, "").body) }
+            if std.text.lower(shown).contains("zebra") || own.status >= 500 || own.location.starts_with("/admin/2") { problems.push("$method $url below /admin/1 answered ${own.status}\n") }
+        }
+        assert problems == ""
+        state.with { mut run =>
+            assert belongings(run.app, 2)? == before
+            assert std.json.encode(run.app.accounts.schema.query("panel_members").filter("team", "2").get()?) == people
+            assert_apart(run.app)?
+        }
+        assert found.len() > 200
+    }
+}

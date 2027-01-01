@@ -13,7 +13,7 @@ pub struct Notification {
 
 // Finish a successful write. The server moves the outbox into the session, where
 // the next page shows it once, and into the list of the account.
-priv fn finish(mut app: Application, event: str, subject: str, path: str) -> http.Response {
+priv fn finish(mut app: Application, r: Resource, s: Session, event: str, subject: str, path: str) -> http.Response {
     let title = match event {
         "created" => "Record created.",
         "saved" | "cell" => "Changes saved.",
@@ -27,7 +27,7 @@ priv fn finish(mut app: Application, event: str, subject: str, path: str) -> htt
         "detached" => "Selection detached.",
         _ => "Action completed.",
     }
-    app.changed.push(path.split("/")[2].clone())
+    app.changed.push(r.topic(s))
     app.outbox.push(Notification { title: title.clone(), body: subject.clone(), url: path.clone() })
     redirect(path)
 }
@@ -72,13 +72,13 @@ priv fn inbox_button(s: Session, act: str, id: u64, last: u64, label: str) -> st
                 else { "fi-color-primary fi-text-color-700 hover:fi-text-color-700 dark:fi-text-color-400 dark:hover:fi-text-color-400" }
             "<button class=\"fi-link fi-size-sm fi-ac-link-action fi-color $color\">$label</button>"
         }
-    "<form method=\"post\" action=\"/admin/notifications/$act\">${hidden("csrf", s.csrf)}$target$button</form>"
+    "<form method=\"post\" action=\"${root(s)}/notifications/$act\">${hidden("csrf", s.csrf)}$target$button</form>"
 }
 
 // The script shows [data-inbox-actions] and [data-inbox-list] of this page in a slide-over.
 priv fn inbox_page(app: Application, s: Session) -> http.Response needs { sql.Db } fails { marrow.Error } {
     let list = ""
-    let items = app.accounts.notifications(s.account.id)?
+    let items = app.accounts.notifications(s.account.id, s.team)?
     let last = if items.is_empty() { 0 } else { items[0].id }
     for item in items {
         let at = std.time.utc(std.time.Timestamp { ns: item.at * 1000000000 })
@@ -116,6 +116,6 @@ priv fn inbox_change(app: Application, s: Session, act: str, params: Map<str,str
     let id = std.num.parse_u64(params.get("id") ?? "") ?? 0
     let through = std.num.parse_u64(params.get("through") ?? "") ?? 0
     if (id == 0) == (through == 0) { return http.Response.status(400) }
-    app.accounts.change_notifications(s.account.id, change, id, through)?
-    redirect("/admin/notifications")
+    app.accounts.change_notifications(s.account.id, change, id, through, s.team)?
+    redirect("${root(s)}/notifications")
 }

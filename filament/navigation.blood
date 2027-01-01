@@ -1,6 +1,6 @@
 namespace filament
 
-/// A link in the sidebar or the user menu. An empty `roles` admits every role.
+/// A link in the sidebar or the user menu. One to /admin/... stays in the current team. An empty `roles` admits every role.
 pub struct NavLink {
     pub label: str
     pub url: str
@@ -18,7 +18,7 @@ pub struct NavGroup {
     pub collapsible: bool = true
 }
 
-/// Served at /admin/{slug}. `content` is HTML written by the application and is not
+/// Served at /admin/{slug}, or /admin/{team}/{slug} in a panel with teams. `content` is HTML written by the application and is not
 /// escaped. Widgets follow it and see only the records this role can see.
 pub struct Page {
     pub slug: str
@@ -92,9 +92,9 @@ priv struct NavEntry {
     sort: i64
 }
 
-priv fn nav_link(slug: str, label: str, symbol: str, active: str, count: Option<u64> = .None) -> str {
+priv fn nav_link(s: Session, slug: str, label: str, symbol: str, active: str, count: Option<u64> = .None) -> str {
     let (state, current) = if active == slug { (" fi-active", " aria-current=\"page\"") } else { ("", "") }
-    let path = if slug == "" { "/admin" } else { "/admin/$slug" }
+    let path = if slug == "" { root(s) } else { "${root(s)}/$slug" }
     let badge = if count is .Some(n) { "<span class=\"fi-sidebar-item-badge-ctn\"><span class=\"fi-color fi-color-primary fi-text-color-700 dark:fi-text-color-400 fi-badge fi-size-md\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">$n</span></span></span></span>" } else { "" }
     "<li class=\"fi-sidebar-item$state fi-sidebar-item-has-url\"><a href=\"$path\" class=\"fi-sidebar-item-btn\"$current>${icon(symbol, "lg", "fi-sidebar-item-icon")}<span class=\"fi-sidebar-item-label\">${esc(label)}</span>$badge</a></li>"
 }
@@ -103,22 +103,22 @@ priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
     let entries: Vec<NavEntry> = []
     for r in panel.resources {
         if !r.offers(s, .List) { continue }
-        let html = nav_link(r.slug, r.plural, r.icon, active, s.badges.lookup(r.slug))
+        let html = nav_link(s, r.slug, r.plural, r.icon, active, s.badges.lookup(r.slug))
         entries.push(NavEntry { slug: r.slug.clone(), html, group: r.group.clone(), sort: r.nav_sort })
     }
     for p in panel.pages {
         if !role_allowed(p.roles, s) { continue }
-        let html = nav_link(p.slug, p.title, p.icon, active)
+        let html = nav_link(s, p.slug, p.title, p.icon, active)
         entries.push(NavEntry { slug: p.slug.clone(), html, group: p.group.clone(), sort: p.sort })
     }
-    if s.account.role == "Administrator" { entries.push(NavEntry { slug: "users", html: nav_link("users", "Users", "o-users", active), group: "", sort: 1000 }) }
-    if s.assistant { entries.push(NavEntry { slug: "assistant", html: nav_link("assistant", "Assistant", "o-sparkles", active), group: "", sort: -1000 }) }
+    if s.account.role == "Administrator" { entries.push(NavEntry { slug: "users", html: nav_link(s, "users", "Users", "o-users", active), group: "", sort: 1000 }) }
+    if s.assistant { entries.push(NavEntry { slug: "assistant", html: nav_link(s, "assistant", "Assistant", "o-sparkles", active), group: "", sort: -1000 }) }
     for l in panel.links {
         if !role_allowed(l.roles, s) { continue }
         let (away, hint) = if l.url.starts_with("/admin/") { ("", "") } else {
             (" target=\"_blank\" rel=\"noopener noreferrer\"", "<span class=\"fi-sr-only\"> (opens in a new tab)</span>")
         }
-        let html = "<li class=\"fi-sidebar-item fi-sidebar-item-has-url\"><a href=\"${esc(l.url)}\" class=\"fi-sidebar-item-btn\"$away>${icon(l.icon, "lg", "fi-sidebar-item-icon")}<span class=\"fi-sidebar-item-label\">${esc(l.label)}$hint</span></a></li>"
+        let html = "<li class=\"fi-sidebar-item fi-sidebar-item-has-url\"><a href=\"${esc(team_url(s, l.url))}\" class=\"fi-sidebar-item-btn\"$away>${icon(l.icon, "lg", "fi-sidebar-item-icon")}<span class=\"fi-sidebar-item-label\">${esc(l.label)}$hint</span></a></li>"
         entries.push(NavEntry { slug: "", html, group: l.group.clone(), sort: l.sort })
     }
     let groups = panel.groups.clone()
@@ -126,7 +126,7 @@ priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
         if !e.group.is_empty() && !groups.any({ g => g.label == e.group }) { groups.push(NavGroup { label: e.group.clone() }) }
     }
     entries.sort_by_key { e => e.sort }
-    let nav = "<ul class=\"fi-sidebar-nav-groups\"><li class=\"fi-sidebar-group${if active.is_empty() { " fi-active" } else { "" }}\"><ul class=\"fi-sidebar-group-items\">${nav_link("", "Dashboard", "home", active)}"
+    let nav = "<ul class=\"fi-sidebar-nav-groups\"><li class=\"fi-sidebar-group${if active.is_empty() { " fi-active" } else { "" }}\"><ul class=\"fi-sidebar-group-items\">${nav_link(s, "", "Dashboard", "home", active)}"
     for e in entries {
         if e.group.is_empty() { nav.push(e.html) }
     }
@@ -153,12 +153,15 @@ priv fn nav_menu(panel: Panel, s: Session, active: str) -> str {
     nav
 }
 
-priv fn user_menu(panel: Panel, s: Session) -> str {
+// The first letter on a dark tile, as an address for an attribute.
+priv fn avatar(name: str) -> str {
     let initial = ""
-    let name = s.account.name
     if !name.is_empty() { std.url.encode_component(mut initial, esc(std.text.upper(name[0..std.text.next_grapheme(name, 0)]))) }
-    let avatar = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2309090b'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-family='sans-serif' font-size='28' fill='%23fff'%3E$initial%3C/text%3E%3C/svg%3E"
-    let out = "<details class=\"fi-dropdown fi-user-menu\" data-menu><summary class=\"fi-dropdown-trigger\" aria-label=\"Account menu, signed in as ${esc(s.account.name)}\"><span class=\"fi-user-menu-trigger\"><img class=\"fi-avatar fi-circular fi-size-md fi-user-avatar\" src=\"$avatar\" alt=\"\"></span></summary>"
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2309090b'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-family='sans-serif' font-size='28' fill='%23fff'%3E$initial%3C/text%3E%3C/svg%3E"
+}
+
+priv fn user_menu(panel: Panel, s: Session) -> str {
+    let out = "<details class=\"fi-dropdown fi-user-menu\" data-menu><summary class=\"fi-dropdown-trigger\" aria-label=\"Account menu, signed in as ${esc(s.account.name)}\"><span class=\"fi-user-menu-trigger\"><img class=\"fi-avatar fi-circular fi-size-md fi-user-avatar\" src=\"${avatar(s.account.name)}\" alt=\"\"></span></summary>"
     out.push("<div class=\"fi-dropdown-panel\"><div class=\"fi-dropdown-header\">${icon("m-user-circle")}<span>${esc(s.account.name)}<br>${esc(s.account.email)}</span></div>")
     out.push("<div class=\"fi-dropdown-list\"><form method=\"post\" action=\"/admin/theme\" class=\"fi-theme-switcher\" role=\"group\" aria-label=\"Theme\">${hidden("csrf", s.csrf)}")
     for choice in [("light", "Light", "m-sun"), ("dark", "Dark", "m-moon"), ("system", "System", "m-computer-desktop")] {
@@ -176,7 +179,7 @@ priv fn user_menu(panel: Panel, s: Session) -> str {
         let (away, hint) = if l.url.starts_with("/admin/") { ("", "") } else {
             (" target=\"_blank\" rel=\"noopener noreferrer\"", "<span class=\"fi-sr-only\"> (opens in a new tab)</span>")
         }
-        out.push("<a href=\"${esc(l.url)}\" class=\"fi-dropdown-list-item\"$away>${icon(l.icon)}<span class=\"fi-dropdown-list-item-label\">${esc(l.label)}$hint</span></a>")
+        out.push("<a href=\"${esc(team_url(s, l.url))}\" class=\"fi-dropdown-list-item\"$away>${icon(l.icon)}<span class=\"fi-dropdown-list-item-label\">${esc(l.label)}$hint</span></a>")
     }
     out.push("<form method=\"post\" action=\"/logout\">${hidden("csrf", s.csrf)}<button class=\"fi-dropdown-list-item\">${icon("m-arrow-left-end-on-rectangle")}<span class=\"fi-dropdown-list-item-label\">Sign out</span></button></form></div></div></details>")
     out
@@ -186,6 +189,6 @@ priv fn custom_page(app: Application, s: Session, p: Page, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     if !role_allowed(p.roles, s) { return denied(app.panel, s) }
     let body = p.content.clone()
-    body.push(widget_area(app, s, p.widgets, p.filter, "/admin/${p.slug}", params)?)
+    body.push(widget_area(app, s, p.widgets, p.filter, "${root(s)}/${p.slug}", params)?)
     page(200, shell(app.panel, s, p.slug, p.title, "", body))
 }

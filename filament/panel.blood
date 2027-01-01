@@ -30,6 +30,11 @@ pub struct Resource {
     pub soft_delete: bool = false
     /// Fields whose old values are never kept. See protect_history.
     pub history_excludes: Vec<str> = []
+    /// The column that holds the team of a record, in a panel with teams. It is not a field:
+    /// the server fills it in once, and no form, filter or export knows it.
+    pub owned_by: str = ""
+    /// Every team sees and changes the same records, so none of them owns one.
+    pub shared: bool = false
     pub scope_key: str = ""
     pub scope_value: str = ""
     pub importable: bool = false
@@ -56,6 +61,8 @@ pub struct Panel {
     pub accent: str = ""
     /// Nobody gets past the setup page before they have a second factor. Needs Accounts.open_key.
     pub require_two_factor: bool = false
+    /// Serve several teams that never see each other's records.
+    pub tenancy: Option<Tenancy> = .None
 }
 
 /// A panel with its tables in place. Make one with Panel.start.
@@ -79,6 +86,7 @@ pub struct Application {
 
 pub fn Panel.start(move panel: Panel) -> Application needs { sql.Db } fails { std.sys.IoError } {
     let misuse = password_misuse(panel)
+    if misuse.is_empty() { misuse = tenancy_misuse(panel) }
     if !misuse.is_empty() { fail std.sys.io(.Invalid, misuse) }
     if !panel.valid() { fail std.sys.io(.Invalid, "The panel has a missing, repeated or unknown name.") }
     let schema = panel.schema()
@@ -86,10 +94,17 @@ pub fn Panel.start(move panel: Panel) -> Application needs { sql.Db } fails { st
     Application { panel: move panel, schema, accounts: Accounts.start()? }
 }
 
+/// Everything with a table of its own: the resources, and what teams are made of.
+priv fn Panel.stored(panel: Panel) -> Vec<Resource> {
+    let all = panel.resources.clone()
+    if panel.tenancy is .Some(t) { all.push(t.resource.clone()) }
+    all
+}
+
 /// The tables behind the resources.
 pub fn Panel.schema(panel: Panel) -> marrow.Schema {
     let models: Vec<marrow.Model> = []
-    for r in panel.resources {
+    for r in panel.stored() {
         let columns: Vec<marrow.Column> = []
         let many: Vec<marrow.Many> = []
         let withheld = r.history_excludes.clone()
@@ -115,13 +130,37 @@ pub fn Panel.schema(panel: Panel) -> marrow.Schema {
             if !f.choice_labels.is_empty() {
                 for i in 0..f.choices.len() { labels.push((f.choices[i].clone(), f.option_label(i))) }
             }
-            columns.push(marrow.Column { name: f.name.clone(), kind, distinct: f.distinct, labels })
+            columns.push(marrow.Column { name: f.name.clone(), kind, distinct: f.distinct, within: r.owned_by.clone(), labels })
         }
+        if panel.tenancy is .Some(t) && !r.owned_by.is_empty() { columns.push(marrow.column(r.owned_by, .Link(t.resource.slug.clone()))) }
         models.push(marrow.Model {
             table: r.slug.clone(), title: r.title.clone(), columns, many, history: true, withheld,
         })
     }
     marrow.Schema { models }
+}
+
+// What a team may reach in the table of a resource. Without a team that is nothing.
+priv fn Resource.in_team(r: Resource, move q: marrow.Query, s: Session) -> marrow.Query {
+    if r.owned_by.is_empty() { return q }
+    q.guard(r.slug, .Only { column: r.owned_by.clone(), value: "${s.team}" })
+}
+
+/// The live records of a resource in this team, including those that the rules
+/// hide from this user. Tell them no more than that one exists.
+priv fn existing(app: Application, r: Resource, s: Session) -> marrow.Query { r.in_team(app.schema.query(r.slug), s) }
+
+/// Write records of one resource. They get the team of the request here, and a
+/// record of another team makes the whole batch fail.
+priv fn save(app: Application, r: Resource, s: Session, batch: Vec<marrow.Write>) -> Vec<marrow.Record> needs { sql.Db } fails { marrow.Error } {
+    if r.owned_by.is_empty() { return app.schema.save_all(batch)? }
+    let writes = batch.clone()
+    for w in mut writes {
+        if w.table != r.slug { fail .Invalid }
+        w.values.insert(r.owned_by.clone(), "${s.team}")
+        w.guards.push((r.slug.clone(), .Only { column: r.owned_by.clone(), value: "${s.team}" }))
+    }
+    app.schema.save_all(writes)?
 }
 
 /// The live records of a resource that this user may see. The same rules hide
@@ -138,12 +177,12 @@ priv fn visible(app: Application, r: Resource, session: Session) -> marrow.Query
     }
     for table in tables {
         let .Some(target) = app.panel.resource(table) else { continue }
-        q = target.rules().guard(q, session.account, table)
+        q = target.rules().guard(target.in_team(q, session), session.account, table)
     }
     q
 }
 
-pub fn Resource.base(r: Resource) -> str { "/admin/${r.slug}" }
+pub fn Resource.base(r: Resource, s: Session) -> str { "${root(s)}/${r.slug}" }
 
 pub fn Panel.resource(panel: Panel, slug: str) -> Option<Resource> {
     for r in panel.resources {
@@ -162,7 +201,7 @@ priv fn identifier(s: str) -> bool {
 }
 
 pub fn Panel.valid(panel: Panel) -> bool {
-    for r in panel.resources {
+    for r in panel.stored() {
         if !identifier(r.slug) || reserved_slug(r.slug) { return false }
         let names: Set<str> = Set.new()
         for f in r.fields {
@@ -225,7 +264,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
             if !identifier(a.name) || !actions.insert(a.name.clone()) || !valid_action(a, names) { return false }
         }
     }
-    password_misuse(panel).is_empty() && panel.schema().valid() && extras_valid(panel)
+    password_misuse(panel).is_empty() && tenancy_misuse(panel).is_empty() && panel.schema().valid() && extras_valid(panel)
 }
 
 /// Why a password field cannot stay as it is configured, and what to do about
@@ -233,7 +272,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
 priv fn password_misuse(panel: Panel) -> str {
     let shown = panel.widgets.clone()
     for p in panel.pages { for w in p.widgets { shown.push(w.clone()) } }
-    for r in panel.resources {
+    for r in panel.stored() {
         for f in r.fields {
             for a in r.actions {
                 for asked in a.inputs {
@@ -312,7 +351,7 @@ priv fn schema(app: Application, r: Resource, session: Session, form: Option<Map
             chosen.retain { id => !id.is_empty() && !found.any({ row => "${row.id}" == id }) }
             if !chosen.is_empty() { for row in records.any_of("id", chosen).get()? { found.push(row.clone()) } }
             if f.creatable && parent.offers(session, .Create) {
-                f.create_path = "${parent.base()}/create"
+                f.create_path = "${parent.base(session)}/create"
                 if parent.parents.contains(f.depends) && !group.is_empty() {
                     f.create_path.push("?${f.depends}=")
                     std.url.encode_component(mut f.create_path, group)

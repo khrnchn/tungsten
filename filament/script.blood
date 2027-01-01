@@ -158,7 +158,7 @@ function keepTab(event, scope) {
 }
 
 // The account menu also holds a form and the theme buttons, so it has the keys of a menu but not the role.
-const menuOf = node => node.closest?.('[data-record-menu], [data-bulk] [data-menu], .fi-user-menu');
+const menuOf = node => node.closest?.('[data-record-menu], [data-bulk] [data-menu], .fi-user-menu, .fi-tenant-menu');
 const menuTrigger = menu => menu.querySelector('summary, [popovertarget]');
 const menuPanel = menu => menu.querySelector('.fi-dropdown-panel');
 const seekItem = typeahead();
@@ -2088,7 +2088,7 @@ async function changeInbox(dialog, form, submitter) {
   try {
     fillInbox(dialog, await fetchPage(form.getAttribute('action'), post(form, submitter)));
     dialog.querySelector('.fi-modal-window').focus();
-  } catch { location.assign('/admin/notifications'); } finally { dialog.busy = false; }
+  } catch { location.assign(document.querySelector('[data-inbox]').href); } finally { dialog.busy = false; }
 }
 
 // ---------------------------------------------------------------- Search from every page
@@ -2287,7 +2287,7 @@ function upgrade(scope) {
   });
   fresh('details[data-remember]').forEach(section => {
     // Every record of a resource shares the state of its sections.
-    const key = 'filament:section:collapsed:' + location.pathname.replace(/\/\d+/, '') + ':' + section.dataset.remember;
+    const key = 'filament:section:collapsed:' + location.pathname.replace(/^\/admin\/\d+(?=\/)/, '/admin').replace(/\/\d+/, '') + ':' + section.dataset.remember;
     try {
       const saved = localStorage.getItem(key);
       if (saved !== null) section.open = saved !== 'true';

@@ -357,7 +357,7 @@ test "changing the theme does not use up an answer that is on its way" {
         for (reply, status) in [(chosen("{\"filters\":{\"state\":\"Draft\"}}"), 303u16), (assistant_reply("gemini", says("No such column.")), 422u16)] {
             assert exchange(state, "POST", "/admin/posts/ask", me, "csrf=$csrf&text=drafts").status == 303
             state.with { mut run =>
-                let job = AssistantJob { session: run.app.assistant.sentences.keys()[0], run: run.app.assistant.last_id, step: 0, body: "" }
+                let job = AssistantJob { session: run.app.assistant.sentences.keys()[0].0, run: run.app.assistant.last_id, step: 0, body: "" }
                 run.app.assistant.deliver(job, reply.clone())
             }
             let themed = exchange(state, "POST", "/admin/theme", me, "csrf=$csrf&theme=dark", "http://127.0.0.1:9000/admin/posts/ask")

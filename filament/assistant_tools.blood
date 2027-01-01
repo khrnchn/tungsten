@@ -284,7 +284,7 @@ priv fn plan_change(app: Application, r: Resource, s: Session, row: marrow.Recor
             problems.push(if disclosed(f) { "${f.name}: ${errors.get(key) ?? ""}" } else { "This record has a field that only the user can fill in, on its form." })
         }
         let value = values.get(f.name) ?? ""
-        if f.distinct && !value.is_empty() && app.schema.query(r.slug).filter(f.name, value).where_sql(sql"t.id <> ${row.id}").count()? > 0 {
+        if f.distinct && !value.is_empty() && existing(app, r, s).filter(f.name, value).where_sql(sql"t.id <> ${row.id}").count()? > 0 {
             problems.push("${f.name}: Another record already has this value.")
         }
     }
@@ -409,7 +409,7 @@ priv fn run_tool(app: Application, s: Session, call: ToolCall, id: u64, expires:
         let wanted = std.num.parse_u64(argument(args, "id")) ?? { return tool_error(call, missing) }
         row = visible(app, r, s).find(wanted)? ?? { return tool_error(call, missing) }
         if !r.can(s, .View, row) { return tool_error(call, missing) }
-        done.url = "${r.base()}/${row.id}"
+        done.url = "${r.base(s)}/${row.id}"
     }
     let title = record_title(r, row)
     if call.name == "read_record" {

@@ -154,7 +154,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     if !command.is_empty() { input = change_rows(fields, input, command) }
     if submitted && row.id > 0 && sent_revision(params) < row.revision {
         for f in fields { if f.kind == "hidden" { input.insert(f.name.clone(), row.values.get(f.name) ?? "") } }
-        return edit_page(app, r, s, row, input, [], newer_version(app, r, schema(app, r, s)?, row, input, sent_revision(params))?)?
+        return edit_page(app, r, s, row, input, [], newer_version(app, r, s, schema(app, r, s)?, row, input, sent_revision(params))?)?
     }
     if !command.is_empty() { return edit_page(app, r, s, row, input, [])? }
     if submitted {
@@ -168,7 +168,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     for f in fields {
         let value = field_value(f, input, false)
         if !f.distinct || value.is_empty() || errors.contains(f.name) { continue }
-        let others = app.schema.query(r.slug).filter(f.name, value).where_sql(sql"t.id <> ${row.id}")
+        let others = existing(app, r, s).filter(f.name, value).where_sql(sql"t.id <> ${row.id}")
         if others.count()? > 0 { errors.insert(f.name.clone(), "Another record already has this value.") }
     }
     if event == "created" && params.lookup("@go") is .Some(step) {
@@ -224,7 +224,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         }
     }
     let write = linked_write(app, r, s, row, updated.values, restored) catch { e => return failed_write(app.panel, s, e) }
-    let result_rows = app.schema.save_all([write]) catch { e => return failed_write(app.panel, s, e) }
+    let result_rows = save(app, r, s, [write]) catch { e => return failed_write(app.panel, s, e) }
     let saved = result_rows[0]
     for f in r.fields {
         if !f.upload() { continue }
@@ -233,8 +233,8 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
             if !kept.contains(file.key) { app.loose.push(StoredFile { slug: r.slug.clone(), record: row.id, key: file.key.clone() }) }
         }
     }
-    let result = finish(mut app, event, "${r.singular} #${saved.id}", "${r.base()}/${saved.id}")
-    if creating_another { return redirect("${r.base()}/create") }
+    let result = finish(mut app, r, s, event, "${r.singular} #${saved.id}", "${r.base(s)}/${saved.id}")
+    if creating_another { return redirect("${r.base(s)}/create") }
     result
 }
 
@@ -302,7 +302,7 @@ priv fn confirm_delete(panel: Panel, r: Resource, s: Session, selection: Vec<mar
         list.push("<li class=\"fi-in-text-item fi-size-sm\">${esc(record_title(r,row))}</li>")
     }
     let form = modal(Modal {
-        target: "${r.base()}/bulk/delete", cancel: r.base(), inputs, danger: true, symbol: "trash",
+        target: "${r.base(s)}/bulk/delete", cancel: r.base(s), inputs, danger: true, symbol: "trash",
         heading: if selection.len() == 1 { "Delete ${record_title(r,selection[0])}" } else { "Delete selected ${r.plural}" },
         description: if r.soft_delete { "Move these records to the trash?" } else { "Delete these records permanently?" },
         eyebrow: if scope.is_empty() { "" } else { "${selection.len()} matching records" },
@@ -322,12 +322,12 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str, str
     let confirmed = step == "delete" || (export && params.contains("@confirm"))
     if all {
         let query = visible(app, r, s)
-        let target = if export { "${r.base()}/bulk/export" } else { "${r.base()}/bulk/delete" }
+        let target = if export { "${r.base(s)}/bulk/export" } else { "${r.base(s)}/bulk/delete" }
         if across_pages(app, r, s, query, r.columns, r.tabs, target, ability, confirmed, mut chosen, { _ => true })? is .Some(response) { return response }
         if export {
             if confirmed { return table_download(app, r, s, params_of(std.bytes.of_str(chosen.get("@scope") ?? "")) ?? [], [], params.get("format") ?? "csv")? }
             let form = modal(Modal {
-                target, cancel: r.base(), inputs: "${hidden("csrf",s.csrf)}${selection_inputs(chosen)}",
+                target, cancel: r.base(s), inputs: "${hidden("csrf",s.csrf)}${selection_inputs(chosen)}",
                 heading: "Export ${(chosen.get("@all") ?? "").split(":")[0]} matching records?", content: export_format("csv"), submit: "Export selected",
             })
             return page(200, shell(app.panel, s, r.slug, "Export selected", "", form))
@@ -356,13 +356,13 @@ priv fn bulk(mut app: Application, r: Resource, s: Session, params: Map<str, str
     if step != "delete" { return confirm_delete(app.panel, r, s, selected, selection_inputs(chosen)) }
     if r.soft_delete {
         app.schema.trash(r.slug, selected, s.account.email, s.now) catch { e => return failed_write(app.panel, s, e) }
-        return finish(mut app, "trashed", "${selected.len()} from ${r.plural}", r.base())
+        return finish(mut app, r, s, "trashed", "${selected.len()} from ${r.plural}", r.base(s))
     }
     let files: Vec<StoredFile> = []
     for row in selected { files.append_move(record_files(app, r, row)?) }
     app.schema.delete(r.slug, selected) catch { e => return failed_write(app.panel, s, e) }
     app.loose.append_move(move files)
-    finish(mut app, "deleted", "${selected.len()} from ${r.plural}", r.base())
+    finish(mut app, r, s, "deleted", "${selected.len()} from ${r.plural}", r.base(s))
 }
 
 /// Buttons that submit the table's selected rows to a confirmation page.
@@ -370,14 +370,14 @@ priv fn bulk_buttons(r: Resource, s: Session) -> str {
     let out = ""
     for a in r.actions {
         if !a.for_selection || !r.offers(s, .Run(a.name.clone())) { continue }
-        out.push(bulk_item("${r.base()}/bulk/ask/${a.name}", a.label, a.color, a.symbol, true))
+        out.push(bulk_item("${r.base(s)}/bulk/ask/${a.name}", a.label, a.color, a.symbol, true))
     }
     out
 }
 
 priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, selection: Vec<marrow.Record>, bulk: bool,
     input: Map<str, str>, errors: Map<str, str>, scope: str = "") -> http.Response needs { sql.Db } fails { marrow.Error } {
-    let cancel = if bulk { r.base() } else { "${r.base()}/${selection[0].id}" }
+    let cancel = if bulk { r.base(s) } else { "${r.base(s)}/${selection[0].id}" }
     let target = if bulk { "$cancel/bulk/action/${a.name}" } else { "$cancel/action/${a.name}" }
     let inputs = hidden("csrf", s.csrf)
     let description = esc(a.prompt)
@@ -570,18 +570,18 @@ priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, pa
     let chosen = params.clone()
     if params.contains("@all") {
         let query = visible(app, r, s)
-        if across_pages(app, r, s, query, r.columns, r.tabs, "${r.base()}/bulk/action/$name", .Run(name.clone()), confirmed, mut chosen, { row => applies(a, row) && !disabled(a, row) })? is .Some(response) { return response }
+        if across_pages(app, r, s, query, r.columns, r.tabs, "${r.base(s)}/bulk/action/$name", .Run(name.clone()), confirmed, mut chosen, { row => applies(a, row) && !disabled(a, row) })? is .Some(response) { return response }
     }
     let batch = plan_batch(app, r, s, chosen, changes, pending, .Run(name.clone()), { row =>
         if applies(a, row) && !disabled(a, row) { "" } else { "This action does not apply to its current state." }
     })?
     if !batch.refused.is_empty() {
-        return refused_batch(app, r, s, batch, a.label, "${r.base()}/bulk/ask/$name", r.base())
+        return refused_batch(app, r, s, batch, a.label, "${r.base(s)}/bulk/ask/$name", r.base(s))
     }
     if batch.records.is_empty() { return problem(app.panel, s, 422, "Select at least one record.") }
     if !ready { return confirm_action(app, r, s, a, batch.records, true, input, errors, selection_inputs(chosen))? }
-    let _ = app.schema.save_all(batch.writes) catch { e => return failed_write(app.panel, s, e) }
-    finish(mut app, "action", "${a.label}: ${batch.records.len()} from ${r.plural}", r.base())
+    let _ = save(app, r, s, batch.writes) catch { e => return failed_write(app.panel, s, e) }
+    finish(mut app, r, s, "action", "${a.label}: ${batch.records.len()} from ${r.plural}", r.base(s))
 }
 
 /// Values for a create form that starts as a copy. Only fields this user could
@@ -608,7 +608,7 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
             if !live.contains(id) { let _ = app.table_views.remove(id) }
         }
     }
-    let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id)?, ..session.clone() }
+    let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id, session.team)?, ..session.clone() }
     if path == "/admin" && !post { return dashboard(app, s, params)? }
     if path == "/admin/search" && !post { return search_page(app, s, params)? }
     let parts = path.split("/")

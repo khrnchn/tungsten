@@ -30,6 +30,8 @@ pub struct Column {
     pub name: str
     pub kind: Kind = .Text
     pub distinct: bool = false
+    /// Another column that the value is unique within, such as the one that holds the owner.
+    pub within: str = ""
     /// Stored values and the text that stands for them when sorting and searching.
     pub labels: Vec<(str, str)> = []
 }
@@ -97,6 +99,7 @@ pub fn Schema.valid(s: Schema) -> bool {
         for c in m.columns {
             let name = std.text.lower(c.name)
             if !identifier(name) || system_column(name) || !names.insert(name) { return false }
+            if !c.within.is_empty() && !has_column(m, c.within) { return false }
             if c.kind is .Link(parent) && !s.models.any({ model => model.table == parent }) { return false }
         }
         if !has_column(m, m.title) { return false }
@@ -241,12 +244,14 @@ pub fn Schema.create_tables(s: Schema) needs { sql.Db } fails { std.sys.IoError 
                 if c.kind is .Link(_) {
                     let _ = run(scope, .Exec, sql.unsafe_raw("create index if not exists \"${m.table}.${c.name}\" on \"${m.table}\" (\"${c.name}\")"))?
                 }
-                let name = "\"${m.table}.${c.name}.unique\""
-                let change = if c.distinct {
-                    step = "Column \"${m.table}.${c.name}\" must be unique, but some records share a value. It"
-                    "create unique index if not exists $name on \"${m.table}\" (\"${c.name}\") where deleted_at is null"
-                } else { "drop index if exists $name" }
-                let _ = run(scope, .Exec, sql.unsafe_raw(change))?
+                for (kind, wanted, keys) in [("unique", c.within.is_empty(), "\"${c.name}\""), ("unique_within", !c.within.is_empty(), "\"${c.within}\", \"${c.name}\"")] {
+                    let name = "\"${m.table}.${c.name}.$kind\""
+                    let change = if c.distinct && wanted {
+                        step = "Column \"${m.table}.${c.name}\" must be unique, but some records share a value. It"
+                        "create unique index if not exists $name on \"${m.table}\" ($keys) where deleted_at is null"
+                    } else { "drop index if exists $name" }
+                    let _ = run(scope, .Exec, sql.unsafe_raw(change))?
+                }
             }
             for link in m.many {
                 step = "Join table \"${link.through}\""

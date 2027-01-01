@@ -1,0 +1,190 @@
+namespace filament
+
+/// Several teams in one panel. Each page belongs to one team, named in its
+/// address, and shows the records of that team only. Administrators are bound to
+/// their own teams like everyone else. Every resource either names the column
+/// that holds its team with `owned_by` or says that it is `shared`.
+pub struct Tenancy {
+    /// What a team is made of. Its records are the teams and its title names
+    /// them. It has no list, and only the page of the current team edits it.
+    pub resource: Resource
+    /// Let everyone who may create such a record start a team and be in it.
+    pub registration: bool = false
+}
+
+priv struct Team {
+    id: u64
+    name: str
+}
+
+/// Why this setup would show records to the wrong team, and what to do about it.
+priv fn tenancy_misuse(panel: Panel) -> str {
+    let .Some(tenancy) = panel.tenancy else {
+        for r in panel.resources {
+            if !r.owned_by.is_empty() { return "${r.slug} has an owner, but the panel has no teams, so everyone would see every record. Set Panel.tenancy or remove owned_by." }
+        }
+        return ""
+    }
+    let t = tenancy.resource
+    if !t.owned_by.is_empty() || t.shared { return "${t.slug} holds the teams, so it can neither have an owner nor be shared." }
+    if !t.parents.is_empty() || !t.actions.is_empty() { return "${t.slug} holds the teams, so it can have no parents and no actions." }
+    for f in t.fields {
+        if f.upload() || f.kind == "password" || f.relation.is_some() || f.stepped { return "“${f.name}” of ${t.slug} cannot be a file, a password, a link or a step." }
+        if f.distinct { return "“${f.name}” of ${t.slug} cannot be unique, because the message would tell about teams of others. Remove unique()." }
+    }
+    for r in panel.resources {
+        if r.shared && !r.owned_by.is_empty() { return "${r.slug} cannot have an owner and be shared. Choose one." }
+        if r.shared {
+            let targets: Vec<str> = []
+            for key in r.parents.keys_view() { targets.push(r.parents.get(key) ?? "") }
+            for f in r.fields { if f.relation is .Some(link) { targets.push(link.target.clone()) } }
+            for slug in targets {
+                if panel.resource(slug) is .Some(other) && !other.shared { return "All teams share ${r.slug}, so it cannot link to $slug, which belong to one team each. Share both or neither." }
+            }
+            continue
+        }
+        if r.owned_by.is_empty() { return "${r.slug} does not say which team owns a record. Name the column with owned_by, or set shared to show every record to all teams." }
+        if !identifier(r.owned_by) || marrow.system_column(r.owned_by) || r.fields.any({ f => std.text.eq_ignore_ascii_case(f.name, r.owned_by) }) {
+            return "“${r.owned_by}” cannot hold the team of ${r.slug}. Use a name that no field has, because forms must never show or change it."
+        }
+    }
+    ""
+}
+
+/// The IDs of the teams of this account, in the order it joined them.
+pub fn Accounts.teams(a: Accounts, account: u64) -> Vec<str> needs { sql.Db } fails { marrow.Error } {
+    a.schema.query("panel_members").filter("account", "$account").sort("id").values("team")?
+}
+
+/// Put an account in a team. Doing it twice changes nothing.
+pub fn Accounts.join(a: Accounts, account: u64, team: u64) needs { sql.Db } fails { marrow.Error } {
+    let _ = a.schema.save("panel_members", 0, 0, marrow.values([("account", "$account"), ("team", "$team")])) catch {
+        marrow.Error.Taken => return,
+        e => fail e,
+    }
+}
+
+/// Take an account out of a team. Its next request finds no such team.
+pub fn Accounts.leave(a: Accounts, account: u64, team: u64) needs { sql.Db } fails { marrow.Error } {
+    let rows = a.schema.query("panel_members").filter("account", "$account").filter("team", "$team").get()?
+    if !rows.is_empty() { a.schema.delete("panel_members", rows)? }
+}
+
+// Whether a team of this account would have no active administrator without it.
+// Nobody else may add one, since administrators reach their own teams only.
+priv fn sole_administrator(a: Accounts, account: u64, teams: Vec<str>) -> bool needs { sql.Db } fails { marrow.Error } {
+    let admins = a.schema.query("panel_accounts").filter("role", "Administrator").filter("disabled", "0").values("id")?
+    if !admins.contains("$account") { return false }
+    for team in teams {
+        if !a.schema.query("panel_members").filter("team", team).values("account")?.any({ id => id != "$account" && admins.contains(id) }) { return true }
+    }
+    false
+}
+
+priv fn teams_of(app: Application, account: u64) -> Vec<Team> needs { sql.Db } fails { marrow.Error } {
+    let out: Vec<Team> = []
+    let .Some(tenancy) = app.panel.tenancy else { return out }
+    let r = tenancy.resource
+    for row in app.schema.query(r.slug).any_of("id", app.accounts.teams(account)?).sort(r.title).get()? {
+        out.push(Team { id: row.id, name: record_title(r, row) })
+    }
+    out
+}
+
+// The team that an address names, or 0, and the address without it.
+priv fn team_address(panel: Panel, path: str) -> (u64, str) {
+    let parts = path.split("/")
+    if panel.tenancy.is_none() || parts.len() < 3 || parts[1] != "admin" { return (0, path.clone()) }
+    let id = std.num.parse_u64(parts[2]) ?? 0
+    if id == 0 || parts[2] != "$id" { return (0, path.clone()) }
+    (id, "/admin${path["/admin/$id".len()..]}")
+}
+
+priv fn no_page(panel: Panel, theme_name: str) -> http.Response {
+    let back = "<div class=\"fi-ac fi-width-full\"><a class=\"${btn("gray")}\" href=\"/admin\">Back to dashboard</a></div>"
+    page(404, document("Page not found - ${panel.brand}", "", simple_page("Page not found", "", panel.brand, back), theme_name, panel.accent))
+}
+
+priv fn may_register(panel: Panel, s: Session) -> bool {
+    if panel.tenancy is .Some(t) { t.registration && t.resource.offers(s, .Create) } else { false }
+}
+
+/// The pages around teams: one for people without any, one to register a team,
+/// and one to edit the current team.
+priv fn team_page(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
+    let .Some(tenancy) = app.panel.tenancy else { return http.Response.status(404) }
+    let r = tenancy.resource
+    let s = session.clone()
+    if s.team > 0 {
+        s.badges = nav_badges(app, s)?
+        s.unread = app.accounts.unread(s.account.id, s.team)?
+    }
+    let creating = path == "/admin/new"
+    if path == "/admin" {
+        if post { return http.Response.status(405) }
+        let links = if may_register(app.panel, s) { "<a class=\"${btn("primary")}\" href=\"/admin/new\">Register ${esc(r.singular)}</a>" } else { "" }
+        let content = "${flash_html(s.flash)}<div class=\"fi-ac fi-width-full\">$links<a class=\"${btn("gray")}\" href=\"/admin/profile\">Profile</a></div><form method=\"post\" action=\"/logout\">${hidden("csrf", s.csrf)}<div class=\"fi-ac fi-width-full\"><button class=\"${btn("gray")}\">Sign out</button></div></form>"
+        let about = "You are not in any ${r.singular} yet. Ask an administrator to add you to one."
+        return page(200, document("No ${r.singular} - ${app.panel.brand}", "", simple_page("No ${r.singular} yet", about, app.panel.brand, content), s.theme, app.panel.accent))
+    }
+    if creating && !may_register(app.panel, s) { return no_page(app.panel, s.theme) }
+    let row = marrow.Record { id: 0, revision: 0, values: [] }
+    if !creating { row = app.schema.query(r.slug).find(s.team)? ?? { fail .Conflict } }
+    if !creating && !r.can(s, .Edit, row) { return denied(app.panel, s) }
+    let input = if post { form_input(r.fields, params, "") } else { row.values.clone() }
+    let errors: Map<str,str> = []
+    if post {
+        if !creating && sent_revision(params) != row.revision { return failed_write(app.panel, s, .Conflict) }
+        for f in r.fields {
+            if !f.locked { continue }
+            let _ = input.remove(f.name)
+            if row.values.lookup(f.name) is .Some(value) { input.insert(f.name.clone(), value) }
+        }
+        let command = params.get("@rows") ?? ""
+        if !command.is_empty() { input = change_rows(r.fields, input, command) } else {
+            errors = validate(r.fields, input, row.values)
+            let updated = row.clone()
+            let values = clean(r.fields, input)
+            for name in values.keys_view() { updated.values.insert(name.clone(), values.get(name) ?? "") }
+            if errors.is_empty() {
+                if !r.can(s, if creating { .Create } else { .Edit }, updated) { return denied(app.panel, s) }
+                let saved = app.schema.save(r.slug, row.id, row.revision, updated.values, s.account.email, s.now) catch { e => return failed_write(app.panel, s, e) }
+                if creating { app.accounts.join(s.account.id, saved.id)? }
+                app.outbox.push(Notification { title: if creating { "Record created." } else { "Changes saved." }, body: record_title(r, saved) })
+                return redirect(if creating { "/admin/${saved.id}" } else { "${root(s)}/profile" })
+            }
+        }
+    }
+    // The page to register is too narrow for two columns.
+    let narrow: Vec<Field> = []
+    for f in r.fields { narrow.push(f.clone().full()) }
+    let title = "${if creating { "Register" } else { "Edit" }} ${r.singular}"
+    let (action, place, submit) = if creating { ("/admin/new", "fi-width-full", "Register") } else { ("${root(s)}/profile", "fi-align-start", "Save changes") }
+    let form = "<form class=\"fi-sc-form\" data-record-form${if errors.is_empty() { "" } else { " data-unsaved" }} novalidate method=\"post\" action=\"$action\">${hidden("csrf", s.csrf)}${hidden("revision", "${row.revision}")}${render_fields(if creating { narrow } else { r.fields.clone() }, input, errors)}"
+    form.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac $place\"><button class=\"${btn("primary")}\">$submit</button><a class=\"${btn("gray")}\" href=\"${root(s)}\">Cancel</a></div></div></form>")
+    page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, "-", title, "", form))
+}
+
+// The switcher at the top of the sidebar. The order is that of Filament: the
+// current team, the other ones, and a new one.
+priv fn team_menu(panel: Panel, s: Session) -> str {
+    let .Some(tenancy) = panel.tenancy else { return "" }
+    let .Some(current) = s.teams.find({ t => t.id == s.team }) else { return "" }
+    let singular = esc(tenancy.resource.singular)
+    let out = "<div class=\"fi-sidebar-header-controls\"><details class=\"fi-dropdown fi-tenant-menu\" data-menu><summary class=\"fi-dropdown-trigger\" aria-label=\"${esc(current.name)}, switch ${singular}\"><span class=\"fi-tenant-menu-trigger\"><img class=\"fi-avatar fi-size-md fi-tenant-avatar\" src=\"${avatar(current.name)}\" alt=\"\"><span class=\"fi-tenant-menu-trigger-text\"><span class=\"fi-tenant-menu-trigger-tenant-name\">${esc(current.name)}</span></span>${icon("m-chevron-down")}</span></summary><div class=\"fi-dropdown-panel\">"
+    if tenancy.resource.offers(s, .Edit) {
+        out.push("<div class=\"fi-dropdown-list\"><a href=\"${root(s)}/profile\" class=\"fi-dropdown-list-item\">${icon("m-cog-6-tooth")}<span class=\"fi-dropdown-list-item-label\">Edit $singular</span></a></div>")
+    }
+    let others = ""
+    for t in s.teams {
+        if t.id == s.team { continue }
+        others.push("<div class=\"fi-tenant-menu-item\"><a href=\"/admin/${t.id}\" class=\"fi-dropdown-list-item\"><span class=\"fi-dropdown-list-item-image\" style=\"background-image:url(&quot;${avatar(t.name)}&quot;)\"></span><span class=\"fi-dropdown-list-item-label\">${esc(t.name)}</span></a></div>")
+    }
+    if !others.is_empty() { out.push("<div class=\"fi-dropdown-list\">$others</div>") }
+    if may_register(panel, s) {
+        out.push("<div class=\"fi-dropdown-list\"><a href=\"/admin/new\" class=\"fi-dropdown-list-item\">${icon("m-plus")}<span class=\"fi-dropdown-list-item-label\">Register $singular</span></a></div>")
+    }
+    out.push("</div></details></div>")
+    out
+}

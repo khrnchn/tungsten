@@ -29,7 +29,7 @@ priv struct AssistantTurn {
     results: Vec<ToolResult> = []
 }
 
-// The conversation of one session, for as long as its account keeps its role.
+// The conversation of one session in one team, for as long as its account keeps its role.
 // `run` numbers the question being answered and is 0 between questions.
 priv struct Conversation {
     account: u64
@@ -45,6 +45,7 @@ priv struct Conversation {
 /// One request for the provider. It carries no key.
 pub struct AssistantJob {
     priv session: u64
+    priv team: u64 = 0
     priv run: u64
     priv step: u64
     priv body: str
@@ -54,9 +55,9 @@ pub struct AssistantJob {
 @derive(std.Default)
 pub struct Assistant {
     pub config: AssistantConfig = AssistantConfig {}
-    // By the ID of the session, which is never given to another one.
-    priv conversations: Map<u64, Conversation> = []
-    priv sentences: Map<u64, Sentence> = []
+    // By the ID of the session, which is never given to another one, and the team.
+    priv conversations: Map<(u64, u64), Conversation> = []
+    priv sentences: Map<(u64, u64), Sentence> = []
     priv jobs: Vec<AssistantJob> = []
     priv last_id: u64 = 0
     // When each account asked its latest questions.
@@ -74,20 +75,20 @@ pub fn Assistant.next_job(mut a: Assistant) -> Option<AssistantJob> {
 /// Whether the page that asked still waits for this answer. Nobody does after
 /// stop, a new conversation or another sentence, and each request costs money.
 pub fn Assistant.awaits(a: Assistant, job: AssistantJob) -> bool {
-    if a.conversations.get_view(job.session) is .Some(talk) && talk.run == job.run && talk.steps == job.step { return true }
-    if a.sentences.get_view(job.session) is .Some(asked) && asked.run == job.run { return true }
+    if a.conversations.get_view((job.session, job.team)) is .Some(talk) && talk.run == job.run && talk.steps == job.step { return true }
+    if a.sentences.get_view((job.session, job.team)) is .Some(asked) && asked.run == job.run { return true }
     false
 }
 
 /// Keep an answer until the page of its session asks for it. An answer that nobody waits for is dropped.
 pub fn Assistant.deliver(mut a: Assistant, job: AssistantJob, move reply: ModelReply) {
-    if a.conversations.remove(job.session) is .Some(talk) {
+    if a.conversations.remove((job.session, job.team)) is .Some(talk) {
         if talk.run == job.run && talk.steps == job.step { talk.reply = .Some(reply.clone()) }
-        a.conversations.insert(job.session, talk)
+        a.conversations.insert((job.session, job.team), talk)
     }
-    if a.sentences.remove(job.session) is .Some(asked) {
+    if a.sentences.remove((job.session, job.team)) is .Some(asked) {
         if asked.run == job.run { asked.reply = .Some(move reply) }
-        a.sentences.insert(job.session, asked)
+        a.sentences.insert((job.session, job.team), asked)
     }
 }
 
@@ -112,10 +113,10 @@ priv fn forget_ended(mut app: Application) needs { sql.Db } fails { marrow.Error
     if known.is_empty() { return }
     let live = app.accounts.live_sessions()?
     for id in known {
-        if live.contains(id) { continue }
+        if live.contains(id.0) { continue }
         let _ = app.assistant.conversations.remove(id)
         let _ = app.assistant.sentences.remove(id)
-        app.assistant.jobs.retain { job => job.session != id }
+        app.assistant.jobs.retain { job => job.session != id.0 }
     }
 }
 
@@ -126,7 +127,7 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
     if !a.config.ready() { return problem(app.panel, s, 404, "The assistant is not set up.") }
     let now: i64 = if (try std.time.parse_rfc3339(s.now)).ok() is .Some(at) { at.ns / 1000000000 } else { 0 }
     let fresh = Conversation { account: s.account.id, role: s.account.role.clone() }
-    let talk = a.conversations.remove(s.id) ?? fresh.clone()
+    let talk = a.conversations.remove((s.id, s.team)) ?? fresh.clone()
     if talk.account != fresh.account || talk.role != fresh.role { talk = fresh.clone() }
     let status: u16 = 200
     let error = ""
@@ -193,21 +194,24 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
     }
     let html = conversation_html(talk, s, now, error, draft)
     let busy = talk.run > 0
-    if a.conversations.len() >= CONVERSATIONS { let _ = a.conversations.shift_remove(a.conversations.keys_view()[0]) }
-    a.conversations.insert(s.id, talk)
-    if post && status == 200 { return redirect("/admin/assistant#latest") }
+    if a.conversations.len() >= CONVERSATIONS {
+        let oldest = a.conversations.keys()[0]
+        let _ = a.conversations.shift_remove(oldest)
+    }
+    a.conversations.insert((s.id, s.team), talk)
+    if post && status == 200 { return redirect("${root(s)}/assistant#latest") }
     if status == 400 { return http.Response.status(400) }
     let response = page(status, shell(app.panel, s, "assistant", "Assistant", "", html))
     // The browser asks again by itself, with or without scripts. The time in the
     // address makes that a new page, since only the part after # would not.
-    if busy { response.with_header("Refresh", "1; url=/admin/assistant?at=$now#latest") } else { response }
+    if busy { response.with_header("Refresh", "1; url=${root(s)}/assistant?at=$now#latest") } else { response }
 }
 
 // Hand the conversation so far to the provider.
 priv fn request(mut a: Assistant, mut talk: Conversation, panel: Panel, s: Session) {
     talk.steps += 1
     let body = assistant_body(a.config, assistant_instructions(panel, s), assistant_tools(panel, s), talk.turns)
-    a.jobs.push(AssistantJob { session: s.id, run: talk.run, step: talk.steps, body })
+    a.jobs.push(AssistantJob { session: s.id, team: s.team, run: talk.run, step: talk.steps, body })
 }
 
 // Take in the provider's answer, if it is there. Tools run here, with the
@@ -276,7 +280,7 @@ priv fn answer_html(text: str) -> str { "<div class=\"fi-prose\">${markdown(text
 priv fn assistant_button(s: Session, act: str, id: u64, color: str, label: str, about: str = "") -> str {
     let more = if about.is_empty() { "" } else { "<span class=\"fi-sr-only\">: ${esc(about)}</span>" }
     let which = if id == 0 { "" } else { hidden("id", "$id") }
-    "<form method=\"post\" action=\"/admin/assistant\">${hidden("csrf", s.csrf)}${hidden("do", act)}$which<button class=\"${btn(color)}\">$label$more</button></form>"
+    "<form method=\"post\" action=\"${root(s)}/assistant\">${hidden("csrf", s.csrf)}${hidden("do", act)}$which<button class=\"${btn(color)}\">$label$more</button></form>"
 }
 
 priv fn conversation_html(talk: Conversation, s: Session, now: i64, error: str, draft: str) -> str {
@@ -310,7 +314,7 @@ priv fn conversation_html(talk: Conversation, s: Session, now: i64, error: str, 
         }
     }
     if talk.run > 0 {
-        out.push("<section class=\"fi-section\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><p role=\"status\" class=\"fi-sc-text\">Working on it...</p></div><footer class=\"fi-section-footer\"><div class=\"fi-ac fi-align-start\">${assistant_button(s, "stop", 0, "gray", "Stop")}<a class=\"${btn("gray")}\" href=\"/admin/assistant\">Check again</a></div></footer></div></section></div>")
+        out.push("<section class=\"fi-section\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\"><p role=\"status\" class=\"fi-sc-text\">Working on it...</p></div><footer class=\"fi-section-footer\"><div class=\"fi-ac fi-align-start\">${assistant_button(s, "stop", 0, "gray", "Stop")}<a class=\"${btn("gray")}\" href=\"${root(s)}/assistant\">Check again</a></div></footer></div></section></div>")
         return out
     }
     if !error.is_empty() && draft.is_empty() { out.push(alert(error)) }
@@ -318,7 +322,7 @@ priv fn conversation_html(talk: Conversation, s: Session, now: i64, error: str, 
     let errors: Map<str, str> = []
     input.insert("text", draft.clone())
     if !error.is_empty() { errors.insert("text", error.clone()) }
-    out.push("<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"/admin/assistant\">${hidden("csrf", s.csrf)}${hidden("do", "ask")}")
+    out.push("<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"${root(s)}/assistant\">${hidden("csrf", s.csrf)}${hidden("do", "ask")}")
     out.push(render_fields([field("text", "Your question", "textarea").required().limit(QUESTION_LENGTH).full()], input, errors))
     out.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Ask</button></div></div></form>")
     if !talk.turns.is_empty() { out.push("<div class=\"fi-ac fi-align-start\">${assistant_button(s, "clear", 0, "gray", "New conversation")}</div>") }

@@ -1,9 +1,29 @@
 namespace filament
 
+// The accounts that this administrator may know of: those in one of their teams,
+// and those in none, which someone has to add to one.
+priv fn people(app: Application, s: Session) -> marrow.Query {
+    let q = app.accounts.schema.query("panel_accounts")
+    if app.panel.tenancy.is_none() { return q }
+    let mine: Vec<sql.Query> = [sql"0"]
+    for t in s.teams { mine.push(sql"${t.id}") }
+    q.where_sql(sql"t.id in (select account from panel_members where team in (${sql.join_queries(mine, ", ")})) or t.id not in (select account from panel_members)")
+}
+
+priv fn membership(s: Session) -> Field {
+    let ids: Vec<str> = []
+    let names: Vec<str> = []
+    for t in s.teams {
+        ids.push("${t.id}")
+        names.push(t.name.clone())
+    }
+    field("teams", "Teams", "checkboxes").options(ids).option_labels(names).full()
+}
+
 // Only an administrator gets here. Every change ends with a message on the next page.
 priv fn users(mut app: Application, session: Session, path: str, post: bool, params: Map<str,str>, done: Vec<PasswordHash>, now: i64 = 0)
     -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
-    let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id)?, ..session.clone() }
+    let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id, session.team)?, ..session.clone() }
     if s.account.role != "Administrator" { return denied(app.panel, s) }
     let roles: Vec<str> = ["Administrator", "Editor", "Viewer"]
     let role = field("role", "Role", "select").options(roles).required().default_value("Viewer").full()
@@ -18,8 +38,8 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
         ]
         let status = field("disabled", "Status", "select").options(["0", "1"]).option_labels(["Active", "Disabled"])
         let access = TableAccess { singular: "user", plural: "users" }
-        let list = render_table(app.accounts.schema.query("panel_accounts"), columns, params, "/admin/users", s.csrf, access, [role, status])?
-        return page(200, shell(app.panel, s, "users", "Users", "<a class=\"${btn("primary")}\" href=\"/admin/users/create\">New user</a>", list))
+        let list = render_table(people(app, s), columns, params, "${root(s)}/users", s.csrf, access, [role, status])?
+        return page(200, shell(app.panel, s, "users", "Users", "<a class=\"${btn("primary")}\" href=\"${root(s)}/users/create\">New user</a>", list))
     }
     if parts[3] == "create" && parts.len() == 4 {
         let fields: Vec<Field> = [field("name", "Name", "text").required().limit(255), field("email", "Email address", "email").required().limit(254), role, temporary]
@@ -35,23 +55,29 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
                 }
                 errors = app.accounts.create(new, done)?
                 if errors.is_empty() {
-                    app.outbox.push(Notification { title: "User created.", body: new.name.trim(), url: "/admin/users" })
-                    return redirect("/admin/users")
+                    if s.team > 0 && app.accounts.find(new.email)? is .Some(added) { app.accounts.join(added.id, s.team)? }
+                    app.outbox.push(Notification { title: "User created.", body: new.name.trim(), url: "${root(s)}/users" })
+                    return redirect("${root(s)}/users")
                 }
             }
         }
-        let form = "<form class=\"fi-sc-form\" novalidate autocomplete=\"off\" method=\"post\" action=\"/admin/users/create\">${hidden("csrf", s.csrf)}${render_fields(fields, input, errors)}"
-        form.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Create</button><a class=\"${btn("gray")}\" href=\"/admin/users\">Cancel</a></div></div></form>")
+        let form = "<form class=\"fi-sc-form\" novalidate autocomplete=\"off\" method=\"post\" action=\"${root(s)}/users/create\">${hidden("csrf", s.csrf)}${render_fields(fields, input, errors)}"
+        form.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Create</button><a class=\"${btn("gray")}\" href=\"${root(s)}/users\">Cancel</a></div></div></form>")
         return page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, "users", "Create user", "", form))
     }
     let id = std.num.parse_u64(parts[3]) ?? 0
-    let base = "/admin/users/$id"
+    let base = "${root(s)}/users/$id"
     let act = parts.get_cloned(4) ?? ""
     if parts[3] != "$id" || parts.len() > 5 || (post && act.is_empty()) { return http.Response.status(404) }
-    let .Some(row) = app.accounts.schema.query("panel_accounts").find(id)? else { return problem(app.panel, s, 404, "User unavailable.") }
+    let .Some(row) = people(app, s).find(id)? else { return problem(app.panel, s, 404, "User unavailable.") }
     let person = account_from(row)
     let disabled = row.values.lookup("disabled") == .Some("1")
-    let last = last_administrator(app.accounts, row)?
+    let theirs = app.accounts.teams(id)?
+    // A new password would open their other teams to whoever set it.
+    let beyond = theirs.any { team => !s.teams.any({ t => "${t.id}" == team }) }
+    let only_admin = sole_administrator(app.accounts, id, theirs)?
+    let last = only_admin || last_administrator(app.accounts, row)?
+    if beyond && !act.is_empty() && act != "teams" { return denied(app.panel, s) }
     let codes = app.accounts.two_factor(id)?
     let errors: Map<str,str> = []
     let input: Map<str,str> = []
@@ -69,19 +95,39 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
         })))
     }
     if !act.is_empty() {
-        if !post { return if act is "disable" | "role" | "password" | "two-factor" { redirect(base) } else { http.Response.status(404) } }
+        if !post { return if act is "disable" | "role" | "password" | "two-factor" || (act == "teams" && !s.teams.is_empty()) { redirect(base) } else { http.Response.status(404) } }
         let title = ""
         if act == "role" || act == "disable" {
             let chosen = params.get("role") ?? ""
             if act == "role" && !roles.contains(chosen) { errors.insert("role", "Choose one of the options.") }
             else if last && (act == "disable" || chosen != "Administrator") {
-                errors.insert("role", "This is the last active administrator. Make someone else an administrator first.")
+                errors.insert("role", "This is the last active administrator${if only_admin { " of a team" } else { "" }}. Make someone else an administrator first.")
             } else if act == "role" {
                 app.accounts.set_role(id, chosen)?
                 title = "Role saved."
             } else {
                 app.accounts.set_disabled(id, true)?
                 title = "User disabled."
+            }
+        } else if act == "teams" && !s.teams.is_empty() {
+            let chosen = form_input([membership(s)], params, "")
+            errors = validate([membership(s)], chosen)
+            let wanted = list_of(chosen.get("teams") ?? "")
+            let left: Vec<str> = []
+            for t in s.teams { if theirs.contains("${t.id}") && !wanted.contains("${t.id}") { left.push("${t.id}") } }
+            if errors.is_empty() && sole_administrator(app.accounts, id, left)? {
+                errors.insert("teams", "This is the last active administrator of one of them. Add another administrator there first.")
+            }
+            if errors.is_empty() {
+                for t in s.teams {
+                    if wanted.contains("${t.id}") { app.accounts.join(id, t.id)? } else { app.accounts.leave(id, t.id)? }
+                }
+                title = "Teams saved."
+                // Whoever leaves their own team, or takes the last shared one from someone, cannot open this page again.
+                if left.contains("${s.team}") {
+                    app.outbox.push(Notification { title, body: person.name.clone(), url: "${root(s)}/users" })
+                    return redirect(if id == s.account.id { "/admin" } else { "${root(s)}/users" })
+                }
             }
         } else if act == "enable" {
             app.accounts.set_disabled(id, false)?
@@ -110,8 +156,16 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
     about.insert("state", state)
     about.insert("second", if codes is .Some(left) { "Enabled, $left unused recovery codes" } else { "Disabled" })
     let body = infolist([field("email", "Email address", "text"), field("state", "Status", "text"), field("second", "Two-factor authentication", "text")], about)
-    let note = if last { "This is the last active administrator, so the role stays and the account cannot be disabled." }
+    let note = if last { "This is the last active administrator${if only_admin { " of a team" } else { "" }}, so the role stays and the account cannot be disabled." }
         else { "Another role signs this person out everywhere." }
+    if !s.teams.is_empty() {
+        input.insert("teams", std.json.encode(theirs.filter { team => s.teams.any({ t => "${t.id}" == team }) }))
+        body.push(page_section("Teams", "They see the records of these teams and no others. The list holds your own teams only.", "", "<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"$base/teams\">${hidden("csrf", s.csrf)}${render_fields([membership(s)], input, errors)}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Save teams</button></div></div></form>"))
+    }
+    if beyond {
+        body.push(page_section("Role and sign-in", "This person is also in a team that you are not in. Only an administrator of all their teams can change their role, password or access.", "", ""))
+        return page(if errors.is_empty() { 200 } else { 422 }, shell(app.panel, s, "users", person.name, "", body))
+    }
     body.push(page_section("Role", note, "", "<form class=\"fi-sc-form\" novalidate method=\"post\" action=\"$base/role\">${hidden("csrf", s.csrf)}${render_fields([role], input, errors)}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Save role</button></div></div></form>"))
     if id == s.account.id {
         body.push(page_section("Password", "Change your own password in your profile.", "<a class=\"${btn("gray")}\" href=\"/admin/profile\">Open profile</a>", ""))

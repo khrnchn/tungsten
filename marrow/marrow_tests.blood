@@ -383,3 +383,25 @@ test "formatted text is searched by its words" {
         assert ids_of(db.query("notes").containing(["body"], "a < b").get()?) == [2]
     }
 }
+
+test "a value can be unique within another column" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let code = column("code").unique()
+        let db = Schema { models: [Model { table: "parts", title: "code", columns: [column("owner"), code.clone()] }] }
+        db.create_tables()?
+        let _ = db.save("parts", 0, 0, form("owner=1&code=A"))?
+        assert (try db.save("parts", 0, 0, form("owner=2&code=A"))).err() == .Some(.Taken)
+        // The index follows the model, in both directions.
+        code.within = "owner"
+        db.models[0].columns[1] = code.clone()
+        db.create_tables()?
+        let _ = db.save("parts", 0, 0, form("owner=2&code=A"))?
+        assert (try db.save("parts", 0, 0, form("owner=2&code=A"))).err() == .Some(.Taken)
+        code.within = ""
+        db.models[0].columns[1] = code.clone()
+        assert (try db.create_tables()) is .Err(_)
+        code.within = "missing"
+        db.models[0].columns[1] = code.clone()
+        assert !db.valid()
+    }
+}

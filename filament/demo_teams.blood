@@ -1,0 +1,64 @@
+namespace filament
+
+/// The same example for two teams. Only the holidays belong to both.
+pub fn demo_teams_panel() -> Panel {
+    let panel = demo_panel()
+    for r in mut panel.resources { r.owned_by = "team_id" }
+    panel.resources.push(Resource {
+        slug: "holidays", singular: "holiday", plural: "Holidays", title: "name", shared: true, default_sort: "day",
+        fields: [field("name", "Holiday", "text").required().limit(80), field("day", "Date", "date").required()],
+        columns: [column("name", "Holiday").searchable().sortable(), column("day", "Date").sortable().date("%d %b %Y")],
+    })
+    panel.tenancy = .Some(Tenancy {
+        registration: true,
+        resource: Resource {
+            slug: "teams", singular: "team", plural: "Teams", title: "name", columns: [],
+            fields: [field("name", "Name", "text").required().limit(60), field("about", "About", "textarea").limit(300)],
+            policy: .Some(policy().allow_all("Administrator")),
+        },
+    })
+    panel
+}
+
+/// For an empty store only. Team 1 gets the records of the plain example.
+priv fn demo_teams_data() -> Vec<marrow.Write> {
+    let writes: Vec<marrow.Write> = [
+        marrow.Write { table: "teams", values: marrow.values([("name", "Studio North"), ("about", "Websites and campaigns.")]) },
+        marrow.Write { table: "teams", values: marrow.values([("name", "Studio South"), ("about", "Exhibitions and signs.")]) },
+        marrow.Write { table: "holidays", values: marrow.values([("name", "Labour Day"), ("day", "2027-05-01")]) },
+        marrow.Write { table: "holidays", values: marrow.values([("name", "Christmas Day"), ("day", "2027-12-25")]) },
+    ]
+    for item in demo_data() {
+        let owned = item.clone()
+        owned.values.insert("team_id", "1")
+        // The text of one task links to a project.
+        if owned.values.lookup("details") is .Some(text) { owned.values.insert("details", text.replace("/admin/projects/", "/admin/1/projects/")) }
+        writes.push(owned)
+    }
+    // These follow 3 tags, 6 clients and 15 projects. Codes and numbers may repeat, since each team counts for itself.
+    for item in [
+        marrow.Write { table: "tags", values: marrow.values([("name", "Pilot")]) },
+        demo_client("Harbour Museum", "harbour", "+1 202 555 0107"),
+        demo_client("Lantern Cinema", "lantern", "+1 202 555 0108"),
+        demo_project("Harbour exhibition", 7, "Active", 64000, "2027-03-12", true, "Build twelve displays for the main hall."),
+        demo_project("Cinema signs", 8, "Planning", 17500, "2027-04-02", false, "Replace the signs above both entrances."),
+        demo_task("Measure the main hall", 16, "To do", "High", "2027-01-22"),
+        demo_task("Choose a sign maker", 17, "In progress", "Medium", "2027-02-05"),
+        demo_invoice("INV-0001", 7, 16, "Sent", "2027-02-01", "Display design", "21000"),
+    ] {
+        let owned = item.clone()
+        owned.actor = "Demo data"
+        owned.values.insert("team_id", "2")
+        if owned.table == "projects" { owned.values.insert("code", if owned.values.lookup("client_id") == .Some("7") { "PRJ-001" } else { "PRJ-002" }) }
+        writes.push(owned)
+    }
+    writes
+}
+
+/// The administrator is in both teams, the editor in the first and the viewer in the second.
+priv fn demo_memberships(accounts: Accounts) needs { sql.Db } fails { marrow.Error } {
+    let places: Vec<(str, u64)> = [("administrator", 1), ("administrator", 2), ("editor", 1), ("viewer", 2)]
+    for (role, team) in places {
+        if accounts.find("$role@example.com")? is .Some(person) { accounts.join(person.id, team)? }
+    }
+}

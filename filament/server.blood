@@ -30,6 +30,19 @@ priv struct Session {
     unseen: bool = false
     // Finished hashes for the password fields of this request.
     hashes: Vec<PasswordHash> = []
+    // The team in the address, which this person is in. 0 in a panel without teams.
+    team: u64 = 0
+    // All teams of this person, by name.
+    teams: Vec<Team> = []
+}
+
+// Where the pages of this request live.
+priv fn root(s: Session) -> str { if s.team == 0 { "/admin" } else { "/admin/${s.team}" } }
+
+// An address inside the panel, moved into the current team. Profiles belong to no team.
+priv fn team_url(s: Session, url: str) -> str {
+    if !url.starts_with("/admin/") || url == "/admin/profile" || url.starts_with("/admin/profile/") { return url.clone() }
+    "${root(s)}${url["/admin".len()..]}"
 }
 
 priv struct Gate {
@@ -166,6 +179,8 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
         if !multipart_form && kind != "application/x-www-form-urlencoded" { return http.Response.status(415) }
     }
     let path = std.text.from_utf8_slice(req.path()) ?? { return http.Response.status(400) }
+    // The pages below know nothing of the team in front of their own address.
+    let (team, inner) = team_address(app.panel, path)
     if path == "/panel.js" || path == "/filament.css" || path == "/inter.woff2" {
         // Browsers keep these files but ask every time, so an upgrade shows at once.
         let (source, kind) = match path {
@@ -195,8 +210,8 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
     let crowded = false
     let form: Option<Submission> = .None
     if multipart_form {
-        let parts = path.split("/")
-        if !path.starts_with("/admin/") || !((parts.len() == 4 && parts[3] is "create" | "import") ||
+        let parts = inner.split("/")
+        if !inner.starts_with("/admin/") || !((parts.len() == 4 && parts[3] is "create" | "import") ||
             (parts.len() == 5 && parts[4] == "edit")) { return http.Response.status(415) }
         match try multipart(content,raw) {
             .Ok(sent) => form = .Some(sent),
@@ -251,13 +266,23 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
     }
     if path == "/" || path == "/admin/password" { return redirect("/admin") }
     if !path.starts_with("/admin/") && path != "/admin" && path != "/live" { return http.Response.status(404) }
+    let teams = teams_of(app, who.account.id)?
+    if app.panel.tenancy.is_some() {
+        if path == "/live" { team = std.num.parse_u64(params.get("team") ?? "") ?? 0 }
+        let member = teams.any { t => t.id == team }
+        if path == "/live" && !member { return http.Response.status(204) }
+        if path == "/admin" && !post && !teams.is_empty() { return redirect("/admin/${teams[0].id}") }
+        // A team that does not exist and one that is not theirs get the same answer.
+        let outside = path is "/admin" | "/admin/new" | "/admin/theme" | "/admin/profile" || path.starts_with("/admin/profile/")
+        if !member && !(team == 0 && outside) { return no_page(app.panel, theme_name) }
+    }
     // The script asks for pages that a person may never see, so those must not use up a message.
     let unseen = req.header("X-Background").is_some()
     let session = Session {
         id: who.id, account: who.account.clone(), csrf: who.csrf.clone(), theme: theme_name.clone(), assistant: app.assistant.config.ready(),
-        now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: if unseen { [] } else { app.accounts.flash(who)? },
+        now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: if unseen { [] } else { app.accounts.flash(who, team)? },
         // What a POST shows cannot be asked for again, and neither can the answer to a sentence.
-        version: if post || path.ends_with("/ask") { 0 } else { app.live.version }, hashes: done.clone(), unseen,
+        version: if post || path.ends_with("/ask") { 0 } else { app.live.version }, hashes: done.clone(), unseen, team, teams,
     }
     if path == "/live" { return open_stream(mut app, session, conn) }
     if post && path == "/admin/theme" {
@@ -270,11 +295,16 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
             let target = from[origin.len()..].clone()
             let split = target.find("?") ?? target.len()
             let query = params_of(target[std.num.min(split + 1, target.len())..]) ?? []
-            let parts = target[0..split].clone().split("/")
+            let (place, page_path) = team_address(app.panel, target[0..split].clone())
+            let there = Session { team: place, ..session.clone() }
+            if place > 0 && there.teams.any({ t => t.id == place }) { back = root(there) }
+            let parts = page_path.split("/")
             // Opening this one would use up the answer that it waits for.
             if parts.len() == 4 && parts[3] == "ask" && app.panel.resource(parts[2]).is_some() { back = target }
             else {
-                let shown: Option<http.Response> = try dispatch(mut app, session, target[0..split].clone(), false, query)
+                let shown: Option<http.Response> = if app.panel.tenancy.is_some() && back == "/admin" { .None }
+                    else if app.panel.tenancy.is_some() && page_path == "/admin/profile" { try team_page(mut app, there, page_path, false, query) }
+                    else { try dispatch(mut app, there, page_path, false, query) }
                 if shown is .Some(res) && res.status == 200 { back = target }
             }
         }
@@ -285,10 +315,12 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
             two_factor(mut app, who, session, path, post, params, now, done)?
         } else if path == "/admin/profile" || path.starts_with("/admin/profile/") {
             profile(gate, app, who, session, path, post, params, agent, now, done)?
-        } else if path == "/admin/users" || path.starts_with("/admin/users/") {
-            users(mut app, session, path, post, params, done, now)?
+        } else if app.panel.tenancy.is_some() && (team == 0 || inner == "/admin/profile") {
+            team_page(mut app, session, inner, post, params)?
+        } else if inner == "/admin/users" || inner.starts_with("/admin/users/") {
+            users(mut app, session, inner, post, params, done, now)?
         } else {
-            dispatch(mut app, session, path, post, params, files)?
+            dispatch(mut app, session, inner, post, params, files)?
         }
     } catch {
         HashNeeded { password, against } => fail HashNeeded { password, against },
@@ -296,16 +328,16 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
     }
     // Every HTML answer shows the flash.
     let html = (response.header("Content-Type") ?? "").starts_with("text/html")
-    if html && !unseen && (post || req.method() == .Get) { app.accounts.clear_flash(who)? }
+    if html && !unseen && (post || req.method() == .Get) { app.accounts.clear_flash(who, team)? }
     let loose = std.mem.take(mut app.loose)
     if (try release_uploads(app, loose)).is_err() {
         app.outbox.push(Notification { tone: .Warning, title: "File cleanup could not finish." })
     }
     let sent = std.mem.take(mut app.outbox)
-    for note in sent { app.accounts.notify(who.account.id, note, now, who.id)? }
+    for note in sent { app.accounts.notify(who.account.id, note, now, who.id, team)? }
     if post && response.status == 303 {
-        if path == "/admin/profile" || path.starts_with("/admin/users/") { app.changed.push("users") }
-        if !sent.is_empty() || path == "/admin/profile" || path.starts_with("/admin/notifications/") { app.changed.push("notifications/${who.account.id}") }
+        if path == "/admin/profile" || inner.starts_with("/admin/users/") { app.changed.push("users") }
+        if !sent.is_empty() || path == "/admin/profile" || inner.starts_with("/admin/notifications/") { app.changed.push("notifications/${who.account.id}") }
     }
     response
 }
@@ -367,6 +399,15 @@ priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Chann
             b.add(.Post, path, id + 2)?
             id += 2
         }
+        if !state.with({ mut run => run.app.panel.tenancy.is_some() }) { return }
+        // The same pages below a team. The router wants one name for each position.
+        for path in ["/admin/{slug}/users/create", "/admin/{slug}/users/{act}/password", "/admin/{slug}/{id}/create", "/admin/{slug}/{id}/{act}/edit", "/admin/{slug}/{id}/{act}/action/{last}"] {
+            b.add(.Get, path, id + 1)?
+            b.add_with_plan(.Post, path, id + 2, .Worker {})?
+            id += 2
+        }
+        b.add(.Get, "/admin/{slug}/{id}/{act}/{arg}/{last}", id + 1)?
+        b.add(.Post, "/admin/{slug}/{id}/{act}/{arg}/{last}", id + 2)?
     }
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         let response = try answer(state, req, meta.conn_id)

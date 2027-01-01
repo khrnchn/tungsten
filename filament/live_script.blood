@@ -53,7 +53,7 @@ function hush() {
 function follow() {
   if (stream || !version || document.hidden) return;
   clearTimeout(again);
-  stream = new EventSource('/live');
+  stream = new EventSource(document.querySelector('[data-stream]')?.dataset.stream || '/live');
   const hear = event => { heard = Math.max(heard, Number(event.lastEventId)); soon(); };
   stream.addEventListener('ready', event => { failures = 0; hear(event); });
   stream.addEventListener('change', hear);
@@ -166,8 +166,9 @@ function sessionOver() {
 
 // ---------------------------------------------------------------- Moving between pages
 
-// Only pages inside the panel frame. The rest, such as downloads, is left to the browser.
-const framed = url => url.origin === location.origin && /^\/admin(\/|$)/.test(url.pathname) && !/^\/admin\/(profile|password|assistant)(\/|$)|\/(export|ask)$/.test(url.pathname);
+// Only pages inside the panel frame and the same team, whose stream is open. The rest, such as downloads, is left to the browser.
+const teamOf = url => url.pathname.match(/^\/admin\/(\d+)(\/|$)/)?.[1];
+const framed = url => url.origin === location.origin && /^\/admin(\/|$)/.test(url.pathname) && teamOf(url) === teamOf(location) && !/^\/admin(\/\d+)?\/(profile|password|assistant)(\/|$)|\/(export|ask)$/.test(url.pathname);
 
 const followable = link => !link.target && !link.hasAttribute('download') && !link.matches('[data-modal], [data-inbox], [data-sidebar], [data-close]')
   && framed(new URL(link.href)) && !(link.hash && addressOf(link.href) === addressOf(location.href));

@@ -53,6 +53,7 @@ Open <http://127.0.0.1:8789/admin> and sign in. The first run creates one accoun
 | `FILAMENT_KEY_FILE` | File with the key for two-factor secrets, the database path with `.key` added by default. The first start makes it |
 | `FILAMENT_URL` | Public address of the panel, such as `https://panel.example.com`, if a proxy on this machine serves it. Links in emails start with it |
 | `FILAMENT_MAIL_HOST` | Mail server for password resets, see below. Without one nobody can ask for a reset |
+| `FILAMENT_TEAMS` | Set to `1` for the demo with two teams, see below. Give it a database of its own |
 | `FILAMENT_SEED` | Set to `0` to start without demo data and demo accounts |
 | `FILAMENT_AI_KEY` | Key of your AI provider. Without one the assistant is off |
 | `FILAMENT_AI_PROVIDER` | `gemini`, `anthropic` or `openai`, `gemini` by default. `openai` also covers servers that speak its chat completions format |
@@ -72,6 +73,32 @@ A database without accounts asks for its first administrator. Only someone with 
 | Viewer | Read |
 
 Administrators create and disable accounts on the Users page. They set roles there, and temporary passwords that must be changed at the next sign-in. The last active administrator cannot be disabled or given another role. Everyone can change their own name, email and password in their profile, and sign out their other browsers.
+
+### Teams
+
+One panel can serve several teams that never see each other's records. Say what a team is made of, then name the column that holds the team of each record:
+
+```
+Panel {
+    tenancy: .Some(Tenancy { resource: team_resource(), registration: true }),
+    resources: [
+        Resource { slug: "projects", owned_by: "team_id", .. },
+        Resource { slug: "holidays", shared: true, .. },
+    ],
+    ..
+}
+```
+
+- **Setup:** `owned_by` is not a field. The panel adds the column, fills it in from the address and never changes it. A resource without an owner must say that it is `shared`, or the panel does not start. A shared resource cannot link to one that belongs to a team.
+- **Addresses:** each page names its team, as in `/admin/2/projects`. A team you are not in and one that does not exist give the same 404.
+- **Members:** an account can be in any number of teams. Administrators choose them on the Users page, and the switcher at the top of the sidebar moves between them. Someone without a team sees a page that says so.
+- **Administrators see their own teams only.** They are not above the teams. Their Users page lists the people they share a team with, and those who are in none. They cannot change the role, password or access of someone who is also in a team they are not in. Every team keeps at least one active administrator.
+- **New teams:** with `registration`, whoever may create the team resource can start one. Without it, create teams in code with `app.schema.save` and `app.accounts.join`. The first team of a new panel needs one of the two.
+- **Unique values** count within a team. Email addresses of accounts stay unique in the whole panel, so the Users page does say when an address is taken.
+- **Shared records** are the same for everyone, including their history and who changed them.
+- **Existing data:** records from before `owned_by` have no team and stay hidden until you fill in the column.
+
+`FILAMENT_TEAMS=1 FILAMENT_DATA=.build/teams.db make run` starts the demo with two teams. The administrator is in both, the editor in the first and the viewer in the second.
 
 ### Two-factor sign-in
 
@@ -182,13 +209,13 @@ The panel uses the driver of the plain Marrow column, which needs no C code. It 
 - **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
 - **Resources:** relation tables in tabs with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
-- **Accounts:** sign-in with a password and an authenticator app, password reset by email, roles, a users page, a profile page and a list of open sessions
+- **Accounts:** sign-in with a password and an authenticator app, password reset by email, roles, teams with their own records and a switcher, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters
 - **Panel:** notifications, navigation groups and badges, accent color (any hex, or `"blood"` for the reds of the logo), light and dark themes, and search across all resources
 - **Live updates:** a change shows on every other open page that lists it, usually within half a second, and links swap the page in place. A page with unsaved input, an open menu or a selection shows a notice instead. Each session gets four live pages at a time
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
-Not here yet: files inside rich text, nested repeaters, roles of your own, separate workspaces per team, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
+Not here yet: files inside rich text, nested repeaters, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
 
 ## Before you use it
 

@@ -36,7 +36,7 @@ For a file, see how [the panel](../filament/main.blood) uses `sql.sqlite.Open`. 
 
 ## Reading and writing
 
-- **Schema.** `create_tables` adds missing tables, model columns and link indexes. It creates or removes unique indexes to match the model. Use a migration to rename or drop columns or change their types.
+- **Schema.** `create_tables` adds missing tables, model columns and link indexes. It creates or removes unique indexes to match the model. Set `within` on a column to make its values unique within another column, such as an owner. Use a migration to rename or drop columns or change their types.
 - **Reads.** `get` returns records with an ID, a revision and a map of strings. `get_as<T>` reads the fields of an `@derive(sql.Row)` struct by name. Use `parents_of` or `children_of` to load related records for a whole page.
 - **Queries.** Bounds are inclusive. An empty bound leaves that side open. Text sorts use SQLite's case-insensitive ASCII order, with missing values last. Queries skip trashed records by default. Guards restrict reads, including linked titles.
 - **Edits.** Pass zero for both ID and revision to create a record. To replace it, pass its ID, the revision you read and all field values. `save` rejects stale edits with `Conflict`. `save_all` commits the entire batch or rolls it back. Numbers that cannot round-trip through storage are refused.

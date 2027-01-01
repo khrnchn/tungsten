@@ -65,7 +65,7 @@ priv fn linked_write(app: Application, r: Resource, s: Session, row: marrow.Reco
 priv fn pair_table(app: Application, r: Resource, s: Session, row: marrow.Record, target: Resource, f: Field, tabs: str)
     -> str needs { sql.Db } fails { marrow.Error } {
     let .Some(link) = f.relation else { fail .Invalid }
-    let path = "${r.base()}/${row.id}"
+    let path = "${r.base(s)}/${row.id}"
     let edit = !f.locked && r.can(s, .Edit, row) && target.offers(s, .View)
     let tools = if edit { "<a class=\"${btn("gray")}\" href=\"$path/attach/@${f.name}\">Attach</a>" } else { "" }
     let pairs = visible(app, r, s).filter("id", "${row.id}").linked(f.name)?.get(row.id) ?? []
@@ -78,7 +78,7 @@ priv fn pair_table(app: Application, r: Resource, s: Session, row: marrow.Record
         let other = pair.record
         let title = esc(record_title(target, other))
         let key = "@${f.name}.${other.id}"
-        table.push("<tr><td><a class=\"fi-link fi-size-sm\" href=\"${target.base()}/${other.id}\">$title</a></td>")
+        table.push("<tr><td><a class=\"fi-link fi-size-sm\" href=\"${target.base(s)}/${other.id}\">$title</a></td>")
         for item in link.extra {
             table.push("<td>${entry(item.label, entry_text(item, pair.extra.get(item.name) ?? ""))}</td>")
         }
@@ -109,7 +109,7 @@ priv fn pair_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let .Some(target) = app.panel.resource(link.target) else { return http.Response.status(404) }
     if f.locked || !r.can(s, .Edit, row) || !target.offers(s, .View) { return denied(app.panel, s) }
     if post && sent_revision(params) != row.revision { return failed_write(app.panel, s, .Conflict) }
-    let path = "${r.base()}/${row.id}"
+    let path = "${r.base(s)}/${row.id}"
     let back = "$path?relation=${target.slug}.@${f.name}#relations"
     let ids = list_of(row.values.get(f.name) ?? "")
     let query = visible(app, target, s)
@@ -126,10 +126,10 @@ priv fn pair_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
             let endpoint = "$path/attach/@${f.name}"
             let bulk = "${hidden("revision","${row.revision}")}${bulk_item(endpoint,"Attach selected","primary","",false)}"
             let access = TableAccess { bulk, singular: target.singular.clone(), plural: target.plural.clone() }
-            let table = render_table(query, columns, params, target.base(), s.csrf, access, schema(app, target, s)?)?
+            let table = render_table(query, columns, params, target.base(s), s.csrf, access, schema(app, target, s)?)?
             let tools = "<a class=\"${btn("gray")}\" href=\"$back\">Back to record</a>"
             let heading = "Attach ${f.label} to ${record_title(r,row)}"
-            return page(200, shell(app.panel, s, r.slug, heading, tools, embed_table(table, target.base(), endpoint, "", "", [])))
+            return page(200, shell(app.panel, s, r.slug, heading, tools, embed_table(table, target.base(s), endpoint, "", "", [])))
         }
         for name in params.keys_view() {
             if !name.starts_with("row_") { continue }
@@ -185,6 +185,6 @@ priv fn pair_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         table: r.slug.clone(), id: row.id, revision: row.revision, values: row.values.clone(), actor: s.account.email.clone(), at: s.now.clone(),
         links: [marrow.LinkEdit { name: f.name.clone(), mode, pairs }],
     })
-    let _ = app.schema.save_all([write])?
-    finish(mut app, event, "${r.singular} #${row.id}", back)
+    let _ = save(app, r, s, [write])?
+    finish(mut app, r, s, event, "${r.singular} #${row.id}", back)
 }

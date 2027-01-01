@@ -42,18 +42,21 @@ priv fn sentence_page(mut a: Assistant, app: Application, r: Resource, s: Sessio
         if !refused.is_empty() { return sentence_answer(app, r, s, view, text, refused, 429) }
         a.last_id += 1
         let (rules, tool) = sentence_request(app, r, s, fields)?
-        a.jobs.retain { job => job.session != s.id || job.step > 0 }
-        a.jobs.push(AssistantJob { session: s.id, run: a.last_id, step: 0, body: assistant_body(a.config, rules, [tool], [AssistantTurn { kind: .Person, text: text.clone() }]) })
-        if a.sentences.len() >= CONVERSATIONS { let _ = a.sentences.shift_remove(a.sentences.keys_view()[0]) }
-        a.sentences.insert(s.id, Sentence { account: s.account.id, role: s.account.role.clone(), slug: r.slug.clone(), text, view, run: a.last_id, deadline: now + SENTENCE_TIME })
-        return redirect("${r.base()}/ask")
+        a.jobs.retain { job => job.session != s.id || job.team != s.team || job.step > 0 }
+        a.jobs.push(AssistantJob { session: s.id, team: s.team, run: a.last_id, step: 0, body: assistant_body(a.config, rules, [tool], [AssistantTurn { kind: .Person, text: text.clone() }]) })
+        if a.sentences.len() >= CONVERSATIONS {
+            let oldest = a.sentences.keys()[0]
+            let _ = a.sentences.shift_remove(oldest)
+        }
+        a.sentences.insert((s.id, s.team), Sentence { account: s.account.id, role: s.account.role.clone(), slug: r.slug.clone(), text, view, run: a.last_id, deadline: now + SENTENCE_TIME })
+        return redirect("${r.base(s)}/ask")
     }
-    let .Some(asked) = a.sentences.remove(s.id) else { return redirect(r.base()) }
-    if asked.account != s.account.id || asked.role != s.account.role || asked.slug != r.slug { return redirect(r.base()) }
+    let .Some(asked) = a.sentences.remove((s.id, s.team)) else { return redirect(r.base(s)) }
+    if asked.account != s.account.id || asked.role != s.account.role || asked.slug != r.slug { return redirect(r.base(s)) }
     let reply = asked.reply.clone() ?? {
         if now <= asked.deadline {
-            a.sentences.insert(s.id, asked.clone())
-            let wait = page_section(asked.text, "Setting the filters...", "", "<div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"${r.base()}\">Cancel</a></div>")
+            a.sentences.insert((s.id, s.team), asked.clone())
+            let wait = page_section(asked.text, "Setting the filters...", "", "<div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"${r.base(s)}\">Cancel</a></div>")
             return page(200, shell(app.panel, s, r.slug, r.plural, "", "<div role=\"status\">$wait</div>", [("Filters", "")])).with_header("Refresh", "1")
         }
         ModelReply { problem: "The answer took too long. Try again." }
@@ -65,8 +68,8 @@ priv fn sentence_page(mut a: Assistant, app: Application, r: Resource, s: Sessio
 }
 
 priv fn sentence_answer(app: Application, r: Resource, s: Session, view: str, text: str, error: str, status: u16 = 422) -> http.Response {
-    let form = sentence_form(r.base(), "${hidden("csrf", s.csrf)}${hidden("view", view)}", text, error)
-    let back = "<a class=\"${btn("gray")}\" href=\"${r.base()}\">Back to ${esc(std.text.lower(r.plural))}</a>"
+    let form = sentence_form(r.base(s), "${hidden("csrf", s.csrf)}${hidden("view", view)}", text, error)
+    let back = "<a class=\"${btn("gray")}\" href=\"${r.base(s)}\">Back to ${esc(std.text.lower(r.plural))}</a>"
     page(status, shell(app.panel, s, r.slug, r.plural, back, form, [("Filters", "")]))
 }
 
@@ -138,5 +141,5 @@ priv fn sentence_view(app: Application, r: Resource, s: Session, fields: Vec<Fie
             if !choices.any({ choice => choice.value == value }) { return .Err("${f.column.label} has no option \"${shortened(value, 100)}\".") }
         }
     }
-    .Ok(table_url(r.base(), state, 1, state.sort, state.descending))
+    .Ok(table_url(r.base(s), state, 1, state.sort, state.descending))
 }

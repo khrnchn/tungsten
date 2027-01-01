@@ -77,6 +77,7 @@ form[aria-busy]{opacity:.7;pointer-events:none}
 a:is(.fi-sidebar-item-btn,.fi-tabs-item):focus-visible,.fi-dropdown-list-item:focus-visible,.fi-global-search-result a:focus-visible{outline:2px solid light-dark(var(--primary-600),var(--primary-500));outline-offset:-2px}
 summary:focus-visible{outline:2px solid light-dark(var(--primary-600),var(--primary-500));outline-offset:2px}
 .fi-user-menu>summary{cursor:pointer;border-radius:50%}.fi-user-menu{position:relative}.fi-user-menu>.fi-dropdown-panel{right:0;top:calc(100% + .5rem)}
+.fi-tenant-menu{position:relative}.fi-tenant-menu>summary{cursor:pointer;border-radius:.5rem}.fi-tenant-menu>.fi-dropdown-panel{left:0;right:0;top:calc(100% + .5rem)}
 .fi-section-header>.fi-checkbox-input{margin-top:.25rem}.fi-no-notification-actions form{display:flex}
 .fi-no-notification{visibility:visible}:root:not(.js) :is([data-dismiss],[data-search-results]){display:none}
 :root:not(.js) .fi-no{position:static;margin:2rem 0 -1rem}

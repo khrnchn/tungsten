@@ -127,7 +127,7 @@ priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Reco
     let fields = schema(app, r, s)?
     let versions = visible_history(app, r, fields, row.id)?
     if versions.is_empty() { return problem(app.panel, s, 404, "This record has no history.") }
-    let path = "${r.base()}/${row.id}"
+    let path = "${r.base(s)}/${row.id}"
     let body = ""
     let last = std.num.clamp(std.num.parse_u64(params.get("upto") ?? "") ?? versions.len(), 1, versions.len())
     let first = if last > 20 { last - 19 } else { 1 }
@@ -202,7 +202,7 @@ priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record,
     let before = versions[change - 2].values
     let after = versions[change - 1].values
     let withheld = versions[change - 1].withheld
-    let path = "${r.base()}/${row.id}"
+    let path = "${r.base(s)}/${row.id}"
     let rows_html = ""
     let lost: Vec<str> = []
     let skipped: Vec<str> = []
@@ -244,7 +244,7 @@ priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record,
 priv fn trash_link(app: Application, r: Resource, s: Session) -> str needs { sql.Db } fails { marrow.Error } {
     let count = visible(app, r, s).trashed().count()?
     if !(r.offers(s, .Restore) || r.offers(s, .Purge)) || (!r.soft_delete && count == 0) { return "" }
-    "<a class=\"${btn("gray")}\" href=\"${r.base()}/trash\">Trash ($count)</a>"
+    "<a class=\"${btn("gray")}\" href=\"${r.base(s)}/trash\">Trash ($count)</a>"
 }
 
 priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bool, params: Map<str, str>)
@@ -274,13 +274,14 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
             for key in r.parents.keys_view() {
                 let value = row.values.get(key) ?? ""
                 if value.is_empty() { continue }
-                if app.schema.query(r.parents.get(key) ?? "").find(std.num.parse_u64(value) ?? 0)?.is_none() {
+                let .Some(parent) = app.panel.resource(r.parents.get(key) ?? "") else { continue }
+                if existing(app, parent, s).find(std.num.parse_u64(value) ?? 0)?.is_none() {
                     return problem(app.panel, s, 409, "${record_title(r,row)} is linked to a record that is not available. Restore the linked record first.")
                 }
             }
         }
         app.schema.restore(r.slug, selected, s.account.email, s.now) catch { e => return failed_write(app.panel, s, e) }
-        return finish(mut app, "restored", "${selected.len()} from ${r.plural}", r.base())
+        return finish(mut app, r, s, "restored", "${selected.len()} from ${r.plural}", r.base(s))
     }
     if referenced(app, r, selected, true)? {
         return problem(app.panel, s, 409, "This selection has linked records. Reassign or remove them first, including any in the trash.")
@@ -290,7 +291,7 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
         for row in selected { files.append_move(record_files(app, r, row)?) }
         app.schema.delete(r.slug, selected) catch { e => return failed_write(app.panel, s, e) }
         app.loose.append_move(move files)
-        return finish(mut app, "purged", "${selected.len()} from ${r.plural}", "${r.base()}/trash")
+        return finish(mut app, r, s, "purged", "${selected.len()} from ${r.plural}", "${r.base(s)}/trash")
     }
     let inputs = hidden("csrf", s.csrf)
     let content = "<ul class=\"fi-in-text fi-bulleted\">"
@@ -300,7 +301,7 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
     }
     content.push("</ul>")
     let form = modal(Modal {
-        target: "${r.base()}/trash/purge", cancel: "${r.base()}/trash", inputs, content, danger: true, symbol: "trash",
+        target: "${r.base(s)}/trash/purge", cancel: "${r.base(s)}/trash", inputs, content, danger: true, symbol: "trash",
         heading: "Delete these records permanently?", submit: "Delete permanently",
         description: "This also erases their history and cannot be undone.",
     })
@@ -309,13 +310,13 @@ priv fn trash(mut app: Application, r: Resource, s: Session, step: str, post: bo
 
 priv fn trash_page(app: Application, r: Resource, s: Session, trashed: marrow.Query, count: u64, params: Map<str, str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    let back = "<a class=\"${btn("gray")}\" href=\"${r.base()}\">Back to ${esc(r.plural)}</a>"
+    let back = "<a class=\"${btn("gray")}\" href=\"${r.base(s)}\">Back to ${esc(r.plural)}</a>"
     if count == 0 {
         let empty = "<section class=\"fi-section\"><div class=\"fi-empty-state\"><div class=\"fi-empty-state-content\"><div class=\"fi-empty-state-icon-bg\">${icon("o-trash", "lg")}</div><div class=\"fi-empty-state-text-ctn\"><h2 class=\"fi-empty-state-heading\">The trash is empty.</h2></div></div></div></section>"
         return page(200, shell(app.panel, s, r.slug, "Trash", back, empty))
     }
     let fields = schema(app, r, s)?
-    let body = "<form id=\"trash\" hidden method=\"post\" action=\"${r.base()}/trash/restore\">${hidden("csrf",s.csrf)}</form><div $STACK>"
+    let body = "<form id=\"trash\" hidden method=\"post\" action=\"${r.base(s)}/trash/restore\">${hidden("csrf",s.csrf)}</form><div $STACK>"
     // A form may carry at most 256 values. The details hold tabs of their own,
     // so the records stay outside the form and only their checkboxes join it.
     let pages = 1 + (count - 1) / 50
@@ -329,9 +330,9 @@ priv fn trash_page(app: Application, r: Resource, s: Session, trashed: marrow.Qu
     }
     body.push("<div class=\"fi-ac fi-align-start\">")
     if r.offers(s, .Restore) { body.push("<button form=\"trash\" class=\"${btn("primary")}\">Restore selected</button>") }
-    if r.offers(s, .Purge) { body.push("<button form=\"trash\" class=\"${btn("danger")}\" formaction=\"${r.base()}/trash/delete\" data-modal>Delete permanently</button>") }
-    if current > 1 { body.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/trash?page=${current - 1}\">Previous</a>") }
-    if current < pages { body.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/trash?page=${current + 1}\">Next</a>") }
+    if r.offers(s, .Purge) { body.push("<button form=\"trash\" class=\"${btn("danger")}\" formaction=\"${r.base(s)}/trash/delete\" data-modal>Delete permanently</button>") }
+    if current > 1 { body.push("<a class=\"${btn("gray")}\" href=\"${r.base(s)}/trash?page=${current - 1}\">Previous</a>") }
+    if current < pages { body.push("<a class=\"${btn("gray")}\" href=\"${r.base(s)}/trash?page=${current + 1}\">Next</a>") }
     body.push("</div></div>")
     page(200, shell(app.panel, s, r.slug, "Trash", back, body))
 }

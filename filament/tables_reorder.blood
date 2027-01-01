@@ -7,7 +7,7 @@ priv fn reorder_records(mut app: Application, r: Resource, s: Session, post: boo
     if r.order_column.is_empty() { return http.Response.status(404) }
     if !r.offers(s,.Edit) { return denied(app.panel,s) }
     let rows = visible(app,r,s).sort(r.order_column).sort("id").get()?
-    let path = "${r.base()}/reorder"
+    let path = "${r.base(s)}/reorder"
     let snapshot = "$path\n"
     for row in rows { snapshot.push("${row.id}:${row.revision}\n") }
     let stamp = digest(snapshot)
@@ -35,10 +35,10 @@ priv fn reorder_records(mut app: Application, r: Resource, s: Session, post: boo
                 values: changed.values.clone(), actor: s.account.email.clone(), at: s.now.clone(),
             })
         }
-        let _ = app.schema.save_all(writes) catch { e => return failed_write(app.panel,s,e) }
-        return finish(mut app,"saved","${record_title(r,rows[to])} moved to position ${to + 1} of ${rows.len()}.","$path#record-$id")
+        let _ = save(app, r, s, writes) catch { e => return failed_write(app.panel,s,e) }
+        return finish(mut app, r, s, "saved","${record_title(r,rows[to])} moved to position ${to + 1} of ${rows.len()}.","$path#record-$id")
     }
-    let tools = "<a class=\"${btn("primary")}\" href=\"${r.base()}?configured=1&amp;sort=${r.order_column}\">Finish reordering records</a>"
+    let tools = "<a class=\"${btn("primary")}\" href=\"${r.base(s)}?configured=1&amp;sort=${r.order_column}\">Finish reordering records</a>"
     let html = "<div class=\"fi-ta fi-ta-reordering\"><div class=\"fi-ta-ctn\"><form class=\"fi-ta-main\" data-reorder method=\"post\" action=\"$path\">${hidden("csrf", s.csrf)}${hidden("order", stamp)}"
     html.push("<div class=\"fi-ta-reorder-indicator\"><span>Drag and drop the records into order.</span> Use the up and down buttons to move one position.</div>")
     html.push("<div class=\"fi-ta-content-ctn\"><table class=\"fi-ta-table\" aria-label=\"${esc(r.plural)}\"><thead><tr><th scope=\"col\" class=\"fi-ta-cell\"><span class=\"fi-sr-only\">Move</span></th>")

@@ -11,6 +11,7 @@ const STREAM_CHECK_MS: u64 = 2000
 priv struct LiveStream {
     conn: http.ConnId
     session: u64
+    team: u64 = 0
 }
 
 /// The open pages that hear about changes. They only learn which resource
@@ -33,17 +34,20 @@ priv struct News {
 priv fn open_stream(mut app: Application, s: Session, conn: http.ConnId) -> http.Response needs { http.SseHub } {
     let mine = app.live.streams.count { stream => stream.session == s.id }
     if mine >= STREAMS_PER_SESSION || app.live.streams.len() >= STREAMS { return http.Response.status(503) }
-    app.live.streams.push(LiveStream { conn, session: s.id })
+    app.live.streams.push(LiveStream { conn, session: s.id, team: s.team })
     // While the lock is held, or a change right after this would reach nobody.
     let _ = http.SseHub.subscribe(conn, "notifications/${s.account.id}")
     if s.account.role == "Administrator" { let _ = http.SseHub.subscribe(conn, "users") }
     for r in app.panel.resources {
-        if r.offers(s, .List) { let _ = http.SseHub.subscribe(conn, r.slug) }
+        if r.offers(s, .List) { let _ = http.SseHub.subscribe(conn, r.topic(s)) }
     }
     http.Response.status(200).with_content_type("text/event-stream")
 }
 
-/// Collect what the current request changed. `check` also looks for streams whose session is over.
+/// What streams call the records of a resource that this person may hear about.
+pub fn Resource.topic(r: Resource, s: Session) -> str { if r.owned_by.is_empty() { r.slug.clone() } else { "${r.slug}@${s.team}" } }
+
+/// Collect what the current request changed. `check` also looks for streams whose session or membership is over.
 priv fn take_news(mut app: Application, check: bool) -> News needs { std.sys.Clock, sql.Db } fails { marrow.Error } {
     let topics = std.mem.take(mut app.changed)
     topics.sort()
@@ -52,13 +56,18 @@ priv fn take_news(mut app: Application, check: bool) -> News needs { std.sys.Clo
     let ended: Vec<http.ConnId> = []
     if check && !app.live.streams.is_empty() {
         let now = std.time.wall_ns() / 1000000000
-        let open: Set<u64> = Set.new()
+        let open: Map<u64,str> = []
         for row in app.accounts.schema.query("panel_sessions").pick(["account"])
             .where_sql(sql"t.expires > $now and exists (select 1 from panel_accounts a where a.id = t.account and a.disabled = 0)").get()? {
-            let _ = open.insert(row.id)
+            open.insert(row.id, row.values.get("account") ?? "")
         }
-        for stream in app.live.streams { if !open.contains(stream.session) { ended.push(stream.conn) } }
-        app.live.streams.retain { stream => open.contains(stream.session) }
+        let members: Set<str> = Set.new()
+        for row in app.accounts.schema.query("panel_members").get()? { let _ = members.insert("${row.values.get("account") ?? ""}@${row.values.get("team") ?? ""}") }
+        let current = app.live.streams.filter { stream =>
+            open.contains(stream.session) && (stream.team == 0 || members.contains("${open.get(stream.session) ?? ""}@${stream.team}"))
+        }
+        for stream in app.live.streams { if !current.any({ other => other.conn == stream.conn }) { ended.push(stream.conn) } }
+        app.live.streams = move current
     }
     News { version: app.live.version, topics, opened: .None, ended }
 }
@@ -74,7 +83,7 @@ priv fn tell(news: News) needs { http.SseHub } {
         let _ = http.SseHub.push_to(conn, http.SseFrame.data(std.text.repeat(".", STREAM_QUEUE)))
     }
     for topic in news.topics {
-        let _ = http.SseHub.publish(topic, http.SseFrame { event: "change", id: id.clone(), data: topic.split("/")[0].clone() })
+        let _ = http.SseHub.publish(topic, http.SseFrame { event: "change", id: id.clone(), data: topic.split("/")[0].split("@")[0].clone() })
     }
 }
 

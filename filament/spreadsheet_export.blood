@@ -34,7 +34,7 @@ priv fn export_page(app: Application, r: Resource, s: Session, post: bool, param
         return export_file(app,r,s,picked,fields,rows,format)
     }
     let none = post && picked.is_empty()
-    let url = table_url(r.base(),state,state.page,state.sort,state.descending)
+    let url = table_url(r.base(s),state,state.page,state.sort,state.descending)
     let content = if none { alert("Choose at least one column to export.") } else { "" }
     // Enter activates the first submit button in a form. It must export, not move a column.
     content.push("<button class=\"fi-sr-only\" tabindex=\"-1\" aria-hidden=\"true\">Export</button><fieldset class=\"fi-fieldset\"><legend>Columns</legend><ul data-order>")
@@ -46,8 +46,8 @@ priv fn export_page(app: Application, r: Resource, s: Session, post: bool, param
     content.push("</ul></fieldset>")
     content.push(export_format(format))
     let form = modal(Modal {
-        target: "${r.base()}/export/options", cancel: esc(url), heading: "Export ${r.plural}", content, submit: "Export",
-        inputs: "${hidden("csrf",s.csrf)}${hidden("view",url[r.base().len()+1..].clone())}",
+        target: "${r.base(s)}/export/options", cancel: esc(url), heading: "Export ${r.plural}", content, submit: "Export",
+        inputs: "${hidden("csrf",s.csrf)}${hidden("view",url[r.base(s).len()+1..].clone())}",
         description: "All records that match the filters of the list are included.",
     })
     page(if none { 422 } else { 200 }, shell(app.panel,s,r.slug,"Export ${r.plural}","",form))

@@ -8,18 +8,18 @@ priv fn problem(panel: Panel, s: Session, status: u16, message: str) -> http.Res
         413 => "Too many values",
         _ => "Unable to complete request",
     }
-    let content = "${alert(message)}<div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"/admin\">Back to dashboard</a></div>"
+    let content = "${alert(message)}<div class=\"fi-ac fi-align-start\"><a class=\"${btn("gray")}\" href=\"${root(s)}\">Back to dashboard</a></div>"
     page(status, shell(panel, s, "-", title, "", content))
 }
 
 priv fn create_link(r: Resource, s: Session, query: str) -> str {
     if !r.offers(s, .Create) { return "" }
-    "<a class=\"${btn("primary")}\" href=\"${r.base()}/create$query\">New ${esc(r.singular)}</a>"
+    "<a class=\"${btn("primary")}\" href=\"${r.base(s)}/create$query\">New ${esc(r.singular)}</a>"
 }
 
 priv fn dashboard(app: Application, s: Session, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    let content = widget_area(app, s, app.panel.widgets, app.panel.filter, "/admin", params)?
+    let content = widget_area(app, s, app.panel.widgets, app.panel.filter, root(s), params)?
     if content.is_empty() {
         let items: Vec<Widget> = []
         for r in app.panel.resources { items.push(stat(r.slug, r.plural)) }
@@ -43,10 +43,10 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
             if matches.rows.is_empty() { continue }
             groups.push("<li class=\"fi-global-search-result-group\"><h3 class=\"fi-global-search-result-group-header\">${esc(r.plural)}</h3><ul class=\"fi-global-search-result-group-results\">")
             for row in matches.rows {
-                groups.push("<li class=\"fi-global-search-result\"><a href=\"${r.base()}/${row.id}\" class=\"fi-global-search-result-link\"><h4 class=\"fi-global-search-result-heading\">${esc(record_title(r,row))}</h4></a></li>")
+                groups.push("<li class=\"fi-global-search-result\"><a href=\"${r.base(s)}/${row.id}\" class=\"fi-global-search-result-link\"><h4 class=\"fi-global-search-result-heading\">${esc(record_title(r,row))}</h4></a></li>")
             }
             if matches.total > matches.rows.len() {
-                let url = "${r.base()}?"
+                let url = "${r.base(s)}?"
                 std.url.push_query(mut url, "q", q)
                 groups.push("<li class=\"fi-global-search-result\"><a href=\"${esc(url)}\" class=\"fi-global-search-result-link\"><h4 class=\"fi-global-search-result-heading\">View all ${matches.total} results</h4></a></li>")
             }
@@ -71,7 +71,7 @@ priv fn list_page(mut app: Application, r: Resource, s: Session, params: Map<str
     if r.remember_table {
         let views = app.table_views.remove(s.id) ?? []
         // The database may give the number of an ended session to a new one, but never its token.
-        let key = "${s.csrf}:${r.slug}"
+        let key = "${s.csrf}:${r.base(s)}"
         if params.is_empty() && views.lookup(key) is .Some(saved) {
             data = params_of(saved) ?? data.clone()
         }
@@ -81,16 +81,16 @@ priv fn list_page(mut app: Application, r: Resource, s: Session, params: Map<str
         if !s.unseen { views.insert(key,saved[1..].clone()) }
         app.table_views.insert(s.id,views)
     }
-    let content = render_table(visible(app, r, s), r.columns, data, r.base(), s.csrf, access, fields)?
+    let content = render_table(visible(app, r, s), r.columns, data, r.base(s), s.csrf, access, fields)?
     let tools = trash_link(app, r, s)?
-    if r.importable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"${r.base()}/import\">Import</a>") }
+    if r.importable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"${r.base(s)}/import\">Import</a>") }
     tools.push(create_link(r, s, ""))
     page(200, shell(app.panel, s, r.slug, r.plural, tools, content, [("List", "")]))
 }
 
 priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str,str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
-    let path = "${r.base()}/${row.id}"
+    let path = "${r.base(s)}/${row.id}"
     let tools = if r.can(s, .History, row) { "<a class=\"${btn("gray")}\" href=\"$path/history\">History</a>" } else { "" }
     for action in r.actions {
         if !r.can(s, .Run(action.name.clone()), row) || !applies(action, row) { continue }
@@ -107,7 +107,7 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
         if f.upload() { f.file_path = path.clone() }
         let .Some(slug) = r.parents.lookup(f.name) else { continue }
         let .Some(parent) = app.panel.resource(slug) else { continue }
-        if parent.offers(s, .View) { f.related_path = parent.base() }
+        if parent.offers(s, .View) { f.related_path = parent.base(s) }
     }
     let body = infolist(fields, row.values)
     body.push(related(app, r, s, row, params)?)
@@ -115,7 +115,7 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
 }
 
 /// What others saved since the version that this input started from, as HTML.
-priv fn newer_version(app: Application, r: Resource, fields: Vec<Field>, row: marrow.Record, input: Map<str,str>, since: u64)
+priv fn newer_version(app: Application, r: Resource, s: Session, fields: Vec<Field>, row: marrow.Record, input: Map<str,str>, since: u64)
     -> str needs { sql.Db } fails { marrow.Error } {
     let started: Map<str,str> = []
     let withheld: Vec<str> = []
@@ -138,7 +138,7 @@ priv fn newer_version(app: Application, r: Resource, fields: Vec<Field>, row: ma
     }
     let table = if changes.is_empty() { "<p class=\"fi-sc-text\">No visible fields changed.</p>" }
         else { change_table("Saved now", "Yours", changes) }
-    let reload = "<a class=\"${btn("gray")}\" href=\"${r.base()}/${row.id}/edit\">Reload the record</a>"
+    let reload = "<a class=\"${btn("gray")}\" href=\"${r.base(s)}/${row.id}/edit\">Reload the record</a>"
     "${alert("${std.text.join(people, ", ")} changed this record while you were editing it. Your input is still below and nothing was saved.")}${page_section("Changed in the meantime", "Save anyway to replace these values with yours, or reload the record to drop your input.", reload, table)}"
 }
 
@@ -146,7 +146,7 @@ priv fn newer_version(app: Application, r: Resource, fields: Vec<Field>, row: ma
 priv fn edit_page(app: Application, r: Resource, s: Session, row: marrow.Record, input: Map<str,str>, errors: Map<str,str>, newer: str = "", params: Map<str,str> = [])
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let creating = row.id == 0
-    let base = r.base()
+    let base = r.base(s)
     let cancel = if creating { base.clone() } else { "$base/${row.id}" }
     let target = if creating { "$base/create" } else { "$cancel/edit" }
     let heading = if creating { "Create ${r.singular}" } else { "Edit ${record_title(r,row)}" }

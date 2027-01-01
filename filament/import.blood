@@ -180,7 +180,7 @@ priv fn read_import(app: Application, r: Resource, s: Session, params: Map<str,s
             if !f.distinct || value.is_empty() || errors.contains(f.name) { continue }
             // The database takes 05 and 5 for the same number.
             if (f.kind == "number" || f.kind == "range") && (try std.num.parse_i64(value)).ok() is .Some(whole) { value = "$whole" }
-            if app.schema.query(r.slug).filter(f.name, value).count()? > 0 { result.errors.push("Row $number, ${f.label}: Another record already has this value.") }
+            if existing(app, r, s).filter(f.name, value).count()? > 0 { result.errors.push("Row $number, ${f.label}: Another record already has this value.") }
             else if holders.lookup((f.name.clone(), value.clone())) is .Some(first) { result.errors.push("Row $number, ${f.label}: Row $first has the same value.") }
             else { holders.insert((f.name.clone(), value), number) }
         }
@@ -218,7 +218,7 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
     if !r.importable { return http.Response.status(404) }
     if !r.offers(s, .Create) { return denied(app.panel, s) }
     if run && !post { return http.Response.status(405) }
-    let base = "${r.base()}/import"
+    let base = "${r.base(s)}/import"
     let submitted = params.clone()
     let file_errors: Map<str,str> = []
     if !files.is_empty() {
@@ -234,8 +234,8 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
     let plan = if post && file_errors.is_empty() { read_import(app, r, s, submitted)? } else { Import {} }
     let failed = !plan.problem.is_empty() || !plan.mapping_errors.is_empty() || !plan.errors.is_empty()
     if run && !failed {
-        let _ = app.schema.save_all(plan.writes) catch { e => return failed_write(app.panel, s, e) }
-        return finish(mut app, "imported", "${plan.records.len()} added to ${r.plural}", r.base())
+        let _ = save(app, r, s, plan.writes) catch { e => return failed_write(app.panel, s, e) }
+        return finish(mut app, r, s, "imported", "${plan.records.len()} added to ${r.plural}", r.base(s))
     }
     let choosing = !post || plan.mapping.is_empty() || params.contains("edit")
     let encoding = if choosing { " enctype=\"multipart/form-data\"" } else { "" }
@@ -247,7 +247,7 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
         if post { shown.insert("csv", source) }
         let box = field("csv", "CSV", "textarea").hint("Paste rows here instead of choosing a file. The first line names the columns. Up to $IMPORT_ROWS rows or 40 KB. Relationships are matched by title.")
         let upload = field("workbook", "File", "file").accept([".csv", ".xlsx"]).full()
-        out.push("${render_fields([upload, box], shown, file_errors)}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Preview</button><a class=\"${btn("gray")}\" href=\"${r.base()}\">Cancel</a></div></div></form>")
+        out.push("${render_fields([upload, box], shown, file_errors)}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("primary")}\">Preview</button><a class=\"${btn("gray")}\" href=\"${r.base(s)}\">Cancel</a></div></div></form>")
         let status: u16 = if post && !params.contains("edit") { 422 } else { 200 }
         return page(status, shell(app.panel, s, r.slug, "Import ${r.plural}", "", "<div $STACK>$out</div>"))
     }
@@ -257,7 +257,7 @@ priv fn import_page(mut app: Application, r: Resource, s: Session, params: Map<s
     if !failed {
         out.push("<button class=\"${btn("primary")}\" formaction=\"$base/run\">Import $count ${esc(if count == 1 { r.singular.clone() } else { r.plural.clone() })}</button>")
     }
-    out.push("<button class=\"${btn("gray")}\">Update preview</button><button class=\"${btn("gray")}\" name=\"edit\" value=\"1\">Edit CSV</button><a class=\"${btn("gray")}\" href=\"${r.base()}\">Cancel</a></div></div></form>")
+    out.push("<button class=\"${btn("gray")}\">Update preview</button><button class=\"${btn("gray")}\" name=\"edit\" value=\"1\">Edit CSV</button><a class=\"${btn("gray")}\" href=\"${r.base(s)}\">Cancel</a></div></div></form>")
     if !plan.errors.is_empty() {
         let list = ""
         for i in 0..std.num.min(plan.errors.len(), 100) { list.push("<li class=\"fi-in-text-item fi-size-sm\">${esc(plan.errors[i])}</li>") }

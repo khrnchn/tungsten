@@ -52,7 +52,10 @@ pub fn Accounts.start() -> Accounts needs { sql.Db } fails { std.sys.IoError } {
         ] },
         marrow.Model { table: "panel_notifications", title: "title", columns: [
             owner, marrow.column("title"), marrow.column("tone"), marrow.column("body"), marrow.column("url"),
-            marrow.column("at", .Number), marrow.column("read", .Boolean), marrow.column("session", .Number),
+            marrow.column("at", .Number), marrow.column("read", .Boolean), marrow.column("session", .Number), marrow.column("team", .Number),
+        ] },
+        marrow.Model { table: "panel_members", title: "team", columns: [
+            marrow.column("account", .Link("panel_accounts")), marrow.Column { within: "account", ..marrow.column("team", .Number).unique() },
         ] },
     ] }
     schema.create_tables()?

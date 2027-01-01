@@ -241,7 +241,7 @@ priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: Filter
             stat_count = 0
             continue
         }
-        let path = "/admin/"
+        let path = "${root(s)}/"
         std.url.encode_component(mut path, w.slug)
         let span = if w.span > 0 { w.span } else if spans { 6 } else { 1 }
         let place = "style=\"--col-span-default:1/-1;--col-span-lg:span $span/span $span\""

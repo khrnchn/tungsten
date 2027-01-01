@@ -75,7 +75,7 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
         if target.offers(s, .View) { relations.push((target, "@${f.name}")) }
     }
     if relations.is_empty() { return "" }
-    let path = "${r.base()}/${row.id}"
+    let path = "${r.base(s)}/${row.id}"
     let page_path = if editing { "$path/edit" } else { path.clone() }
     let open: u64 = 0
     let state: Map<str,str> = []
@@ -136,8 +136,8 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
     let columns = child.columns.filter { c => c.name != key }
     // An inline edit would leave this page for the full list.
     for c in mut columns { c.can_edit = false }
-    let table = render_table(visible(app, child, s).filter(key, "${row.id}"), columns, own, child.base(), s.csrf, access, schema(app, child, s)?)?
-    "<div class=\"fi-resource-relation-manager\" id=\"relations\">${embed_table(table, child.base(), page_path, "#relations", prefix, others)}</div>"
+    let table = render_table(visible(app, child, s).filter(key, "${row.id}"), columns, own, child.base(s), s.csrf, access, schema(app, child, s)?)?
+    "<div class=\"fi-resource-relation-manager\" id=\"relations\">${embed_table(table, child.base(s), page_path, "#relations", prefix, others)}</div>"
 }
 
 /// GET lists records without a parent. POST links or unlinks the selected ones.
@@ -150,7 +150,7 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let .Some(child) = app.panel.resource(names[0]) else { return http.Response.status(404) }
     if child.parents.lookup(key) != .Some(r.slug.clone()) { return http.Response.status(404) }
     if !child.offers(s, .Edit) || !optional_link(child, key) { return denied(app.panel, s) }
-    let parent = "${r.base()}/${row.id}"
+    let parent = "${r.base(s)}/${row.id}"
     let back = "$parent?relation=$relation#relations"
     let path = "$parent/${if attach { "attach" } else { "detach" }}/$relation"
     if !post {
@@ -159,10 +159,10 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         let columns = child.columns.filter { c => c.name != key }
         // An inline edit would leave this page for the full list.
         for c in mut columns { c.can_edit = false }
-        let table = render_table(visible(app, child, s).filter(key, ""), columns, params, child.base(), s.csrf, TableAccess { across_pages: true, bulk, singular: child.singular.clone(), plural: child.plural.clone() }, schema(app, child, s)?)?
+        let table = render_table(visible(app, child, s).filter(key, ""), columns, params, child.base(s), s.csrf, TableAccess { across_pages: true, bulk, singular: child.singular.clone(), plural: child.plural.clone() }, schema(app, child, s)?)?
         let tools = "<a class=\"${btn("gray")}\" href=\"$back\">Back to record</a>"
         let title = "Attach ${child.plural} to ${record_title(r, row)}"
-        return page(200, shell(app.panel, s, r.slug, title, tools, embed_table(table, child.base(), path, "", "", [])))
+        return page(200, shell(app.panel, s, r.slug, title, tools, embed_table(table, child.base(s), path, "", "", [])))
     }
     let current = if attach { "" } else { "${row.id}" }
     let changes: Map<str,str> = []
@@ -190,7 +190,7 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
         })
         return page(200,shell(app.panel,s,r.slug,label,"",form))
     }
-    let _ = app.schema.save_all(batch.writes) catch { e => return failed_write(app.panel, s, e) }
-    app.changed.push(child.slug.clone())
-    finish(mut app, if attach { "attached" } else { "detached" }, "${batch.records.len()} from ${child.plural}", back)
+    let _ = save(app, child, s, batch.writes) catch { e => return failed_write(app.panel, s, e) }
+    app.changed.push(child.topic(s))
+    finish(mut app, r, s, if attach { "attached" } else { "detached" }, "${batch.records.len()} from ${child.plural}", back)
 }

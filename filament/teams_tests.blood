@@ -1,0 +1,526 @@
+namespace filament
+
+// Two teams with twin records. Every text of team 1 says Acorn and every text
+// of team 2 says Zebra. Team 1 comes first, so its IDs do not depend on team 2.
+// Each team has clients 1-2, projects 1-2, tasks 1-3, tags 1-2 and invoice 1,
+// plus the same numbers again for team 2. Client 2 of each is in the trash.
+priv fn twins() -> Application needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    let app = empty_teams()?
+    fill(app, 1)?
+    fill(app, 2)?
+    app
+}
+
+priv fn empty_teams() -> Application needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    seeded_app(demo_teams_panel(), [
+        marrow.Write { table: "teams", values: panel_values("name=Acorn+team") },
+        marrow.Write { table: "teams", values: panel_values("name=Zebra+team") },
+        marrow.Write { table: "holidays", values: panel_values("name=New+Year&day=2027-01-01") },
+    ])?
+}
+
+priv fn fill(app: Application, team: u64) needs { sql.Db } fails { marrow.Error } {
+    let word = if team == 1 { "Acorn" } else { "Zebra" }
+    // The IDs of the other team follow those of the first.
+    let c = 2 * team - 1
+    let labels = marrow.LinkEdit { name: "labels", mode: .Attach, pairs: [marrow.Pair { id: c, extra: panel_values("note=$word+remark") }] }
+    let plain = marrow.LinkEdit { name: "labels", mode: .Attach, pairs: [marrow.Pair { id: c }] }
+    let batch: Vec<marrow.Write> = [
+        marrow.Write { table: "tags", values: panel_values("name=$word+tag") },
+        marrow.Write { table: "tags", values: panel_values("name=$word+spare") },
+        marrow.Write { table: "clients", values: panel_values("name=$word+client&country=MY&email=$word%40example.org") },
+        marrow.Write { table: "clients", values: panel_values("name=$word+gone&country=SG&email=$word.gone%40example.org") },
+        marrow.Write { table: "projects", values: panel_values("name=$word+project&client_id=$c&status=Active&health=ok&budget=${team}000&code=PRJ-001&due_date=2027-0$team-10"), links: [labels] },
+        marrow.Write { table: "projects", values: panel_values("name=$word+plan&client_id=$c&status=Planning&health=ok&budget=${team}500&code=PRJ-002&due_date=2027-0$team-20") },
+        marrow.Write { table: "tasks", values: panel_values("name=$word+task&project_id=$c&waiting_on=$c&priority=High&status=To+do&position=1&hours=$team"), links: [plain] },
+        marrow.Write { table: "tasks", values: panel_values("name=$word+chore&project_id=$c&priority=Low&status=To+do&position=2&hours=$team") },
+        marrow.Write { table: "tasks", values: panel_values("name=$word+errand&priority=Low&status=Done&position=3&hours=$team") },
+        marrow.Write { table: "invoices", values: panel_values("number=INV-0001&client_id=$c&project_id=$c&status=Draft&issued_on=2027-01-01&due_on=2027-02-01&total=${team}00&notes=$word+note") },
+    ]
+    for w in mut batch { w.values.insert("team_id", "$team") }
+    let _ = app.schema.save_all(batch)?
+    let row = found(app, "projects", c)?
+    row.values.insert("notes", "$word note")
+    let _ = app.schema.save("projects", row.id, row.revision, row.values, "$word person", "2027-01-01T08:00:00Z")?
+    app.schema.trash("clients", app.schema.query("clients").any_of("id", ["${c + 1}"]).get()?)?
+}
+
+priv fn found(app: Application, slug: str, id: u64) -> marrow.Record needs { sql.Db } fails { marrow.Error } {
+    app.schema.query(slug).with_trashed().find(id)? ?? { fail .Conflict }
+}
+
+priv fn member(team: u64, role: str = "Administrator") -> Session {
+    Session { team, teams: [Team { id: team, name: if team == 1 { "Acorn team" } else { "Zebra team" } }], ..asker(role, team) }
+}
+
+/// Everything that only this team has, with the trash, the history and the links.
+priv fn belongings(app: Application, team: u64) -> str needs { sql.Db } fails { marrow.Error } {
+    let out = ""
+    let everything = app.panel.resources.clone()
+    if app.panel.tenancy is .Some(t) { everything.push(t.resource.clone()) }
+    for r in everything {
+        if r.shared { continue }
+        let q = app.schema.query(r.slug).with_trashed().filter(if r.owned_by.is_empty() { "id" } else { r.owned_by.clone() }, "$team")
+        let links: Vec<(str, Map<u64, Vec<marrow.Linked>>)> = []
+        for f in r.fields { if f.relation.is_some() { links.push((f.name.clone(), q.linked(f.name)?)) } }
+        for row in q.sort("id").get()? {
+            out.push("${r.slug} ${row.id} ${row.revision} ${std.json.encode(row.values)} ${app.schema.history(r.slug, row.id)?.len()}")
+            for (name, found) in links { for other in found.get(row.id) ?? [] { out.push(" $name ${other.record.id} ${std.json.encode(other.extra)}") } }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+/// No record may point at a record of another team, whichever way it was written.
+priv fn assert_apart(app: Application) needs { sql.Db } fails { marrow.Error } {
+    for r in app.panel.resources {
+        if r.owned_by.is_empty() { continue }
+        for row in app.schema.query(r.slug).with_trashed().get()? {
+            let team = row.values.get(r.owned_by) ?? ""
+            assert team is "1" | "2"
+            for key in r.parents.keys_view() {
+                let id = row.values.get(key) ?? ""
+                if id.is_empty() { continue }
+                let target = app.panel.resource(r.parents.get(key) ?? "") ?? { fail .Invalid }
+                let parent = app.schema.query(target.slug).with_trashed().find(std.num.parse_u64(id) ?? 0)? ?? { fail .Conflict }
+                assert parent.values.lookup(target.owned_by) == .Some(team.clone())
+            }
+            for f in r.fields {
+                let .Some(link) = f.relation else { continue }
+                let target = app.panel.resource(link.target) ?? { fail .Invalid }
+                for other in app.schema.query(r.slug).with_trashed().filter("id", "${row.id}").linked(f.name)?.get(row.id) ?? [] {
+                    assert other.record.values.lookup(target.owned_by) == .Some(team.clone())
+                }
+            }
+        }
+    }
+}
+
+priv fn asked(mut app: Application, s: Session, target: str) -> http.Response needs { sql.Db } {
+    let parts = target.split("?")
+    served(mut app, s, parts[0], false, panel_values(parts.get_cloned(1) ?? ""))
+}
+
+/// A member of team 1 gets the same bytes whether team 2 has records or not, so
+/// no list, number, option or message can depend on them. Each page must also
+/// show its own text, so an empty page proves nothing. A page may repeat what was typed. Needs an empty database.
+priv fn blind(targets: Vec<(str, str)>) -> str needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    let app = empty_teams()?
+    fill(app, 1)?
+    let alone: Vec<str> = []
+    for (target, _) in targets { alone.push(panel_body(asked(mut app, member(1), target))) }
+    fill(app, 2)?
+    let problems = ""
+    // A new start forgets the saved state of the tables.
+    let later = app.panel.clone().start()?
+    for i in 0..targets.len() {
+        let (target, text) = targets[i].clone()
+        let page = asked(mut later, member(1), target)
+        let body = panel_body(page)
+        if body != alone[i] || page.status != 200 || !body.contains(text) || (body.contains("Zebra") && !target.contains("ebra")) {
+            problems.push("$target answered ${page.status} and differs: ${body != alone[i]}, own text: ${body.contains(text)}, other text: ${body.contains("Zebra")}. ")
+        }
+    }
+    problems
+}
+
+/// Requests of team 1 that name records of team 2. Each gets its status, and team 2 keeps what it had.
+priv fn refusals(mut app: Application, tries: Vec<(str, str, u16)>) -> str needs { sql.Db } fails { marrow.Error } {
+    let before = belongings(app, 2)?
+    let problems = ""
+    for (path, form, status) in tries {
+        let res = served(mut app, member(1), path, true, panel_values(form))
+        if res.status != status || panel_body(res).contains("Zebra") { problems.push("$path with $form answered ${res.status}. ") }
+        if belongings(app, 2)? != before { problems.push("$path with $form changed the other team. ") }
+    }
+    assert_apart(app)?
+    problems
+}
+
+test "lists, counts and badges hold the records of the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([
+            ("/admin/projects", "Acorn project"), ("/admin/projects?q=a", "Acorn plan"), ("/admin/projects?q=zebra", "No projects"), ("/admin/clients", "Acorn client"),
+            ("/admin/tasks?configured=1&tab=all&per_page=50", "Acorn errand"), ("/admin/invoices", "INV-0001"), ("/admin/tags", "Acorn spare"), ("/admin/holidays", "New Year"),
+            ("/admin/projects/data", "Acorn"),
+        ])? == ""
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        for team in 1u64..3 {
+            let badges = nav_badges(app, member(team))?
+            assert badges.get("clients")? == 1 && badges.get("tasks")? == 2
+        }
+        // Without a team there is nothing to see.
+        for r in app.panel.resources { assert visible(app, r, Session { team: 0, ..member(1) }).count()? == (if r.shared { 1 } else { 0 }) }
+    }
+}
+
+test "widgets and charts count the records of the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([
+            ("/admin", "RM 1,000"), ("/admin?pick=Active", "Acorn project"), ("/admin?from=2027-01-01&until=2027-12-31", "RM 1,000"),
+            ("/admin/reports", "Acorn client"), ("/admin/reports?from=2027-01-01", "RM 2,500"),
+        ])? == ""
+    }
+}
+
+test "filters and their options know the records of the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([
+            ("/admin/projects?configured=1&filter_client_id.0=1", "Acorn project"), ("/admin/projects?configured=1&filter_client_id.0=3", "No projects"),
+            ("/admin/projects?configured=1&filter_labels.0=1", "Acorn project"), ("/admin/projects?configured=1&filter_labels.0=3", "No projects"),
+            ("/admin/projects?configured=1&filter_labels.0=Zebra+tag", "No projects"), ("/admin/tasks?configured=1&filter_project_id=3", "No tasks"),
+            ("/admin/tasks?configured=1&filter_project_id=1", "Acorn task"), ("/admin/projects?configured=1&filter_budget.min=1", "Acorn plan"),
+        ])? == ""
+    }
+}
+
+test "the global search finds the records of the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([("/admin/search?q=a", "Acorn client"), ("/admin/search?q=PRJ-001", "No search results found."), ("/admin/search?q=zebra", "No search results found."), ("/admin/search?q=INV", "INV-0001")])? == ""
+    }
+}
+
+test "select options and their search offer the records of the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([
+            ("/admin/projects/create", "Acorn client"), ("/admin/projects/1/edit", "Acorn tag"), ("/admin/projects/1/edit?@find.client_id=zebra", "Acorn client"),
+            ("/admin/projects/create?client_id=3", "Acorn client"), ("/admin/tasks/create?project_id=3", "Acorn plan"), ("/admin/tasks/1/edit", "Acorn project"),
+            ("/admin/invoices/1/edit", "Acorn project"), ("/admin/invoices/create?client_id=3", "Acorn client"),
+        ])? == ""
+    }
+}
+
+test "parents and relation managers stay inside the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([
+            ("/admin/clients/1", "Acorn project"), ("/admin/clients/1?relation=invoices.client_id", "INV-0001"), ("/admin/projects/1", "Acorn client"),
+            ("/admin/projects/1/attach/tasks.project_id", "Acorn errand"), ("/admin/projects/1/attach/tasks.project_id?q=zebra", "No tasks"),
+        ])? == ""
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        for path in ["/admin/clients/3", "/admin/projects/3", "/admin/projects/3/edit", "/admin/projects/3/attach/tasks.project_id"] {
+            let other = asked(mut app, member(1), path)
+            // The answer for a record that nobody has.
+            assert other.status == 404 && panel_body(other) == panel_body(asked(mut app, member(1), path.replace("/3", "/99")))
+        }
+        let task = "name=Mine&priority=Low&status=To+do"
+        assert refusals(mut app, [
+            ("/admin/tasks/create", "$task&project_id=3", 422), ("/admin/tasks/create", "$task&waiting_on=3", 422), ("/admin/tasks/1/edit", "$task&revision=1&project_id=3", 422),
+            ("/admin/projects/1/attach/tasks.project_id", "row_6=1", 409), ("/admin/projects/1/detach/tasks.project_id", "row_4=1", 409),
+            ("/admin/projects/3/attach/tasks.project_id", "row_3=1", 404), ("/admin/projects/3/detach/tasks.project_id", "row_4=1", 404),
+            ("/admin/projects/1/attach/tasks.project_id", "row_3=1", 303),
+        ])? == ""
+    }
+}
+
+test "many-to-many links stay inside the team in both directions" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([
+            ("/admin/projects/1", "Acorn tag"), ("/admin/projects/1/attach/@labels", "Acorn spare"), ("/admin/projects/1/attach/@labels?q=zebra", "No tags"),
+            ("/admin/projects/1/pair/@labels.1", "Acorn remark"), ("/admin/tags/1", "Acorn tag"),
+            ("/admin/tasks?configured=1&per_page=50", "Acorn task"),
+        ])? == ""
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        assert asked(mut app, member(1), "/admin/projects/1/pair/@labels.3").status == asked(mut app, member(1), "/admin/projects/1/pair/@labels.99").status
+        let project = "name=Mine&client_id=1&status=Active&budget=1"
+        assert refusals(mut app, [
+            ("/admin/projects/1/attach/@labels", "revision=2&row_3=1", 422), ("/admin/projects/1/detach/@labels.3", "revision=2&row_3=1", 422),
+            ("/admin/projects/3/attach/@labels", "revision=2&row_2=1", 404), ("/admin/projects/3/detach/@labels.3", "revision=2&row_3=1", 404),
+            ("/admin/projects/3/pair/@labels.3", "revision=2&note=Mine", 404), ("/admin/projects/create", "$project&labels.0=3", 422),
+            ("/admin/projects/1/edit", "$project&revision=2&labels.0=1&labels.1=3", 422), ("/admin/projects/1/attach/@labels", "revision=2&row_2=1", 303), ("/admin/projects/1/detach/@labels.1", "revision=3&row_1=1", 303),
+        ])? == ""
+        // Even links that cross teams, left by a program beside the panel, show on neither side.
+        let crossed = found(app, "projects", 2)?
+        for name in ["created_at", "updated_at"] { let _ = crossed.values.remove(name) }
+        crossed.values.insert("client_id", "3")
+        let _ = app.schema.save_all([marrow.Write { table: "projects", id: 2, revision: 1, values: crossed.values,
+            links: [marrow.LinkEdit { name: "labels", mode: .Attach, pairs: [marrow.Pair { id: 3 }] }] }])?
+        for path in ["/admin/projects/2", "/admin/projects/2/edit", "/admin/projects?configured=1", "/admin/projects?configured=1&sort=client_id", "/admin/projects/export", "/admin/projects/2/history"] {
+            assert !panel_body(asked(mut app, member(1), path)).contains("Zebra")
+        }
+        // Neither a search nor a filter may guess at the other side.
+        for query in ["q=zebra", "filter_labels.0=3", "filter_labels.0=Zebra+tag"] {
+            assert panel_body(asked(mut app, member(1), "/admin/projects?configured=1&$query")).contains("No projects")
+        }
+        for path in ["/admin/tags/3", "/admin/clients/3"] { assert !panel_body(asked(mut app, member(2), path)).contains("Acorn") }
+    }
+}
+
+test "values are unique within a team, and the message knows no other team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        let project = "client_id=1&status=Active&budget=1"
+        // Team 2 alone has PRJ-777, and team 1 may take it too.
+        let other = found(app, "projects", 4)?
+        other.values.insert("code", "PRJ-777")
+        let _ = app.schema.save("projects", 4, other.revision, other.values)?
+        assert served(mut app, member(1), "/admin/projects/create", true, panel_values("$project&name=One&code=PRJ-777")).status == 303
+        let taken = served(mut app, member(1), "/admin/projects/create", true, panel_values("$project&name=Two&code=PRJ-777"))
+        assert taken.status == 422 && panel_body(taken).contains("Another record already has this value.")
+        let csv = "csv=Project+name%2CClient%2CStatus%2CBudget%2CProject+code%0AThree%2CAcorn+client%2CActive%2C5%2C"
+        let other_code = found(app, "projects", 3)?
+        other_code.values.insert("code", "PRJ-888")
+        let _ = app.schema.save("projects", 3, other_code.revision, other_code.values)?
+        assert served(mut app, member(1), "/admin/projects/import/run", true, panel_values("${csv}PRJ-777")).status == 422
+        assert served(mut app, member(1), "/admin/projects/import/run", true, panel_values("${csv}PRJ-888")).status == 303
+        // The index in the database says the same, should two requests meet.
+        let twice = found(app, "projects", 1)?
+        twice.values.insert("code", "PRJ-777")
+        let refused = try { app.schema.save("projects", 1, twice.revision, twice.values)? }
+        assert refused is .Err(.Taken)
+        assert_apart(app)?
+    }
+}
+
+test "an import fills the team and resolves names inside it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        let before = belongings(app, 2)?
+        let head = "csv=Task+name%2CProject%2CPriority%2CStatus%2Cteam_id%0A"
+        for name in ["Zebra+project", "3"] {
+            let bad = served(mut app, member(1), "/admin/tasks/import/run", true, panel_values("${head}Job%2C$name%2CLow%2CTo+do%2C2"))
+            assert bad.status == 422 && !panel_body(bad).contains("Zebra team")
+        }
+        // A column named like the owner is an unknown column.
+        assert served(mut app, member(1), "/admin/tasks/import/run", true, panel_values("${head}Job%2CAcorn+project%2CLow%2CTo+do%2C2")).status == 303
+        let made = app.schema.query("tasks").filter("name", "Job").get()?
+        assert made.len() == 1 && made[0].values.lookup("team_id") == .Some("1") && belongings(app, 2)? == before
+        assert_apart(app)?
+    }
+}
+
+test "exports hold the records of the team and not its number" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([
+            ("/admin/projects/export", "Acorn project"), ("/admin/tasks/export?configured=1", "Acorn task"), ("/admin/projects/export?configured=1&filter_client_id.0=1", "Acorn plan"),
+            ("/admin/projects/export/options", "Acorn team"),
+        ])? == ""
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        assert !panel_body(asked(mut app, member(1), "/admin/projects/export")).contains("team_id")
+        let chosen = served(mut app, member(1), "/admin/projects/bulk/export", true, panel_values("row_3=2"))
+        assert chosen.status == 409 && !panel_body(chosen).contains("Zebra")
+    }
+}
+
+test "a copy comes from the team and stays in it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([("/admin/projects/1/replicate", "Acorn project"), ("/admin/tasks/1/replicate", "Acorn task")])? == ""
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        assert asked(mut app, member(1), "/admin/projects/3/replicate").status == 404
+        assert refusals(mut app, [("/admin/projects/create", "@replica=3.2&name=Copy&client_id=1&status=Active&budget=1&labels.0=3", 422)])? == ""
+        assert served(mut app, member(1), "/admin/projects/create", true, panel_values("@replica=3.2&name=Copy&client_id=1&status=Active&budget=1&labels.0=1")).status != 500
+        for linked in app.schema.query("projects").filter("name", "Copy").linked("labels")?.values() { for l in linked { assert !std.json.encode(l.extra).contains("Zebra") } }
+        assert_apart(app)?
+    }
+}
+
+test "bulk actions and a selection of everything stop at the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        assert refusals(mut app, [
+            ("/admin/tasks/bulk/action/complete", "row_1=1&row_4=1", 409), ("/admin/tasks/bulk/delete", "row_4=1", 409), ("/admin/tasks/bulk", "row_4=1", 409),
+            ("/admin/tasks/bulk/ask/complete", "row_4=1", 409), ("/admin/tasks/4/action/complete", "revision=1", 404), ("/admin/tasks/4/delete", "revision=1", 404),
+            ("/admin/tasks/4/cell/name", "revision=1&value=Mine", 404), ("/admin/tasks/4/edit", "revision=1&name=Mine&priority=Low&status=Done", 404),
+        ])? == ""
+        // Everything means the three tasks of this team.
+        let before = belongings(app, 2)?
+        let list = panel_body(asked(mut app, member(1), "/admin/tasks"))
+        let view = list.split("name=\"view\" value=\"")[1].split("\"")[0].replace("&amp;", "%26").replace("=", "%3D")
+        let all = selection_stamp(["1", "2", "3"])
+        let wide = selection_stamp(["1", "2", "3", "4", "5", "6"])
+        assert served(mut app, member(1), "/admin/tasks/bulk/delete", true, panel_values("@all=$wide&view=$view")).status != 303
+        assert app.schema.query("tasks").count()? == 6
+        let page = panel_body(served(mut app, member(1), "/admin/tasks/bulk", true, panel_values("@all=$all&view=$view")))
+        assert page.contains("name=\"@confirm\"") && !page.contains("Zebra")
+        let confirm: Map<str, str> = []
+        for name in ["@all", "@confirm", "@scope"] { confirm.insert(name.clone(), posted(page, name).replace("&amp;", "&")) }
+        assert served(mut app, member(1), "/admin/tasks/bulk/delete", true, confirm).status == 303
+        assert app.schema.query("tasks").values("team_id")? == ["2", "2", "2"].to_vec()
+        assert belongings(app, 2)? == before
+    }
+}
+
+test "manual order moves the records of the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([("/admin/tasks/reorder", "Acorn task")])? == ""
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        let before = belongings(app, 2)?
+        let html = panel_body(asked(mut app, member(1), "/admin/tasks/reorder"))
+        let order = html.split("name=\"order\" value=\"")[1].split("\"")[0].clone()
+        assert served(mut app, member(1), "/admin/tasks/reorder", true, panel_values("order=$order&move=4:1")).status != 303
+        assert served(mut app, member(1), "/admin/tasks/reorder", true, panel_values("order=$order&move=3:1")).status == 303
+        assert belongings(app, 2)? == before
+    }
+}
+
+test "groups and sums add up the records of the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([
+            ("/admin/projects?configured=1&group=client_id", "Acorn client"), ("/admin/projects?configured=1&group=status", "RM 2,500"),
+            ("/admin/tasks?configured=1&group=project_id", "Acorn project"), ("/admin/tasks?configured=1&group=priority", "Acorn chore"), ("/admin/invoices?configured=1", "RM 100"),
+        ])? == ""
+    }
+}
+
+test "the trash holds and restores the records of the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([("/admin/clients/trash", "Acorn gone")])? == ""
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        let revision = found(app, "clients", 4)?.revision
+        assert refusals(mut app, [
+            ("/admin/clients/trash/restore", "row_4=$revision", 409), ("/admin/clients/trash/delete", "row_4=$revision", 409), ("/admin/clients/trash/purge", "row_4=$revision", 409),
+            ("/admin/clients/trash/restore", "row_2=$revision", 303),
+        ])? == ""
+    }
+}
+
+test "history and undo work on the records of the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        assert blind([("/admin/projects/1/history", "Acorn note"), ("/admin/projects/1/history/2", "Acorn note")])? == ""
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        for path in ["/admin/projects/3/history", "/admin/projects/3/history/2"] { assert asked(mut app, member(1), path).status == 404 }
+        assert refusals(mut app, [("/admin/projects/3/history/2", "revision=2&field_notes=1", 404), ("/admin/projects/1/history/2", "revision=2&field_notes=1", 303)])? == ""
+        // The owner is no field, so nobody can undo it or read it in a version.
+        let html = panel_body(asked(mut app, member(1), "/admin/projects/1/history"))
+        assert !html.contains("team_id")
+        assert served(mut app, member(1), "/admin/projects/1/history/3", true, panel_values("revision=3&field_team_id=1")).status != 303
+    }
+}
+
+test "the server fills in the team, and nothing changes it afterwards" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        let project = "name=Mine&client_id=1&status=Active&budget=1&team_id=2&owned_by=2&team=2"
+        assert served(mut app, member(1), "/admin/projects/create", true, panel_values(project)).status == 303
+        let id = app.schema.query("projects").filter("name", "Mine").get()?[0].id
+        let path = "/admin/projects/$id"
+        assert found(app, "projects", id)?.values.lookup("team_id") == .Some("1")
+        assert served(mut app, member(1), "$path/edit", true, panel_values("$project&revision=1")).status == 303 && found(app, "projects", id)?.values.lookup("team_id") == .Some("1")
+        assert served(mut app, member(1), "$path/cell/team_id", true, panel_values("revision=2&value=2")).status != 303 && found(app, "projects", id)?.values.lookup("team_id") == .Some("1")
+        assert served(mut app, member(1), "$path/action/complete", true, panel_values("revision=2&team_id=2")).status == 303 && found(app, "projects", id)?.values.lookup("team_id") == .Some("1")
+        for page in [path.clone(), "$path/edit", "/admin/projects/create"] { assert !panel_body(asked(mut app, member(1), page)).contains("team_id") }
+        // The writing itself refuses a record of another team, whoever calls it.
+        let r = app.panel.resources[0]
+        let row = found(app, "projects", 3)?
+        for name in ["created_at", "updated_at"] { let _ = row.values.remove(name) }
+        let batch = [marrow.Write { table: "projects", id: 3, revision: row.revision, values: row.values.clone() }].to_vec()
+        let forced = try { save(app, r, member(1), batch)? }
+        assert forced is .Err(.Invalid)
+        assert found(app, "projects", 3)?.revision == row.revision && found(app, "projects", 3)?.values.lookup("team_id") == .Some("2")
+        assert save(app, r, member(2), batch)?[0].revision == row.revision + 1
+        assert_apart(app)?
+    }
+}
+
+test "a saved table state belongs to one team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        let both = Session { teams: [Team { id: 1, name: "Acorn team" }, Team { id: 2, name: "Zebra team" }], ..member(1) }
+        let there = Session { team: 2, ..both.clone() }
+        assert asked(mut app, both, "/admin/projects?configured=1&tab=all&q=acorn&filter_client_id.0=1").status == 200
+        assert panel_body(asked(mut app, both, "/admin/projects")).contains("value=\"acorn\"")
+        let fresh = panel_body(asked(mut app, there, "/admin/projects"))
+        assert !fresh.contains("acorn") && fresh.contains("Zebra project")
+    }
+}
+
+test "the tools of the assistant reach the records of the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        let before = belongings(app, 2)?
+        let s = member(1)
+        for (name, arguments) in [
+            ("list_records", "{\"resource\":\"projects\"}"), ("list_records", "{\"resource\":\"projects\",\"search\":\"zebra\"}"), ("list_records", "{\"resource\":\"teams\"}"),
+            ("read_record", "{\"resource\":\"projects\",\"id\":3}"), ("summarize_records", "{\"resource\":\"projects\",\"column\":\"budget\"}"), ("read_record", "{\"resource\":\"teams\",\"id\":2}"),
+            ("update_record", "{\"resource\":\"tasks\",\"id\":4,\"values\":[{\"field\":\"name\",\"value\":\"Mine\"}]}"), ("delete_record", "{\"resource\":\"tasks\",\"id\":4}"),
+            ("update_record", "{\"resource\":\"tasks\",\"id\":1,\"values\":[{\"field\":\"project_id\",\"value\":\"3\"}]}"),
+            ("update_record", "{\"resource\":\"tasks\",\"id\":1,\"values\":[{\"field\":\"project_id\",\"value\":\"Zebra project\"}]}"),
+            ("update_record", "{\"resource\":\"tasks\",\"id\":1,\"values\":[{\"field\":\"team_id\",\"value\":\"2\"}]}"),
+        ] {
+            let result = use_tool(app, s, name, arguments)?
+            let text = result.text.replace("Zebra project\\\"", "")
+            assert !text.contains("Zebra note") && !text.contains("Zebra client") && !text.contains("PRJ-001\",\"Zebra")
+            if name == "list_records" || name == "read_record" { assert !text.contains("Zebra") }
+            assert result.proposal.is_none()
+        }
+        assert use_tool(app, s, "list_records", "{\"resource\":\"projects\"}")?.text.contains("Acorn project")
+        assert belongings(app, 2)? == before
+    }
+}
+
+test "a conversation with the assistant stays in its team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        let a = awake()
+        let here = Session { teams: [Team { id: 1, name: "Acorn team" }, Team { id: 2, name: "Zebra team" }], ..member(1) }
+        let there = Session { team: 2, ..here.clone() }
+        let _ = sent(mut a, mut app, here, "do=ask&text=Finish+the+acorn")
+        let html = answered(mut a, mut app, here, calls("update_record", "{\"resource\":\"tasks\",\"id\":1,\"values\":[{\"field\":\"name\",\"value\":\"Renamed\"}]}"))?
+        assert html.contains("Renamed")
+        let elsewhere = panel_body(assistant_page(mut a, mut app, there, false, []))
+        assert !elsewhere.contains("acorn") && !elsewhere.contains("Renamed")
+        assert sent(mut a, mut app, there, "do=confirm&id=${proposal_id(html)}").status == 409
+        assert found(app, "tasks", 1)?.revision == 1
+        assert sent(mut a, mut app, here, "do=confirm&id=${proposal_id(html)}").status == 303
+        assert found(app, "tasks", 1)?.values.lookup("team_id") == .Some("1")
+    }
+}
+
+test "a panel does not start with a setup that would leak" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let good = demo_teams_panel()
+        assert tenancy_misuse(good).is_empty() && tenancy_misuse(demo_panel()).is_empty()
+        let refused: Vec<(str, Panel)> = []
+        let p = good.clone()
+        p.resources[0].owned_by = ""
+        refused.push(("does not say which team owns a record", p.clone()))
+        p = good.clone()
+        p.resources[0].shared = true
+        refused.push(("cannot have an owner and be shared", p.clone()))
+        p.resources[0].owned_by = ""
+        refused.push(("cannot link to clients", p.clone()))
+        p = good.clone()
+        p.tenancy = .None
+        refused.push(("the panel has no teams", p.clone()))
+        for name in ["name", "STATUS", "id", "created_at", "not a name"] {
+            p = good.clone()
+            p.resources[0].owned_by = name.clone()
+            refused.push(("cannot hold the team", p.clone()))
+        }
+        p = good.clone()
+        if p.tenancy is .Some(t) {
+            let team = t.clone()
+            team.resource.fields[0].distinct = true
+            p.tenancy = .Some(team.clone())
+            refused.push(("cannot be unique", p.clone()))
+            team = t.clone()
+            team.resource.shared = true
+            p.tenancy = .Some(team.clone())
+            refused.push(("neither have an owner nor be shared", p.clone()))
+            team = t.clone()
+            team.resource.fields.push(field("logo", "Logo", "image"))
+            p.tenancy = .Some(team.clone())
+            refused.push(("cannot be a file", p.clone()))
+        }
+        for (why, panel) in refused {
+            assert tenancy_misuse(panel).contains(why) && !panel.valid()
+            assert try { panel.clone().start()? } is .Err(_)
+        }
+    }
+}

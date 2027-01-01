@@ -1,0 +1,258 @@
+namespace filament
+
+// The twin teams behind the real server. The administrator of each team is in
+// that team only, "both" is in both, "editor" in the first and "nobody" in none.
+priv fn teams_server() -> std.sync.Mutex<Runtime> needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    let app = twins()?
+    app.assistant.config = provider_config("gemini")
+    let hash = password_hash(OWNER_PASSWORD, "$$argon2id$$v=19$$m=19456,t=2,p=1$$c2FsdHNhbHRzYWx0c2FsdA$$")?
+    let people: Vec<(str, str, str, Vec<u64>)> = [
+        ("acorn", "Acorn admin", "Administrator", [1]), ("zebra", "Zebra admin", "Administrator", [2]), ("both", "Both teams", "Administrator", [1, 2]),
+        ("editor", "Acorn editor", "Editor", [1]), ("nobody", "No team", "Viewer", []), ("viewer", "Zebra viewer", "Viewer", [2]),
+    ]
+    for (email, name, role, teams) in people {
+        let made = app.accounts.schema.save("panel_accounts", 0, 0, marrow.values([
+            ("name", name.clone()), ("email", "$email@example.com"), ("role", role.clone()), ("password", hash.clone()),
+        ]))?
+        for team in teams { app.accounts.join(made.id, team)? }
+    }
+    std.sync.Mutex.new(Runtime { gate: Gate { setup_key: "setup", port: 9000 }, app })
+}
+
+test "the address holds the team, and a wrong team says nothing about itself" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        let acorn = live_cookie(state, "acorn")
+        let csrf = csrf_of(exchange(state, "GET", "/admin/1", acorn, "").body)
+        assert exchange(state, "GET", "/admin", acorn, "").location == "/admin/1"
+        assert exchange(state, "GET", "/admin/1/projects/1", acorn, "").status == 200
+        // The team that exists, the one that does not, and addresses without one.
+        for path in ["", "/projects", "/projects/3", "/projects/create", "/users", "/profile", "/notifications", "/assistant", "/search?q=a", "/reports", "/nothing", "/projects/3/history/2", "/a/b/c/d"] {
+            let theirs = exchange(state, "GET", "/admin/2$path", acorn, "")
+            assert theirs.status == 404 && theirs.body == exchange(state, "GET", "/admin/99$path", acorn, "").body
+            if !path.is_empty() && !path.starts_with("/profile") { assert exchange(state, "GET", "/admin$path", acorn, "").status == 404 }
+            let sent = exchange(state, "POST", "/admin/2$path", acorn, "csrf=$csrf")
+            assert sent.status == 404 && sent.body == exchange(state, "POST", "/admin/99$path", acorn, "csrf=$csrf").body
+        }
+        // Another spelling of the number is another address.
+        for path in ["/admin/01", "/admin/+1", "/admin/1x/projects", "/admin/0/projects", "/admin//projects"] { assert exchange(state, "GET", path, acorn, "").status == 404 }
+        // Every link of a page stays in its team.
+        let page = exchange(state, "GET", "/admin/1", acorn, "").body
+        for part in page.split("href=\"/admin/")[1..] { assert part.starts_with("1") || part.starts_with("new\"") || part.starts_with("profile") }
+        assert page.contains("href=\"/admin/1/tasks\" class=\"fi-dropdown-list-item\"")
+        // The theme returns to the page of the team, and not to one of another team.
+        let themed = exchange(state, "POST", "/admin/theme", acorn, "csrf=$csrf&theme=dark", "http://127.0.0.1:9000/admin/1/projects?q=a")
+        assert themed.location == "/admin/1/projects?q=a"
+        assert exchange(state, "POST", "/admin/theme", acorn, "csrf=$csrf&theme=dark", "http://127.0.0.1:9000/admin/2/projects").location == "/admin"
+        assert exchange(state, "POST", "/admin/theme", acorn, "csrf=$csrf&theme=dark", "http://127.0.0.1:9000/admin/1/profile").location == "/admin/1/profile"
+    }
+}
+
+priv fn live_cookie(state: std.sync.Mutex<Runtime>, name: str) -> str needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
+    cookie_pair(exchange(state, "POST", "/login", "", "email=$name%40example.com&password=correct+horse+battery"), "filament_9000")
+}
+
+test "the switcher names the own teams only" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        let one = exchange(state, "GET", "/admin/1", live_cookie(state, "acorn"), "").body
+        assert one.contains("fi-tenant-menu-trigger-tenant-name\">Acorn team<") && !one.contains("Zebra")
+        let two = exchange(state, "GET", "/admin/2/projects", live_cookie(state, "both"), "").body
+        assert two.contains("fi-tenant-menu-trigger-tenant-name\">Zebra team<")
+        assert two.contains("<a href=\"/admin/1\" class=\"fi-dropdown-list-item\">") && two.contains("Acorn team</span>") && !two.contains("Acorn project")
+        // The script announces changes in elements with data-live, and would empty the page.
+        assert two.contains("data-stream=\"/live?team=2\"") && !two.contains("data-live")
+        // Only those who may edit the team or make one find links for it.
+        assert two.contains("href=\"/admin/2/profile\"") && two.contains("href=\"/admin/new\"")
+        let editor = exchange(state, "GET", "/admin/1", live_cookie(state, "editor"), "").body
+        assert editor.contains("fi-tenant-menu") && !editor.contains("/admin/1/profile") && !editor.contains("/admin/new")
+    }
+}
+
+test "a team is registered and edited by those who may" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        let acorn = live_cookie(state, "acorn")
+        let csrf = csrf_of(exchange(state, "GET", "/admin/new", acorn, "").body)
+        assert exchange(state, "POST", "/admin/new", acorn, "csrf=$csrf&name=").status == 422
+        let made = exchange(state, "POST", "/admin/new", acorn, "csrf=$csrf&name=Maple&id=2&team_id=2")
+        assert made.status == 303 && made.location == "/admin/3"
+        let fresh = exchange(state, "GET", "/admin/3", acorn, "")
+        assert fresh.status == 200 && fresh.body.contains("Record created.") && !fresh.body.contains("Acorn project")
+        assert exchange(state, "GET", "/admin/3", live_cookie(state, "both"), "").status == 404
+        assert exchange(state, "GET", "/admin/3/notifications", acorn, "").body.contains("Maple")
+        let form = exchange(state, "GET", "/admin/1/profile", acorn, "").body
+        assert form.contains("fi-badge") && form.contains("value=\"Acorn team\"") && form.contains("action=\"/admin/1/profile\"")
+        assert exchange(state, "POST", "/admin/1/profile", acorn, "csrf=$csrf&revision=1&name=Oak").status == 303
+        assert exchange(state, "POST", "/admin/1/profile", acorn, "csrf=$csrf&revision=1&name=Late").status == 409
+        assert exchange(state, "POST", "/admin/2/profile", acorn, "csrf=$csrf&revision=1&name=Mine").status == 404
+        assert exchange(state, "GET", "/admin/1", acorn, "").body.contains("tenant-name\">Oak<")
+        let editor = live_cookie(state, "editor")
+        let theirs = csrf_of(exchange(state, "GET", "/admin/1", editor, "").body)
+        assert exchange(state, "GET", "/admin/new", editor, "").status == 404 && exchange(state, "POST", "/admin/new", editor, "csrf=$theirs&name=Mine").status == 404
+        assert exchange(state, "POST", "/admin/1/profile", editor, "csrf=$theirs&revision=2&name=Mine").status == 403
+        // Without registration the page is gone for everyone.
+        state.with { mut run => if run.app.panel.tenancy is .Some(t) { run.app.panel.tenancy = .Some(Tenancy { registration: false, ..t.clone() }) } }
+        assert exchange(state, "GET", "/admin/new", acorn, "").status == 404 && exchange(state, "POST", "/admin/new", acorn, "csrf=$csrf&name=Mine").status == 404
+        assert !exchange(state, "GET", "/admin/1", acorn, "").body.contains("/admin/new")
+        state.with { mut run => assert run.app.schema.query("teams").sort("id").values("name")? == ["Oak", "Zebra team", "Maple"].to_vec() }
+    }
+}
+
+test "someone without a team sees no panel" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        let nobody = live_cookie(state, "nobody")
+        let page = exchange(state, "GET", "/admin", nobody, "")
+        assert page.status == 200 && page.body.contains("No team yet") && page.body.contains("Ask an administrator")
+        for other in ["Acorn", "Zebra", "id=\"fi-main-sidebar\"", "/admin/new"] { assert !page.body.contains(other) }
+        for path in ["/admin/1", "/admin/2/projects", "/admin/projects", "/admin/users", "/admin/notifications", "/admin/search?q=a"] { assert exchange(state, "GET", path, nobody, "").status == 404 }
+        // The profile and the way out still work.
+        assert exchange(state, "GET", "/admin/profile", nobody, "").status == 200
+        assert exchange(state, "POST", "/logout", nobody, "csrf=${csrf_of(page.body)}").location == "/login"
+        // An administrator without a team may start one.
+        state.with { mut run => run.app.accounts.set_role(5, "Administrator")? }
+        assert exchange(state, "GET", "/admin", live_cookie(state, "nobody"), "").body.contains("href=\"/admin/new\"")
+    }
+}
+
+test "administrators manage the members of their own teams" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        let acorn = live_cookie(state, "acorn")
+        let list = exchange(state, "GET", "/admin/1/users", acorn, "").body
+        assert list.contains("Acorn editor") && list.contains("Both teams") && list.contains("No team") && !list.contains("Zebra")
+        assert !exchange(state, "GET", "/admin/1/users?q=zebra%40", acorn, "").body.contains("Zebra admin")
+        let csrf = csrf_of(list)
+        // Accounts 2 and 6 are in the other team only.
+        for id in [2u64, 6] {
+            let gone = exchange(state, "GET", "/admin/1/users/$id", acorn, "")
+            assert gone.status == 404 && gone.body == exchange(state, "GET", "/admin/1/users/99", acorn, "").body
+            for act in ["role", "disable", "enable", "password", "teams", "two-factor"] {
+                assert exchange(state, "POST", "/admin/1/users/$id/$act", acorn, "csrf=$csrf&role=Viewer&password=correct+horse+staple&teams.0=1").status == 404
+            }
+        }
+        // Account 3 is in both, so a new password or role from here would reach the other team.
+        let shared = exchange(state, "GET", "/admin/1/users/3", acorn, "").body
+        assert shared.contains("also in a team that you are not in") && !shared.contains("Zebra") && !shared.contains("/users/3/password")
+        for act in ["role", "disable", "password", "two-factor"] {
+            assert exchange(state, "POST", "/admin/1/users/3/$act", acorn, "csrf=$csrf&role=Viewer&password=correct+horse+staple").status == 403
+        }
+        // Nobody is put into a team by someone outside it.
+        assert exchange(state, "POST", "/admin/1/users/5/teams", acorn, "csrf=$csrf&teams.0=2").status == 422
+        assert exchange(state, "GET", "/admin", live_cookie(state, "nobody"), "").status == 200
+        // The other team is no box on this form, so it is ignored.
+        assert exchange(state, "POST", "/admin/1/users/5/teams", acorn, "csrf=$csrf&teams.0=1&teams.1=2").status == 303
+        state.with { mut run => assert run.app.accounts.teams(5)? == ["1"].to_vec() }
+        let joined = live_cookie(state, "nobody")
+        assert exchange(state, "GET", "/admin", joined, "").location == "/admin/1"
+        // A removed member is out with the next request, and keeps the other teams.
+        let both = live_cookie(state, "both")
+        assert exchange(state, "GET", "/admin/1/projects", both, "").status == 200
+        assert exchange(state, "POST", "/admin/1/users/3/teams", acorn, "csrf=$csrf").status == 303
+        assert exchange(state, "GET", "/admin/1/projects", both, "").status == 404 && exchange(state, "GET", "/admin/2/projects", both, "").status == 200
+        // The last administrator of a team stays, or nobody could manage it.
+        assert exchange(state, "POST", "/admin/1/users/1/teams", acorn, "csrf=$csrf").status == 422
+        assert exchange(state, "POST", "/admin/1/users/1/role", acorn, "csrf=$csrf&role=Viewer").status == 422
+        // A new user joins the team of the page.
+        assert exchange(state, "POST", "/admin/1/users/create", acorn, "csrf=$csrf&name=New&email=new%40example.com&role=Viewer&password=correct+horse+staple&team=2&teams.0=2").status == 303
+        state.with { mut run =>
+            let new = run.app.accounts.find("new@example.com")? ?? { fail marrow.Error.Conflict }
+            assert run.app.accounts.teams(new.id)? == ["1"].to_vec()
+        }
+        // Editors manage nobody.
+        assert exchange(state, "GET", "/admin/1/users", live_cookie(state, "editor"), "").status == 403
+    }
+}
+
+test "messages and their links belong to the team they came from" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        let both = live_cookie(state, "both")
+        let csrf = csrf_of(exchange(state, "GET", "/admin/2", both, "").body)
+        assert exchange(state, "POST", "/admin/2/tasks/4/action/complete", both, "csrf=$csrf&revision=1").status == 303
+        // The first page of the other team shows neither the message nor a number, and does not use it up.
+        let there = exchange(state, "GET", "/admin/1", both, "").body
+        assert !there.contains("role=\"status\"") && !there.contains("unread") && !there.contains("Undo")
+        let here = exchange(state, "GET", "/admin/2", both, "").body
+        assert here.contains("role=\"status\"")
+        let inbox = exchange(state, "GET", "/admin/2/notifications", both, "").body
+        assert inbox.contains("href=\"/admin/2/tasks/4") && inbox.contains("1 unread")
+        for part in inbox.split("href=\"/admin/")[1..] { assert part.starts_with("2") || part.starts_with("1\"") || part.starts_with("new\"") || part.starts_with("profile") }
+        let other = exchange(state, "GET", "/admin/1/notifications", both, "").body
+        assert other.contains("No notifications") && !other.contains("tasks/4")
+        // Reading or clearing one team leaves the messages of the other.
+        assert exchange(state, "POST", "/admin/1/notifications/clear", both, "csrf=$csrf&through=99").status == 303
+        assert exchange(state, "POST", "/admin/1/notifications/read", both, "csrf=$csrf&through=99").status == 303
+        assert exchange(state, "GET", "/admin/2/notifications", both, "").body.contains("1 unread")
+    }
+}
+
+test "the link that undoes a change leads to its team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        let zebra = live_cookie(state, "zebra")
+        let csrf = csrf_of(exchange(state, "GET", "/admin/2", zebra, "").body)
+        assert exchange(state, "POST", "/admin/2/projects/3/action/complete", zebra, "csrf=$csrf&revision=2").status == 303
+        let undo = "/admin/2/projects/3/history/3"
+        assert exchange(state, "GET", "/admin/2/projects/3/history", zebra, "").body.contains("href=\"$undo\"")
+        let acorn = live_cookie(state, "acorn")
+        let mine = csrf_of(exchange(state, "GET", "/admin/1", acorn, "").body)
+        for path in [undo.clone(), undo.replace("/admin/2", "/admin/1")] {
+            assert exchange(state, "GET", path, acorn, "").status == 404
+            assert exchange(state, "POST", path, acorn, "csrf=$mine&revision=3&field_status=1").status == 404
+        }
+        assert exchange(state, "POST", undo, zebra, "csrf=$csrf&revision=3&field_status=1").status == 303
+    }
+}
+
+test "the live stream tells a team about its own changes" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory, http.SseHub.Memory(http.SseHubConfig {}) } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        let acorn = live_sign_in(state, "acorn")
+        let zebra = live_sign_in(state, "zebra")
+        // A stream needs a team of this person, and a wrong one is as quiet as a missing one.
+        for target in ["/live", "/live?team=0", "/live?team=2", "/live?team=99", "/live?team=x"] { assert live_call(state, target, acorn).status == 204 }
+        assert live_call(state, "/live?team=1", acorn).status == 200 && told() == "ready:"
+        assert http.SseHub.subscriber_count("projects@1") == 1 && http.SseHub.subscriber_count("projects@2") == 0 && http.SseHub.subscriber_count("projects") == 0
+        let theirs = csrf_of(live_call(state, "/admin/2", zebra).body_text() ?? "")
+        assert live_call(state, "/admin/2/tasks/4/action/complete", zebra, "csrf=$theirs&revision=1").status == 303 && told() == ""
+        // The records that all teams share are news for everyone.
+        assert live_call(state, "/admin/2/holidays/create", zebra, "csrf=$theirs&name=Easter&day=2027-03-28").status == 303 && told() == "change:holidays"
+        let mine = csrf_of(live_call(state, "/admin/1", acorn).body_text() ?? "")
+        assert live_call(state, "/admin/1/tasks/1/action/complete", acorn, "csrf=$mine&revision=1").status == 303
+        assert told().contains("change:tasks")
+        // The stream ends with the membership.
+        state.with { mut run => run.app.accounts.leave(1, 1)? }
+        assert ticked(state).contains("ended:session") && http.SseHub.subscriber_count("tasks@1") == 0
+    }
+}
+
+test "a file downloads in its team only" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let app = twins()?
+        app.open_uploads(dir.join("private")?)?
+        let sent = FilePart { field: "documents", name: "zebra.txt", data: std.bytes.of_str("private") }
+        let form = panel_values("revision=1&name=Zebra+client&email=zebra%40example.org&confirm_email=zebra%40example.org")
+        assert dispatch(mut app, member(2), "/admin/clients/3/edit", true, form, [sent])?.status == 303
+        let key = attachments(found(app, "clients", 3)?.values.get("documents")?)[0].key
+        assert dispatch(mut app, member(2), "/admin/clients/3/files/$key", false, [])?.status == 200
+        // Neither its own address nor one below a record of the other team leads to it.
+        for path in ["/admin/clients/3/files/$key", "/admin/clients/1/files/$key"] { assert dispatch(mut app, member(1), path, false, [])?.status == 404 }
+        // Naming the file in a form does not fetch it either.
+        let forged = panel_values("revision=1&name=Mine&email=a%40example.org&confirm_email=a%40example.org")
+        forged.insert("documents", found(app, "clients", 3)?.values.get("documents")?)
+        assert dispatch(mut app, member(1), "/admin/clients/1/edit", true, forged, [])?.status != 303
+        assert !(found(app, "clients", 1)?.values.get("documents") ?? "").contains(key)
+    }
+}

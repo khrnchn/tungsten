@@ -5,7 +5,7 @@ namespace filament
 
 priv fn simple_page(heading: str, subheading: str, logo: str, content: str) -> str {
     let out = "<div class=\"fi-simple-layout\"><div class=\"fi-simple-main-ctn\"><main id=\"main\" tabindex=\"-1\" class=\"fi-simple-main fi-width-lg\"><div class=\"fi-simple-page\"><div class=\"fi-simple-page-content\"><header class=\"fi-simple-header\">"
-    if !logo.is_empty() { out.push("<div class=\"fi-logo\">${esc(logo)}</div>") }
+    out.push(logo)
     out.push("<h1 class=\"fi-simple-header-heading\">${esc(heading)}</h1>")
     if !subheading.is_empty() { out.push("<p class=\"fi-simple-header-subheading\">${esc(subheading)}</p>") }
     out.push("</header>$content</div></div></main></div></div>")
@@ -59,7 +59,7 @@ priv fn sign_in_page(panel: Panel, email: str, error: str, note: str = "", recov
     form.push(account_input(AccountInput { name: "password", label: "Password", fills: "current-password" }, errors))
     if recover { form.push("<a class=\"fi-link fi-size-sm\" href=\"/forgot-password\">Forgot password?</a>") }
     form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn("primary")}\">Sign in</button></div></div></form>")
-    simple_page("Sign in", note, panel.brand, form)
+    simple_page("Sign in", note, logo_html(panel), form)
 }
 
 /// `key` is the secret from the server terminal. It is never sent back to the page.
@@ -73,7 +73,7 @@ priv fn first_admin_page(panel: Panel, name: str, email: str, errors: Map<str, s
         AccountInput { name: "confirmation", label: "Confirm password", fills: "new-password" },
     ] { form.push(account_input(f, errors)) }
     form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn("primary")}\">Create account</button></div></div></form>")
-    simple_page("Create the first administrator", "Nobody can sign in to this panel yet.", panel.brand, form)
+    simple_page("Create the first administrator", "Nobody can sign in to this panel yet.", logo_html(panel), form)
 }
 
 /// The profile form with the open sessions below it. `form` holds what to show
@@ -128,5 +128,5 @@ priv fn new_password_page(panel: Panel, who: SignedIn, errors: Map<str, str>) ->
     ] { form.push(account_input(f, errors)) }
     form.push("</div><div class=\"fi-sc-actions\"><div class=\"fi-ac fi-width-full\"><button type=\"submit\" class=\"${btn("primary")}\">Save password</button></div></div></form>")
     form.push("<form method=\"post\" action=\"/logout\">${hidden("csrf", who.csrf)}<div class=\"fi-ac fi-width-full\"><button class=\"${btn("gray")}\">Sign out</button></div></form>")
-    simple_page("Choose a password", "Your password was set by an administrator. Choose one that only you know.", panel.brand, form)
+    simple_page("Choose a password", "Your password was set by an administrator. Choose one that only you know.", logo_html(panel), form)
 }

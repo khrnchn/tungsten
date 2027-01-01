@@ -30,46 +30,82 @@ test "accent colors accept only six digit hex" {
     assert parse_hex("#7C3aed").is_some()
     for bad in ["", "#fff", "7c3aed0", "#7c3aeg", "#7c3aed;", "red", "#é3aed"] {
         assert parse_hex(bad).is_none()
-        assert accent_css(bad).is_empty()
+        assert color_css("primary", bad).is_empty()
     }
-    assert accent_css("#7c3aed").contains("--primary-500:oklch(0.683 0.17 293);")
-    assert accent_css("#7f7f7f").contains("--primary-500:oklch(0.683 0 ")
+    assert color_css("primary", "#7c3aed").contains("--primary-500:oklch(0.683 0.17 293);")
+    assert color_css("primary", "#7f7f7f").contains("--primary-500:oklch(0.683 0 ")
     let black = luminance(0.0, 0.0, 0.0)
     let white = luminance(1.0, 0.0, 0.0)
     assert contrast(black, white) > 20.99 && contrast(black, white) < 21.01
 }
 
-test "every accent keeps readable text in both themes" {
+test "every color keeps readable text in both themes" {
     let base = palette_css()
     for accent in ["#000000", "#ffffff", "#ffff00", "#0000ff", "#7f7f7f", "#7c3aed", "#0f766e", "#00ffff", "#ff0055"] {
-        let css = accent_css(accent)
-        let white: f64 = 1.0
-        // Links and the current page in the sidebar, then the same in the dark.
-        let surfaces: Vec<f64> = [white, shade(base, "--gray-100"), shade(css, "--primary-50")]
-        for surface in surfaces {
-            assert contrast(shade(css, "--primary-700"), surface) >= 4.5
-        }
-        for text in ["--primary-300", "--primary-400"] {
-            assert contrast(shade(css, text), shade(base, "--gray-800")) >= 4.5
-        }
-        // Buttons at rest and under the pointer. Each pair is named in the rule for buttons.
-        for pair in [("--bg", "--text"), ("--hover-bg", "--hover-text")] {
-            let (back, text) = pair
-            let found: Vec<f64> = []
-            for name in [back.clone(), text.clone()] {
-                let at = (css.find("$name:var(") ?? 0) + name.len() + 5
-                found.push(shade(css, css[at..at + 13]))
+        for name in ["primary", "danger", "info", "success", "warning"] {
+            let css = color_css(name, accent)
+            let white: f64 = 1.0
+            // Links and the current page in the sidebar, then the same in the dark.
+            let surfaces: Vec<f64> = [white, shade(base, "--gray-100"), shade(css, "--$name-50")]
+            for surface in surfaces {
+                assert contrast(shade(css, "--$name-700"), surface) >= 4.5
             }
-            assert contrast(found[0], found[1]) >= 4.5
+            for text in ["--$name-300", "--$name-400"] {
+                assert contrast(shade(css, text), shade(base, "--gray-800")) >= 4.5
+            }
+            // Buttons at rest and under the pointer. Each pair is named in the rule for buttons.
+            for pair in [("--bg", "--text"), ("--hover-bg", "--hover-text")] {
+                let (back, text) = pair
+                // White on the same shades as in the dark, which are checked below.
+                if name == "danger" {
+                    assert css.contains("{--bg:var(--danger-700);--hover-bg:var(--danger-800);--text:#fff;--hover-text:#fff;")
+                    continue
+                }
+                let found: Vec<f64> = []
+                for part in [back.clone(), text.clone()] {
+                    let at = (css.find("$part:var(") ?? 0) + part.len() + 5
+                    found.push(shade(css, css[at..at + name.len() + 6]))
+                }
+                assert contrast(found[0], found[1]) >= 4.5
+            }
+            assert css.contains("--dark-bg:var(--$name-700);--dark-hover-bg:var(--$name-800);--dark-text:#fff;--dark-hover-text:#fff")
+            assert contrast(shade(css, "--$name-700"), white) >= 4.5 && contrast(shade(css, "--$name-800"), white) >= 4.5
         }
-        assert css.contains("--dark-bg:var(--primary-700);--dark-hover-bg:var(--primary-800);--dark-text:#fff;--dark-hover-text:#fff")
-        assert contrast(shade(css, "--primary-700"), white) >= 4.5 && contrast(shade(css, "--primary-800"), white) >= 4.5
+    }
+}
+
+test "a gray of your own keeps text and badges readable" {
+    for hex in ["#64748b", "#ff0000", "#00ff00", "#0000ff", "#777777", "#ffff00"] {
+        let css = color_css("gray", hex)
+        let white: f64 = 1.0
+        // Labels, hints and placeholders on a page, a card and a badge, then the same in the dark.
+        for back in [white, shade(css, "--gray-50")] { assert contrast(shade(css, "--gray-500"), back) >= 4.5 }
+        assert contrast(shade(css, "--gray-600"), shade(css, "--gray-100")) >= 4.5
+        for text in ["--gray-400", "--gray-200"] { assert contrast(shade(css, text), shade(css, "--gray-900")) >= 4.5 }
+    }
+    assert color_css("gray", "#777777").contains("--gray-500:oklch(0.552 0")
+}
+
+test "a panel takes each color once and by a known name" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = action_fixture()?
+        assert !theme_css(app.panel).contains(".fi-btn.fi-color-danger{")
+        app.panel.colors = [("danger", "#be123c"), ("gray", "#64748b")]
+        assert app.panel.valid()
+        let css = theme_css(app.panel)
+        assert css.contains(".fi-btn.fi-color-danger{") && css.contains("--gray-500:oklch(0.552 ")
+        for bad in [("primary", "#be123c"), ("danger", "red"), ("danger}", "#be123c")] {
+            app.panel.colors = [(bad.0.clone(), bad.1.clone())]
+            assert !app.panel.valid()
+        }
+        app.panel.colors = [("danger", "#be123c"), ("danger", "#be123d")]
+        assert !app.panel.valid()
     }
 }
 
 test "the blood accent is readable and its danger buttons are not solid" {
     let base = palette_css()
-    let css = accent_css("blood")
+    let css = blood_css()
     let white: f64 = 1.0
     for surface in [white, shade(base, "--gray-100"), shade(css, "--primary-50")] {
         assert contrast(shade(css, "--primary-700"), surface) >= 4.5

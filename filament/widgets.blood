@@ -32,6 +32,12 @@ pub struct Widget {
     pub columns: Vec<Column> = []
     pub limit: u64 = 5
     pub span: u64 = 0
+    /// A stat's own icon, the color of its description and trend, and where a click leads.
+    pub symbol: str = ""
+    pub color: str = "gray"
+    pub address: str = ""
+    /// A select of its own above a chart, over the options or linked records of this field.
+    pub choice_key: str = ""
 }
 
 pub fn stat(slug: str, label: str) -> Widget {
@@ -98,6 +104,16 @@ pub fn Widget.spanning(move w: Widget, span: u64) -> Widget {
     Widget { span, ..w }
 }
 
+/// See icon_key for the names.
+pub fn Widget.icon(move w: Widget, name: str) -> Widget { Widget { symbol: name.clone(), ..w } }
+pub fn Widget.tone(move w: Widget, color: str) -> Widget { Widget { color: color.clone(), ..w } }
+
+/// Make the whole stat a link. One to /admin/... stays in the current team.
+pub fn Widget.url(move w: Widget, address: str) -> Widget { Widget { address: address.clone(), ..w } }
+
+/// Let people narrow this chart alone to one option of a select or one linked record.
+pub fn Widget.filter(move w: Widget, key: str) -> Widget { Widget { choice_key: key.clone(), ..w } }
+
 pub fn Widget.matching(move w: Widget, key: str, value: str) -> Widget {
     Widget { filter_key: key.clone(), filter_value: value.clone(), ..w }
 }
@@ -123,6 +139,14 @@ priv fn widget_valid(w: Widget, r: Resource) -> bool {
         if !key.is_empty() && !r.fields.any({ f => f.name == key }) { return false }
     }
     if w.span > 12 || w.limit == 0 || w.limit > 100 { return false }
+    if !(w.kind is .Stat) && (!w.symbol.is_empty() || w.color != "gray" || !w.address.is_empty()) { return false }
+    if !w.symbol.is_empty() && icon_shape(w.symbol).is_empty() { return false }
+    if !(w.color is "gray" | "primary" | "success" | "danger" | "info" | "warning") { return false }
+    if !w.address.is_empty() && !panel_address(w.address) { return false }
+    if !w.choice_key.is_empty() {
+        if w.kind is .Stat | .Latest | .Table { return false }
+        if !r.fields.any({ f => f.name == w.choice_key && f.saved && !f.multi() && (!f.choices.is_empty() || r.parents.contains(f.name)) }) { return false }
+    }
     match w.kind {
         .Stat => true,
         .Table => !w.columns.is_empty(),
@@ -140,11 +164,13 @@ priv fn widget_value(w: Widget, rows: Vec<marrow.Record>) -> str {
     esc(widget_number(w, total))
 }
 
-priv fn widget_stat(w: Widget, symbol: str, rows: Vec<marrow.Record>, value: str, tag: str) -> str {
-    let html = "<div class=\"fi-wi-stats-overview-stat\"><div class=\"fi-wi-stats-overview-stat-content\"><div class=\"fi-wi-stats-overview-stat-label-ctn\">${icon(symbol)}<span class=\"fi-wi-stats-overview-stat-label\">${esc(w.label)}</span>$tag</div><div class=\"fi-wi-stats-overview-stat-value\">$value</div>"
-    if !w.about.is_empty() { html.push("<div class=\"fi-wi-stats-overview-stat-description\"><span>${esc(w.about)}</span></div>") }
-    if w.trend_key.is_empty() { return "$html</div></div>" }
-    "$html${trend_html(w, rows)}</div>"
+priv fn widget_stat(w: Widget, symbol: str, rows: Vec<marrow.Record>, value: str, tag: str, link: str) -> str {
+    let (open, close) = if link.is_empty() { ("div", "div") }
+        else { ("a href=\"${esc(link)}\"${if link.starts_with("/admin/") { "" } else { " target=\"_blank\" rel=\"noopener noreferrer\"" }}", "a") }
+    let html = "<$open class=\"fi-wi-stats-overview-stat\"><div class=\"fi-wi-stats-overview-stat-content\"><div class=\"fi-wi-stats-overview-stat-label-ctn\">${icon(symbol)}<span class=\"fi-wi-stats-overview-stat-label\">${esc(w.label)}</span>$tag</div><div class=\"fi-wi-stats-overview-stat-value\">$value</div>"
+    if !w.about.is_empty() { html.push("<div class=\"${table_colors(w.color, "link")}fi-wi-stats-overview-stat-description\"><span>${esc(w.about)}</span></div>") }
+    if w.trend_key.is_empty() { return "$html</div></$close>" }
+    "$html${trend_html(w, rows)}</$close>"
 }
 
 priv fn widget_none(text: str) -> str {
@@ -203,10 +229,12 @@ priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: Filter
     let stat_count: u64 = 0
     let spans = items.any({ w => w.span > 0 })
     let known: Map<str,Vec<Field>> = []
-    let shown = items.clone()
-    shown.retain { w => (app.panel.resource(w.slug) ?? { return false }).offers(s, .List) }
+    let shown: Vec<(u64, Widget)> = []
+    for i in 0..items.len() {
+        if app.panel.resource(items[i].slug) is .Some(r) && r.offers(s, .List) { shown.push((i, items[i].clone())) }
+    }
     for at in 0..shown.len() {
-        let w = shown[at]
+        let (index, w) = shown[at].clone()
         let .Some(r) = app.panel.resource(w.slug) else { continue }
         if !known.contains(r.slug) { known.insert(r.slug.clone(), schema(app, r, s)?) }
         let fields = known.get(r.slug) ?? []
@@ -219,6 +247,18 @@ priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: Filter
         let query = every.clone()
         if !w.filter_select.is_empty() && !filter.pick.is_empty() { query = query.filter(w.filter_select, filter.pick) }
         if !w.filter_date.is_empty() { query = query.between(w.filter_date, filter.from, filter.until) }
+        let choice = ""
+        let options = ""
+        // Hidden records are no options, so naming one changes nothing.
+        if fields.find({ f => f.name == w.choice_key }) is .Some(f) {
+            let wanted = filter.charts.get("filter_$index") ?? ""
+            for i in 0..f.choices.len() {
+                if f.choices[i] == wanted { choice = wanted }
+                options.push(table_option(f.choices[i], f.option_label(i), f.choices[i] == wanted))
+            }
+            if !choice.is_empty() { query = query.filter(f.name, choice) }
+            options = "<div class=\"fi-input-wrp fi-wi-chart-filter\"><div class=\"fi-input-wrp-content-ctn\"><select name=\"filter_$index\" class=\"fi-select-input\" aria-label=\"${esc(f.label)} in ${esc(w.label)}\">${table_option("", "All", choice.is_empty())}$options</select></div></div>"
+        }
         let counted = w.kind is .Stat && w.amount.is_empty() && w.trend_key.is_empty()
         let newest = w.kind is .Latest | .Table
         let rows: Vec<marrow.Record> = []
@@ -230,11 +270,11 @@ priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: Filter
         let tag = if filter_applies(filter, w) { "<span class=\"fi-badge fi-size-sm\"><span class=\"fi-badge-label-ctn\"><span class=\"fi-badge-label\">Filtered</span></span></span>" } else { "" }
         if w.kind is .Stat {
             let value = if counted { esc(widget_number(w, decimal.Decimal.from_u64(query.count()?))) } else { widget_value(w, rows) }
-            let symbol = if w.amount.is_empty() { r.icon.clone() } else { "o-banknotes" }
-            let card = widget_stat(w, symbol, rows, value, tag)
+            let symbol = if !w.symbol.is_empty() { w.symbol.clone() } else if w.amount.is_empty() { r.icon.clone() } else { "o-banknotes" }
+            let card = widget_stat(w, symbol, rows, value, tag, if may_open(app.panel, s, w.address) { team_url(s, w.address) } else { "" })
             stats.push(if w.span == 0 { card } else { "<div class=\"fi-grid-col @xl:fi-grid-col-span\" style=\"--col-span-default:1/-1;--col-span-cxl:span ${w.span}/span ${w.span}\">$card</div>" })
             stat_count += 1
-            if at + 1 < shown.len() && shown[at + 1].kind is .Stat { continue }
+            if at + 1 < shown.len() && shown[at + 1].1.kind is .Stat { continue }
             let columns: u64 = if stats.contains("--col-span-cxl") { 12 } else if stat_count >= 3 && stat_count % 3 == 1 { 4 } else { 3 }
             html.push("<div class=\"fi-grid-col fi-wi-widget fi-wi-stats-overview\" style=\"--col-span-default:1/-1\"><section class=\"fi-section fi-section-not-contained\"><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content fi-grid-ctn\"><div class=\"fi-sc fi-sc-has-gap fi-grid @xl:fi-grid-cols\" style=\"--cols-default:repeat(1,minmax(0,1fr));--cols-cxl:repeat($columns,minmax(0,1fr))\">$stats</div></div></div></section></div>")
             stats = ""
@@ -256,7 +296,18 @@ priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: Filter
             continue
         }
         let about = if w.about.is_empty() { "" } else { "<p class=\"fi-section-header-description\">${esc(w.about)}</p>" }
-        let after = if tag.is_empty() { "" } else { "<div class=\"fi-section-header-after-ctn\">$tag</div>" }
+        let after = tag.clone()
+        if !options.is_empty() {
+            after.push("<form class=\"fi-ac fi-align-start\" method=\"get\" action=\"${filter.path}\" data-filter=\"filter_$index\">")
+            for other in [("from", filter.from.clone()), ("until", filter.until.clone()), ("pick", filter.pick.clone())] {
+                if !other.1.is_empty() { after.push(hidden(other.0, other.1)) }
+            }
+            for name in filter.charts.keys_view() {
+                if name != "filter_$index" { after.push(hidden(name, filter.charts.get(name) ?? "")) }
+            }
+            after.push("$options<button class=\"${btn("gray")}\" data-apply>Apply</button></form>")
+        }
+        if !after.is_empty() { after = "<div class=\"fi-section-header-after-ctn\">$after</div>" }
         let body = if w.kind is .Chart { widget_chart(w, rows) } else { chart_html(w, rows, if w.kind is .Doughnut { labelled(query, fields, every.get()?) } else { [] }) }
         html.push("<div class=\"fi-grid-col lg:fi-grid-col-span fi-wi-widget fi-wi-chart\" $place><section class=\"fi-section fi-section-has-header\"><header class=\"fi-section-header\"><div class=\"fi-section-header-content fi-section-header-content-has-heading\"><div class=\"fi-section-header-text-ctn\"><h2 class=\"fi-section-header-heading\">${esc(w.label)}</h2>$about</div></div>$after</header><div class=\"fi-section-content-ctn\"><div class=\"fi-section-content\">$body</div></div></section></div>")
     }

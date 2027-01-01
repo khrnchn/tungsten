@@ -61,8 +61,8 @@ priv fn project_resource() -> Resource {
             action("activate", "Set active").icon("bolt").hidden_when("status", "Completed").set("status", "Active").bulk(),
             action("complete", "Mark complete").icon("check").tone("success").tooltip("Mark this project complete").disabled_when("status", "On hold").set("status", "Completed").bulk(),
             action("hold", "Put on hold").icon("pause").set("status", "On hold").only_when("status", "Active").bulk().destructive()
-                .confirm("Work stops until someone sets the project active again.")
-                .ask(field("hold_reason", "Reason for hold", "text").required().limit(200)),
+                .confirm("Work stops until someone sets the project active again.").modal_width("md").slide_over()
+                .ask(field("hold_reason", "Reason for hold", "text").required().limit(200).full()),
             action("reopen", "Reopen").icon("archive").set("status", "Active").only_when("status", "Completed").admin_only(),
         ],
     }
@@ -94,6 +94,7 @@ priv fn client_resource() -> Resource {
             column("color", "Brand").swatch(),
             column("import_id", "CRM number").prefix("#").toggleable(),
         ],
+        actions: [action("visit", "Open website").icon("external").url("{website}")],
     }
 }
 
@@ -208,10 +209,12 @@ pub fn demo_panel() -> Panel {
     Panel {
         brand: "Tungsten",
         accent: "blood",
+        collapsible_sidebar: true,
         resources: [
             project_resource(), client_resource(), task_resource(), invoice_resource(),
             Resource {
                 slug: "tags", singular: "tag", plural: "Tags", title: "name", soft_delete: true,
+                nav_parent: "projects", after_create: .List, created_title: "Tag created.",
                 fields: [field("name", "Tag", "text").required().unique().limit(40)],
                 columns: [column("name", "Tag").searchable().sortable()],
             },
@@ -223,7 +226,7 @@ pub fn demo_panel() -> Panel {
             label: "Status", options: ["Planning", "Active", "On hold", "Completed"], date_label: "Due",
         }),
         widgets: [
-            stat("projects", "Active projects").matching("status", "Active").trend("due_date").filtered_by("due_date", ""),
+            stat("projects", "Active projects").matching("status", "Active").trend("due_date").filtered_by("due_date", "").icon("bolt").tone("success").url("/admin/projects?tab=active"),
             stat("clients", "Clients").describe("Everyone with a project"),
             stat("projects", "Active budget").matching("status", "Active").sum("budget", "RM ").trend("due_date").filtered_by("due_date", ""),
             line_chart("projects", "Projects due by month", "due_date").filtered_by("due_date", "status").spanning(8),
@@ -235,12 +238,13 @@ pub fn demo_panel() -> Panel {
         ],
         pages: [Page {
             slug: "reports", title: "Reports", icon: "page", sort: 10, group: "Workspace", roles: ["Administrator", "Editor"],
-            content: "<p>Budgets by due month and client.</p>",
+            subheading: "Budgets by due month and client.",
+            header_links: [NavLink { label: "All projects", url: "/admin/projects", icon: "projects" }],
             filter: .Some(DashboardFilter { date_label: "Due" }),
             widgets: [
                 bar_chart("projects", "Budget due by month", "due_date").over(.Month).measure("budget", "RM ").filtered_by("due_date", ""),
                 doughnut_chart("projects", "Budget by client", "client_id").measure("budget", "RM ").filtered_by("due_date", ""),
-                chart("tasks", "Tasks by priority", "priority").spanning(12),
+                chart("tasks", "Tasks by priority", "priority").filter("status").spanning(12),
             ],
         }],
     }

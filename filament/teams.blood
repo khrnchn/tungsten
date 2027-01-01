@@ -102,7 +102,7 @@ priv fn team_address(panel: Panel, path: str) -> (u64, str) {
 
 priv fn no_page(panel: Panel, theme_name: str) -> http.Response {
     let back = "<div class=\"fi-ac fi-width-full\"><a class=\"${btn("gray")}\" href=\"/admin\">Back to dashboard</a></div>"
-    page(404, document("Page not found - ${panel.brand}", "", simple_page("Page not found", "", panel.brand, back), theme_name, panel.accent))
+    page(404, document("Page not found - ${panel.brand}", "", simple_page("Page not found", "", logo_html(panel), back), theme_name, panel))
 }
 
 priv fn may_register(panel: Panel, s: Session) -> bool {
@@ -126,7 +126,7 @@ priv fn team_page(mut app: Application, session: Session, path: str, post: bool,
         let links = if may_register(app.panel, s) { "<a class=\"${btn("primary")}\" href=\"/admin/new\">Register ${esc(r.singular)}</a>" } else { "" }
         let content = "${flash_html(s.flash)}<div class=\"fi-ac fi-width-full\">$links<a class=\"${btn("gray")}\" href=\"/admin/profile\">Profile</a></div><form method=\"post\" action=\"/logout\">${hidden("csrf", s.csrf)}<div class=\"fi-ac fi-width-full\"><button class=\"${btn("gray")}\">Sign out</button></div></form>"
         let about = "You are not in any ${r.singular} yet. Ask an administrator to add you to one."
-        return page(200, document("No ${r.singular} - ${app.panel.brand}", "", simple_page("No ${r.singular} yet", about, app.panel.brand, content), s.theme, app.panel.accent))
+        return page(200, document("No ${r.singular} - ${app.panel.brand}", "", simple_page("No ${r.singular} yet", about, logo_html(app.panel), content), s.theme, app.panel))
     }
     if creating && !may_register(app.panel, s) { return no_page(app.panel, s.theme) }
     let row = marrow.Record { id: 0, revision: 0, values: [] }

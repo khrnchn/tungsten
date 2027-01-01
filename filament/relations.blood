@@ -66,11 +66,16 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
     for child in app.panel.resources {
         if !child.offers(s, .List) { continue }
         for key in child.parents.keys_view() {
-            if child.parents.lookup(key) == .Some(r.slug.clone()) { relations.push((child.clone(), key.clone())) }
+            if child.parents.lookup(key) == .Some(r.slug.clone()) {
+                let setup = relation_table(r, "${child.slug}.$key")
+                if if editing { setup.on_edit } else { setup.on_view } { relations.push((child.clone(), key.clone())) }
+            }
         }
     }
     for f in r.fields {
         let .Some(link) = f.relation else { continue }
+        let setup = relation_table(r, f.name)
+        if !(if editing { setup.on_edit } else { setup.on_view }) { continue }
         let .Some(target) = app.panel.resource(link.target) else { continue }
         if target.offers(s, .View) { relations.push((target, "@${f.name}")) }
     }
@@ -124,13 +129,21 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
     }
     let tools = ""
     let bulk = ""
-    if child.offers(s, .Edit) && optional_link(child, key) {
+    let locked = relation_table(r, relation).read_only
+    if locked {
+        // What is left of a row leads to its record.
+        child.actions.clear()
+        child.action_groups.clear()
+        child.group_actions = false
+        child.edit_on_click = false
+    }
+    if !locked && child.offers(s, .Edit) && optional_link(child, key) {
         bulk = bulk_item("$path/detach/$relation", "Detach selected", "danger", "m-x-mark", false)
         tools.push("<a class=\"${btn("gray")}\" href=\"$path/attach/$relation\">Attach</a>")
     }
-    tools.push(create_link(child, s, "?$key=${row.id}"))
+    if !locked { tools.push(create_link(child, s, "?$key=${row.id}")) }
     let access = TableAccess {
-        context: .Some((child.clone(), s.clone())), across_pages: true, writable: child.offers(s, .Edit), bulk, heading: title, tools, tabs,
+        context: .Some((child.clone(), s.clone())), across_pages: true, writable: !locked && child.offers(s, .Edit), bulk, heading: title, tools, tabs,
         singular: child.singular.clone(), plural: child.plural.clone(),
     }
     let columns = child.columns.filter { c => c.name != key }
@@ -149,9 +162,11 @@ priv fn link_page(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let key = names[1]
     let .Some(child) = app.panel.resource(names[0]) else { return http.Response.status(404) }
     if child.parents.lookup(key) != .Some(r.slug.clone()) { return http.Response.status(404) }
+    let setup = relation_table(r, relation)
+    if setup.read_only || (!setup.on_view && !(setup.on_edit && r.can(s, .Edit, row))) { return denied(app.panel, s) }
     if !child.offers(s, .Edit) || !optional_link(child, key) { return denied(app.panel, s) }
     let parent = "${r.base(s)}/${row.id}"
-    let back = "$parent?relation=$relation#relations"
+    let back = "$parent${if setup.on_view { "" } else { "/edit" }}?relation=$relation#relations"
     let path = "$parent/${if attach { "attach" } else { "detach" }}/$relation"
     if !post {
         if !attach { return http.Response.status(405) }

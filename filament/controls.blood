@@ -40,10 +40,10 @@ input.fi-fo-slider::-moz-range-thumb{width:32px;height:26px;border:1px solid col
 .ui-hue::-webkit-slider-thumb{appearance:none;width:28px;height:28px;border:2px solid #fff;border-radius:50%;background:var(--hue);box-shadow:0 2px 4px #0003}.ui-hue::-moz-range-thumb{width:24px;height:24px;border:2px solid #fff;border-radius:50%;background:var(--hue);box-shadow:0 2px 4px #0003}
 :is(.ui-area,.ui-hue):focus-visible{outline:2px solid var(--primary-600);outline-offset:2px}
 .fi-fo-color-picker-preview{cursor:pointer}.fi-fo-color-picker-preview:focus-visible{outline:2px solid var(--primary-600);outline-offset:2px}
-#main .fi-modal-window-ctn{position:static;display:block;overflow:visible;min-height:0;padding:0}
+#main .fi-modal-window-ctn{position:static;display:block;overflow:visible;min-height:0;padding:0}#main .fi-modal-window{position:relative;height:auto;margin-inline:0 auto;border-radius:.75rem}
 html:has(dialog[open]){overflow:hidden}
 dialog{width:100%;height:100%;max-width:none;max-height:none;background:none;color:inherit}dialog::backdrop{display:none}
-dialog .fi-modal-window{animation:ui-window .3s}dialog .fi-modal-close-overlay{animation:ui-fade .3s}
+dialog .fi-modal-window{animation:ui-window .3s}dialog .fi-modal-slide-over .fi-modal-window{animation:fi-slide .3s}dialog .fi-modal-close-overlay{animation:ui-fade .3s}
 @keyframes ui-window{from{scale:.95;opacity:0}}@keyframes ui-fade{from{opacity:0}}
 dialog [aria-busy] .fi-modal-footer{opacity:.7;pointer-events:none}
 .ui-progress{position:fixed;inset:0 0 auto;z-index:60;height:3px;background:var(--primary-500);transform-origin:0 0;animation:ui-progress 8s cubic-bezier(.1,.7,.2,1) forwards}@keyframes ui-progress{from{scale:0 1}to{scale:.95 1}}
@@ -78,6 +78,19 @@ a:is(.fi-sidebar-item-btn,.fi-tabs-item):focus-visible,.fi-dropdown-list-item:fo
 summary:focus-visible{outline:2px solid light-dark(var(--primary-600),var(--primary-500));outline-offset:2px}
 .fi-user-menu>summary{cursor:pointer;border-radius:50%}.fi-user-menu{position:relative}.fi-user-menu>.fi-dropdown-panel{right:0;top:calc(100% + .5rem)}
 .fi-tenant-menu{position:relative}.fi-tenant-menu>summary{cursor:pointer;border-radius:.5rem}.fi-tenant-menu>.fi-dropdown-panel{left:0;right:0;top:calc(100% + .5rem)}
+.fi-sidebar-sub-group-items .fi-sidebar-item-icon,:root:not(.js) .fi-topbar-collapse-sidebar-btn-ctn{display:none}
+.fi-body-has-sidebar-collapsible-on-desktop [data-collapse-sidebar]{rotate:180deg}
+@media(min-width:64rem){
+/* The label of a narrow sidebar is a tip beside its icon. It is fixed, because the list scrolls. */
+.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar{translate:none}.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar :is(.fi-sidebar-item-badge-ctn,.fi-sidebar-item-grouped-border,.fi-tenant-menu-trigger-text,.fi-tenant-menu-trigger>.fi-icon){display:none}
+.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-sidebar-item-label{position:fixed;translate:calc(50% + 2rem);padding:.25rem .5rem;border-radius:.375rem;background:var(--gray-900);color:#fff!important;font-size:.75rem;opacity:0;pointer-events:none}
+.dark .fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-sidebar-item-label{background:var(--gray-700)}
+.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-sidebar-item-btn:is(:hover,:focus-visible) .fi-sidebar-item-label{opacity:1}
+.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-sidebar-sub-group-items .fi-sidebar-item-icon{display:block}
+.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-sidebar-nav-groups{gap:1rem}.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-sidebar-group-label{display:none}.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-sidebar-group-btn{justify-content:center;padding:0}
+@supports selector(::details-content){.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-sidebar-group>details::details-content{content-visibility:visible;display:block}.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-sidebar-group-btn{display:none}}
+.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-sidebar-header-controls .fi-tenant-menu{margin-inline:auto}.fi-body-has-sidebar-collapsible-on-desktop .fi-sidebar .fi-tenant-menu>.fi-dropdown-panel{right:auto;width:16rem}
+}
 .fi-section-header>.fi-checkbox-input{margin-top:.25rem}.fi-no-notification-actions form{display:flex}
 .fi-no-notification{visibility:visible}:root:not(.js) :is([data-dismiss],[data-search-results]){display:none}
 :root:not(.js) .fi-no{position:static;margin:2rem 0 -1rem}

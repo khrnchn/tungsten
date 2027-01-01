@@ -93,3 +93,61 @@ test "attach and detach only move optional links the user may change" {
         assert panel_body(served(mut app, editor, "/admin/people/1", false, [])).contains("of 9 results")
     }
 }
+
+test "a read only relation table shows its records and refuses every change" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = relation_fixture()?
+        let editor = panel_actor("Editor")
+        app.panel.resources[1].group_actions = true
+        app.panel.resources[1].actions = [action("move", "Move").set("team", "Private")]
+        let open = panel_body(served(mut app, editor, "/admin/people/1", false, []))
+        assert open.contains("/attach/cards.owner") && open.contains("action/move") && open.contains("row_12")
+        app.panel.resources[0].relations = [RelationTable { name: "cards.owner", read_only: true }]
+        assert app.panel.valid()
+        let html = panel_body(served(mut app, editor, "/admin/people/1", false, []))
+        assert html.contains("Card 22") && html.contains("href=\"/admin/cards/12\"")
+        for gone in ["/attach/", "/detach/", "action/move", "row_12", "/edit\"", "/delete", "/admin/cards/create"] { assert !html.contains(gone) }
+        // The other table of the same resource stays as it was.
+        assert panel_body(served(mut app, editor, "/admin/people/1", false, panel_values("relation=cards.checker"))).contains("/admin/cards/create?checker=1")
+        for step in ["attach", "detach"] {
+            let values = if step == "attach" { "row_13=1" } else { "row_12=1" }
+            assert served(mut app, editor, "/admin/people/1/$step/cards.owner", true, panel_values(values)).status == 403
+        }
+        assert served(mut app, editor, "/admin/people/1/attach/cards.owner", false, []).status == 403
+        assert app.schema.query("cards").get()?.all({ row => row.revision == 1 })
+    }
+}
+
+priv fn shows_owner(mut app: Application, path: str) -> bool needs { sql.Db } {
+    panel_body(served(mut app, panel_actor("Editor"), path, false, [])).contains("/admin/cards/create?owner=1")
+}
+
+test "a relation table shows only on its own pages and takes changes only from there" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = relation_fixture()?
+        app.panel.resources[0].read_only = false
+        let editor = panel_actor("Editor")
+        assert shows_owner(mut app, "/admin/people/1") && shows_owner(mut app, "/admin/people/1/edit")
+        app.panel.resources[0].relations = [RelationTable { name: "cards.owner", on_view: false }]
+        assert app.panel.valid()
+        assert !shows_owner(mut app, "/admin/people/1")
+        assert panel_body(served(mut app, editor, "/admin/people/1/edit", false, [])).contains("/attach/cards.owner")
+        let moved = served(mut app, editor, "/admin/people/1/attach/cards.owner", true, panel_values("row_13=1"))
+        assert moved.status == 303 && led_to(moved) == "/admin/people/1/edit?relation=cards.owner#relations"
+        // Who cannot open that page has never been shown the table.
+        app.panel.resources[0].read_only = true
+        assert served(mut app, editor, "/admin/people/1/detach/cards.owner", true, panel_values("row_12=1")).status == 403
+        app.panel.resources[0].read_only = false
+        app.panel.resources[0].relations = [RelationTable { name: "cards.owner", on_view: false, on_edit: false }]
+        assert app.panel.valid()
+        assert !shows_owner(mut app, "/admin/people/1") && !shows_owner(mut app, "/admin/people/1/edit")
+        assert served(mut app, editor, "/admin/people/1/detach/cards.owner", true, panel_values("row_12=1")).status == 403
+        for bad in [
+            RelationTable { name: "cards.owner" }, RelationTable { name: "cards.title", read_only: true }, RelationTable { name: "gone.owner", read_only: true },
+            RelationTable { name: "name", read_only: true }, RelationTable { name: "cards.owner", read_only: true, on_view: false, on_edit: false },
+        ] {
+            app.panel.resources[0].relations = [bad.clone()]
+            assert !app.panel.valid()
+        }
+    }
+}

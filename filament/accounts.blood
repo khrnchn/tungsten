@@ -6,6 +6,8 @@ pub struct Account {
     pub id: u64
     pub name: str
     pub email: str
+    /// A role in code, or "#" and a number for one that administrators made in the panel.
+    /// The number stays the same when that role gets another name.
     pub role: str
 }
 
@@ -14,6 +16,8 @@ pub struct Account {
 /// database holds nothing that signs anyone in. Times are seconds since 1970.
 pub struct Accounts {
     priv schema: marrow.Schema
+    // The roles in code besides the built-in ones.
+    priv roles: Vec<str> = []
     // Protects the secrets of authenticator apps. Empty until open_key.
     priv key: Vec<u8> = []
     /// How to reach people who forgot their password. Nobody can ask for a new one without it.
@@ -29,6 +33,9 @@ pub fn Accounts.start() -> Accounts needs { sql.Db } fails { std.sys.IoError } {
         marrow.Model { table: "panel_accounts", title: "name", columns: [
             marrow.column("name"), marrow.column("email").unique(), marrow.column("role"), marrow.column("password"),
             marrow.column("disabled", .Boolean), marrow.column("temporary", .Boolean),
+        ] },
+        marrow.Model { table: "panel_roles", title: "name", columns: [
+            marrow.column("name").unique(), marrow.column("base"), marrow.column("rights"), marrow.column("pages"),
         ] },
         marrow.Model { table: "panel_sessions", title: "token", columns: [
             marrow.column("token").unique(), owner.clone(), marrow.column("credential"), marrow.column("agent"),
@@ -298,7 +305,7 @@ pub fn Accounts.create_first(a: Accounts, form: SetupForm, secret: str, now: i64
 /// Add an account. Returns messages by field, and nothing once it exists.
 pub fn Accounts.create(a: Accounts, new: NewAccount, done: Vec<PasswordHash>) -> Map<str, str>
     needs { sql.Db } fails { marrow.Error, HashNeeded } {
-    if !known_roles([new.role.clone()]) { fail .Invalid }
+    if !known_roles([new.role.clone()], a.roles) && own_role(a, new.role)?.is_none() { fail .Invalid }
     let errors = account_errors(new.name, new.email, new.password)
     if new.password.is_empty() { errors.insert("password", "Enter a password.") }
     if !errors.is_empty() { return errors }
@@ -329,7 +336,7 @@ priv fn last_administrator(a: Accounts, row: marrow.Record) -> bool needs { sql.
 /// Give an account another role, which ends its sessions. Fails with Invalid
 /// for an unknown role or for the last active administrator.
 pub fn Accounts.set_role(a: Accounts, id: u64, role: str) needs { sql.Db } fails { marrow.Error } {
-    if !known_roles([role.clone()]) { fail .Invalid }
+    if !known_roles([role.clone()], a.roles) && own_role(a, role)?.is_none() { fail .Invalid }
     let .Some(row) = a.schema.query("panel_accounts").find(id)? else { fail .Conflict }
     if row.values.lookup("role") == .Some(role.clone()) { return }
     if last_administrator(a, row)? { fail .Invalid }

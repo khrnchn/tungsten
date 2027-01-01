@@ -98,7 +98,7 @@ priv fn readable(r: Resource, s: Session, f: Field) -> bool {
 
 /// What the model is told before a conversation: its rules and the parts of the panel this user may see.
 priv fn assistant_instructions(panel: Panel, s: Session) -> str {
-    let out = "You are the assistant inside ${panel.brand}, an admin panel. The user is signed in as ${s.account.role}, with account ID ${s.account.id}.\n"
+    let out = "You are the assistant inside ${panel.brand}, an admin panel. The user is signed in as ${if s.own_role is .Some(own) { own.name.clone() } else { s.account.role.clone() }}, with account ID ${s.account.id}.\n"
     out.push(r#"
 Rules:
 - Answer briefly in the language of the user. You may use simple Markdown: bold, lists and code, but no tables, links, images or HTML.

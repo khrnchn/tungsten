@@ -15,6 +15,8 @@ pub fn setup_key(app: Application) -> str
 priv struct Session {
     id: u64 = 0
     account: Account
+    // What the role of this account may do, if administrators made it in the panel.
+    own_role: Option<StoredRole> = .None
     csrf: str
     // When this request arrived, in whole UTC seconds. Empty if unknown.
     now: str = ""
@@ -52,8 +54,10 @@ priv struct Gate {
 }
 
 const MOST_VALUES: u64 = 256
+// A role has a checkbox for everything that the panel can do.
+const ROLE_VALUES: u64 = 4096
 
-priv fn params_of(bytes: [u8]) -> Option<Map<str,str>> {
+priv fn params_of(bytes: [u8], most: u64 = MOST_VALUES) -> Option<Map<str,str>> {
     let s = std.text.from_utf8_slice(bytes) ?? { return .None }
     let out: Map<str,str> = []
     let at: u64 = 0
@@ -62,7 +66,7 @@ priv fn params_of(bytes: [u8]) -> Option<Map<str,str>> {
             NotFound {} => break,
             std.Malformed { .. } => return .None,
         }
-        if out.contains(p.key) || p.key.is_empty() || out.len() >= MOST_VALUES { return .None }
+        if out.contains(p.key) || p.key.is_empty() || out.len() >= most { return .None }
         // Browsers send every line break of a field as CRLF.
         out.insert(move p.key, p.value.replace("\r\n", "\n"))
     }
@@ -219,13 +223,14 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
         }
     } else {
         if raw.len() > 131072 { return http.Response.status(413) }
-        if params_of(raw) is .Some(params) { form = .Some(Submission { params }) }
+        let most = if inner.starts_with("/admin/users/roles/") { ROLE_VALUES } else { MOST_VALUES }
+        if params_of(raw, most) is .Some(params) { form = .Some(Submission { params }) }
         else { crowded = std.text.count(std.text.from_utf8_slice(raw) ?? "", "&") >= MOST_VALUES }
     }
     let .Some(Submission { params, files }) = form else {
         let .Some(who) = app.accounts.session(token, now)? else { return http.Response.status(400) }
         if !crowded { return http.Response.status(400) }
-        return problem(app.panel, Session { account: who.account.clone(), csrf: who.csrf.clone(), theme: theme_name.clone() }, 413,
+        return problem(app.panel, Session { account: who.account.clone(), own_role: own_role(app.accounts, who.account.role)?, csrf: who.csrf.clone(), theme: theme_name.clone() }, 413,
             "This page can send at most $MOST_VALUES values${if multipart_form { " and 16 files" } else { "" }} at once. ${if post { "Nothing was saved. Go back to the form and remove some rows or options." } else { "Go back and choose fewer." }}")
     }
     if path == "/login/verify" {
@@ -249,6 +254,12 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
     if post && path == "/logout" {
         app.accounts.sign_out(token)?
         return redirect("/login").with_header("Set-Cookie", "filament_${gate.port}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+    }
+    let own = own_role(app.accounts, who.account.role)?
+    if own.is_none() && !known_roles([who.account.role.clone()], app.panel.roles) {
+        if path == "/live" { return http.Response.status(204) }
+        let leave = "<form method=\"post\" action=\"/logout\">${hidden("csrf", who.csrf)}<div class=\"fi-ac fi-width-full\"><button class=\"${btn("gray")}\">Sign out</button></div></form>"
+        return page(403, document("No access - ${app.panel.brand}", "", simple_page("No access", "The role of your account no longer exists. Ask an administrator to give you another one.", app.panel.brand, leave), theme_name, app.panel.accent))
     }
     if who.temporary {
         if path == "/live" { return http.Response.status(204) }
@@ -279,7 +290,7 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
     // The script asks for pages that a person may never see, so those must not use up a message.
     let unseen = req.header("X-Background").is_some()
     let session = Session {
-        id: who.id, account: who.account.clone(), csrf: who.csrf.clone(), theme: theme_name.clone(), assistant: app.assistant.config.ready(),
+        id: who.id, account: who.account.clone(), own_role: own, csrf: who.csrf.clone(), theme: theme_name.clone(), assistant: app.assistant.config.ready(),
         now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: if unseen { [] } else { app.accounts.flash(who, team)? },
         // What a POST shows cannot be asked for again, and neither can the answer to a sentence.
         version: if post || path.ends_with("/ask") { 0 } else { app.live.version }, hashes: done.clone(), unseen, team, teams,

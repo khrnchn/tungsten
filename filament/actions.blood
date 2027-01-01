@@ -159,7 +159,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     if !command.is_empty() { return edit_page(app, r, s, row, input, [])? }
     if submitted {
         // Where only one value is allowed, a blank stands for it.
-        let needed = r.rules().unmet(s.account, ability, marrow.Record { id: 0, revision: 0, values: [] })
+        let needed = rules_for(r, s).unmet(s.account, ability, marrow.Record { id: 0, revision: 0, values: [] })
         for f in fields {
             if field_value(f, input, false).is_empty() && needed.lookup(f.name) is .Some(value) { input.insert(f.name.clone(), value) }
         }
@@ -188,7 +188,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
     let updated = changed(s, fields, row, changes, submitted)?
     // An action may leave the state that its own rule asks for.
     if !r.can(s, if event == "action" { Ability.View } else { ability }, updated) {
-        let unmet = r.rules().unmet(s.account, ability, updated)
+        let unmet = rules_for(r, s).unmet(s.account, ability, updated)
         for f in fields {
             let .Some(value) = unmet.lookup(f.name) else { continue }
             if !submitted || !changes.contains(f.name) { continue }
@@ -233,7 +233,7 @@ priv fn write_row(mut app: Application, r: Resource, s: Session, row: marrow.Rec
             if !kept.contains(file.key) { app.loose.push(StoredFile { slug: r.slug.clone(), record: row.id, key: file.key.clone() }) }
         }
     }
-    let result = finish(mut app, r, s, event, "${r.singular} #${saved.id}", "${r.base(s)}/${saved.id}")
+    let result = finish(mut app, r, s, event, "${r.singular} #${saved.id}", if r.can(s, .View, saved) { "${r.base(s)}/${saved.id}" } else { r.base(s) })
     if creating_another { return redirect("${r.base(s)}/create") }
     result
 }
@@ -656,7 +656,7 @@ priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, 
     if key == "create" && parts.len() == 4 {
         if !r.offers(s, .Create) { return denied(app.panel, s) }
         let row = marrow.Record { id: 0, revision: 0, values: [] }
-        row.values = r.rules().unmet(s.account, .Create, row)
+        row.values = rules_for(r, s).unmet(s.account, .Create, row)
         if !post {
             let defaults = row.values.clone()
             for field_name in r.parents.keys_view() {

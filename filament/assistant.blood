@@ -29,11 +29,11 @@ priv struct AssistantTurn {
     results: Vec<ToolResult> = []
 }
 
-// The conversation of one session in one team, for as long as its account keeps its role.
+// The conversation of one session in one team, for as long as its account keeps its rights.
 // `run` numbers the question being answered and is 0 between questions.
 priv struct Conversation {
     account: u64
-    role: str
+    access: str
     turns: Vec<AssistantTurn> = []
     questions: u64 = 0
     run: u64 = 0
@@ -105,15 +105,20 @@ priv fn count_question(mut a: Assistant, account: u64, now: i64) -> str {
     error
 }
 
-/// Drop what belongs to sessions that are over. Signing out, a new password,
-/// another role and disabling an account all delete the session itself.
+/// Drop what belongs to sessions that are over, and what was asked with other
+/// rights. Signing out, a new password, another role and disabling an account all
+/// delete the session itself.
 priv fn forget_ended(mut app: Application) needs { sql.Db } fails { marrow.Error } {
     let known = app.assistant.conversations.keys()
     for id in app.assistant.sentences.keys() { known.push(id) }
     if known.is_empty() { return }
     let live = app.accounts.live_sessions()?
+    let access = current_access(app.accounts)?
     for id in known {
-        if live.contains(id.0) { continue }
+        let same = true
+        if app.assistant.conversations.get_view(id) is .Some(talk) { same = access.lookup(talk.account) == .Some(talk.access.clone()) }
+        if same && app.assistant.sentences.get_view(id) is .Some(asked) { same = access.lookup(asked.account) == .Some(asked.access.clone()) }
+        if same && live.contains(id.0) { continue }
         let _ = app.assistant.conversations.remove(id)
         let _ = app.assistant.sentences.remove(id)
         app.assistant.jobs.retain { job => job.session != id.0 }
@@ -126,9 +131,9 @@ priv fn assistant_page(mut a: Assistant, mut app: Application, s: Session, post:
     -> http.Response needs { sql.Db } {
     if !a.config.ready() { return problem(app.panel, s, 404, "The assistant is not set up.") }
     let now: i64 = if (try std.time.parse_rfc3339(s.now)).ok() is .Some(at) { at.ns / 1000000000 } else { 0 }
-    let fresh = Conversation { account: s.account.id, role: s.account.role.clone() }
+    let fresh = Conversation { account: s.account.id, access: access_of(s.account.role, s.own_role) }
     let talk = a.conversations.remove((s.id, s.team)) ?? fresh.clone()
-    if talk.account != fresh.account || talk.role != fresh.role { talk = fresh.clone() }
+    if talk.account != fresh.account || talk.access != fresh.access { talk = fresh.clone() }
     let status: u16 = 200
     let error = ""
     let draft = ""

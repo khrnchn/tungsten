@@ -25,13 +25,24 @@ priv fn users(mut app: Application, session: Session, path: str, post: bool, par
     -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
     let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id, session.team)?, ..session.clone() }
     if s.account.role != "Administrator" { return denied(app.panel, s) }
-    let roles: Vec<str> = ["Administrator", "Editor", "Viewer"]
-    let role = field("role", "Role", "select").options(roles).required().default_value("Viewer").full()
+    let parts = path.split("/")
+    if parts.get_cloned(3) == .Some("roles") { return roles_page(mut app, s, parts, post, params)? }
+    let roles: Vec<str> = []
+    let titles: Vec<str> = []
+    for (value, label) in role_choices(app)? {
+        roles.push(value.clone())
+        titles.push(label.clone())
+    }
+    let role = field("role", "Role", "select").options(roles).option_labels(titles).required().default_value("Viewer").full()
     let temporary = field("password", "Temporary password", "text").required().full()
         .hint("At least $PASSWORD_LENGTH characters. Give it to this person yourself. They must choose their own at the next sign-in.")
-    let parts = path.split("/")
     if parts.len() == 3 {
         if post { return http.Response.status(405) }
+        for name in people(app, s).values("role", true)? {
+            if roles.contains(name) { continue }
+            role.choices.push(name.clone())
+            role.choice_labels.push("Missing role")
+        }
         let columns: Vec<Column> = [
             column("name", "Name").searchable().sortable(), column("email", "Email address").searchable().sortable(),
             column("role", "Role").badge().filterable().sortable(), column("disabled", "Status").badge().tone("0", "success").tone("1", "danger").filterable(),

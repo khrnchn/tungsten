@@ -1,0 +1,144 @@
+namespace filament
+
+// What an address below /admin/1 needs, written down apart from the code that
+// decides it. Each entry is enough, and holds rights as "slug.key" joined by "+".
+// "never" stands for what belongs to administrators, "always" for what everyone has.
+priv fn needed(offer: Offer) -> Vec<str> {
+    let parts = path_of(offer).split("/")
+    if parts.len() < 4 { return [if path_of(offer) == "/admin/new" { "teams.create" } else { "always" }] }
+    let slug = parts[3].clone()
+    let what = parts.get_cloned(4) ?? ""
+    let act = parts.get_cloned(5) ?? ""
+    let last = parts.get_cloned(6) ?? ""
+    if slug == "users" { return ["never"] }
+    if slug == "profile" { return ["teams.edit"] }
+    if slug == "reports" { return ["pages.reports"] }
+    if parts[2] != "1" || slug is "notifications" | "assistant" | "search" { return ["always"] }
+    match what {
+        "" | "ask" => ["$slug.list"],
+        "create" | "import" => ["$slug.create"],
+        "export" | "data" => ["$slug.export"],
+        "reorder" => ["$slug.edit"],
+        "bulk" => [if act is "ask" | "action" { "$slug.run:$last" } else if act == "export" { "$slug.export" } else { "$slug.delete" }],
+        "trash" => if act == "restore" { ["$slug.restore"] } else if act.is_empty() { ["$slug.restore", "$slug.purge"].to_vec() } else { ["$slug.purge"] },
+        _ => match act {
+            "" | "files" => ["$slug.view"],
+            "replicate" => ["$slug.create+$slug.view"],
+            "edit" | "cell" => ["$slug.edit"],
+            // Linking changes this record, or the one that holds the link.
+            "attach" | "detach" | "pair" => [if last.starts_with("@") { "$slug.edit+tags.view" } else { "$slug.view+${last.split(".")[0]}.edit" }],
+            "delete" => ["$slug.delete"],
+            "action" => ["$slug.run:$last"],
+            "history" => [if last.is_empty() { "$slug.history" } else { "$slug.history+$slug.edit" }],
+            _ => ["unknown"],
+        },
+    }
+}
+
+priv fn path_of(offer: Offer) -> str { offer.url.split("#")[0].split("?")[0].clone() }
+
+/// Whether a role with these rights should get there.
+priv fn expected(own: StoredRole, offer: Offer) -> bool {
+    needed(offer).any { way => way == "always" || (way != "never" && way.split("+").all({ part =>
+        let pair = part.split(".")
+        pair.len() == 2 && (if pair[0] == "pages" { own.pages.contains(pair[1]) } else { (own.rights.get(pair[0]) ?? []).contains(pair[1]) })
+    })) }
+}
+
+/// Every address and every form that this person finds, starting at the dashboard of team 1.
+/// A list in another order or with a filter is the same address, but its relation tabs are not.
+priv fn explore(state: std.sync.Mutex<Runtime>, who: str) -> Vec<Offer> needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
+    let todo: Vec<Offer> = [Offer { url: "/admin/1", post: false }]
+    let known: Set<str> = Set.new()
+    let found: Vec<Offer> = []
+    while !todo.is_empty() {
+        let offer = todo.pop() ?? { break }
+        if !known.insert(if offer.post || offer.url.contains("relation=") { outline(offer) } else { path_of(offer) }) { continue }
+        found.push(offer.clone())
+        // The pages that only a form opens, such as the question before a bulk action.
+        if offer.post && !(offer.url.ends_with("/bulk") || offer.url.contains("/bulk/ask/") || offer.url.ends_with("/trash/delete")) { continue }
+        let query = if offer.post || offer.values.is_empty() { "" } else { "?${encoded(offer.values)}" }
+        let page = exchange(state, if offer.post { "POST" } else { "GET" }, "${offer.url.split("#")[0]}$query", who, if offer.post { encoded(offer.values) } else { "" })
+        for next in offers(page.body) { todo.push(next.clone()) }
+    }
+    found
+}
+
+test "a role reaches what was ticked and finds no button for anything else" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } { walk(0)? }
+}
+
+test "the other half of the roles reaches what was ticked" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } { walk(1)? }
+}
+
+// The administrator finds every address and every form of team 1. Each role then
+// sends the same requests, and walks through the panel itself: what it finds has
+// to work, and what should work has to be there to find.
+// Each half takes every second role, so that no test takes long.
+priv fn walk(half: u64) needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } fails { marrow.Error, std.sys.IoError } {
+    let state = teams_server()?
+    defer { let _ = state.into_inner() }
+    state.with { mut run =>
+        // A link without roles is there for everyone, wherever it leads.
+        run.app.panel.user_links = []
+        // Limits on single records have their own tests.
+        for r in mut run.app.panel.resources { r.policy = .None }
+    }
+    // One request for each address, and one for each form.
+    let all: Vec<Offer> = []
+    let sorts: Set<str> = Set.new()
+    for offer in explore(state, live_cookie(state, "acorn")) {
+        if sorts.insert(if offer.post { outline(offer) } else { path_of(offer) }) { all.push(offer.clone()) }
+    }
+    let problems = ""
+    for offer in all { if needed(offer).contains("unknown") { problems.push("unknown ${offer.url}\n") } }
+    // One role without any rights, and one for each right that there is to tick, with what it needs.
+    let everything: Map<str, Vec<str>> = []
+    let roles: Vec<StoredRole> = [StoredRole { name: "Nothing", base: "Viewer" }, StoredRole { name: "Reports", base: "Viewer", pages: ["reports"] }]
+    for r in state.with({ mut run => all_resources(run.app.panel) }) {
+        everything.insert(r.slug.clone(), grantable(r).map { ability => ability_key(ability) })
+        for ability in grantable(r) {
+            if r.slug == "teams" && !(ability is .Create | .Edit) { continue }
+            let keys: Vec<str> = ["list"]
+            if !(ability is .List | .Create) { keys.push("view") }
+            if !keys.contains(ability_key(ability)) { keys.push(ability_key(ability)) }
+            let granted = rights(r.slug, keys)
+            // A record can only be saved by someone who sees what it links to.
+            if ability is .Run(_) { for key in r.parents.keys_view() { granted.insert(r.parents.get(key) ?? "", ["list"]) } }
+            roles.push(StoredRole { name: "${r.slug} ${ability_key(ability)}", base: "Viewer", rights: granted.clone() })
+        }
+    }
+    roles.push(StoredRole { name: "Everything", base: "Viewer", rights: everything.clone(), pages: ["reports"] })
+    let first = state.with { mut run => std.json.encode(belongings(run.app, 1)?) }
+    let me = live_cookie(state, "editor")
+    for i in 0..roles.len() {
+        if i % 2 != half { continue }
+        let own = roles[i]
+        hand_over(state, 4, stored(state, own.name, own.base, own.rights, own.pages)?)?
+        let csrf = csrf_of(exchange(state, "GET", "/admin/1", me, "").body)
+        for offer in all {
+            let values = offer.values.clone()
+            for pair in mut values {
+                // An old revision stops every write after the check of the rights.
+                if pair.0 == "csrf" { pair.1 = csrf.clone() } else if pair.0 == "revision" || pair.0.starts_with("row_") { pair.1 = "99" }
+            }
+            let path = path_of(offer)
+            // An empty form creates nothing.
+            if path.ends_with("/create") || path.ends_with("/new") { values.retain { pair => pair.0 == "csrf" } }
+            let form = encoded(values)
+            let res = exchange(state, if offer.post { "POST" } else { "GET" }, if offer.post || form.is_empty() { path } else { "$path?$form" }, me, if offer.post { form.clone() } else { "" })
+            if res.status >= 500 || (res.status is 403 | 404) == expected(own, offer) { problems.push("${own.name}: ${offer.post} $path answered ${res.status}\n") }
+        }
+        let mine = explore(state, me)
+        let found: Set<str> = Set.new()
+        for offer in mine {
+            let _ = found.insert("${offer.post} ${path_of(offer)}")
+            if !expected(own, offer) { problems.push("${own.name}: offers ${outline(offer)}\n") }
+        }
+        for offer in all { if expected(own, offer) && !found.contains("${offer.post} ${path_of(offer)}") { problems.push("${own.name}: misses ${offer.post} ${path_of(offer)}\n") } }
+    }
+    assert problems == ""
+    assert roles.len() > 50 && all.len() > 200
+    assert state.with({ mut run => std.json.encode(belongings(run.app, 1)?) }) == first
+}

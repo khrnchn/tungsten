@@ -12,6 +12,8 @@ priv struct LiveStream {
     conn: http.ConnId
     session: u64
     team: u64 = 0
+    // What this person could do when the stream opened.
+    access: str = ""
 }
 
 /// The open pages that hear about changes. They only learn which resource
@@ -27,14 +29,15 @@ priv struct News {
     version: u64
     topics: Vec<str>
     opened: Option<http.ConnId>
-    ended: Vec<http.ConnId> = []
+    // With the reason, which the script tells the person.
+    ended: Vec<(http.ConnId, str)> = []
 }
 
 // GET /live, after the same checks as a page. Whoever may list a resource hears about it.
 priv fn open_stream(mut app: Application, s: Session, conn: http.ConnId) -> http.Response needs { http.SseHub } {
     let mine = app.live.streams.count { stream => stream.session == s.id }
     if mine >= STREAMS_PER_SESSION || app.live.streams.len() >= STREAMS { return http.Response.status(503) }
-    app.live.streams.push(LiveStream { conn, session: s.id, team: s.team })
+    app.live.streams.push(LiveStream { conn, session: s.id, team: s.team, access: access_of(s.account.role, s.own_role) })
     // While the lock is held, or a change right after this would reach nobody.
     let _ = http.SseHub.subscribe(conn, "notifications/${s.account.id}")
     if s.account.role == "Administrator" { let _ = http.SseHub.subscribe(conn, "users") }
@@ -47,26 +50,30 @@ priv fn open_stream(mut app: Application, s: Session, conn: http.ConnId) -> http
 /// What streams call the records of a resource that this person may hear about.
 pub fn Resource.topic(r: Resource, s: Session) -> str { if r.owned_by.is_empty() { r.slug.clone() } else { "${r.slug}@${s.team}" } }
 
-/// Collect what the current request changed. `check` also looks for streams whose session or membership is over.
+/// Collect what the current request changed. `check` also looks for streams whose session or membership is over, or whose person got other rights.
 priv fn take_news(mut app: Application, check: bool) -> News needs { std.sys.Clock, sql.Db } fails { marrow.Error } {
     let topics = std.mem.take(mut app.changed)
     topics.sort()
     topics.dedup()
     if !topics.is_empty() { app.live.version += 1 }
-    let ended: Vec<http.ConnId> = []
+    let ended: Vec<(http.ConnId, str)> = []
     if check && !app.live.streams.is_empty() {
         let now = std.time.wall_ns() / 1000000000
         let open: Map<u64,str> = []
+        let access = current_access(app.accounts)?
         for row in app.accounts.schema.query("panel_sessions").pick(["account"])
             .where_sql(sql"t.expires > $now and exists (select 1 from panel_accounts a where a.id = t.account and a.disabled = 0)").get()? {
             open.insert(row.id, row.values.get("account") ?? "")
         }
         let members: Set<str> = Set.new()
         for row in app.accounts.schema.query("panel_members").get()? { let _ = members.insert("${row.values.get("account") ?? ""}@${row.values.get("team") ?? ""}") }
-        let current = app.live.streams.filter { stream =>
-            open.contains(stream.session) && (stream.team == 0 || members.contains("${open.get(stream.session) ?? ""}@${stream.team}"))
+        let current: Vec<LiveStream> = []
+        for stream in app.live.streams {
+            let account = open.get(stream.session) ?? ""
+            if account.is_empty() || (stream.team > 0 && !members.contains("$account@${stream.team}")) { ended.push((stream.conn, "session")) }
+            else if access.lookup(std.num.parse_u64(account) ?? 0) != .Some(stream.access.clone()) { ended.push((stream.conn, "access")) }
+            else { current.push(stream.clone()) }
         }
-        for stream in app.live.streams { if !current.any({ other => other.conn == stream.conn }) { ended.push(stream.conn) } }
         app.live.streams = move current
     }
     News { version: app.live.version, topics, opened: .None, ended }
@@ -76,9 +83,9 @@ priv fn take_news(mut app: Application, check: bool) -> News needs { std.sys.Clo
 priv fn tell(news: News) needs { http.SseHub } {
     let id = "${news.version}"
     if news.opened is .Some(conn) { let _ = http.SseHub.push_to(conn, http.SseFrame { event: "ready", id: id.clone(), data: "" }) }
-    for conn in news.ended {
+    for (conn, reason) in news.ended {
         http.SseHub.unsubscribe_all(conn)
-        let _ = http.SseHub.push_to(conn, http.SseFrame { event: "ended", data: "session" })
+        let _ = http.SseHub.push_to(conn, http.SseFrame { event: "ended", data: reason.clone() })
         // The server closes a stream only for a full queue, so this fills it.
         let _ = http.SseHub.push_to(conn, http.SseFrame.data(std.text.repeat(".", STREAM_QUEUE)))
     }

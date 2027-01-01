@@ -1,0 +1,414 @@
+namespace filament
+
+// The journal with a role in code, pages for some and a link for editors, behind the real server.
+// Accounts 1, 2 and 3 are the administrator, the editor and the viewer.
+priv fn role_server() -> std.sync.Mutex<Runtime> needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    let state = server_fixture()?
+    state.with { mut run =>
+        run.app.panel.roles = ["Author"]
+        run.app.accounts.roles = ["Author"]
+        run.app.panel.pages = [Page { slug: "desk", title: "Desk", roles: ["Editor"], content: "<p>Desk</p>" }, Page { slug: "vault", title: "Vault", roles: ["Administrator"], content: "<p>Vault</p>" }, Page { slug: "lobby", title: "Lobby", content: "<p>Lobby</p>" }]
+        run.app.panel.links = [NavLink { label: "For editors", url: "/admin/desk", roles: ["Editor"] }]
+        run.app.assistant.config = provider_config("gemini")
+    }
+    state
+}
+
+priv fn role_row(state: std.sync.Mutex<Runtime>, id: u64) -> marrow.Record needs { sql.Db } fails { marrow.Error } {
+    state.with { mut run => run.app.accounts.schema.query("panel_roles").find(id)? ?? { fail marrow.Error.Conflict } }
+}
+
+/// A role straight in the table, whatever it holds. Returns what accounts store for it.
+priv fn stored(state: std.sync.Mutex<Runtime>, name: str, base: str, granted: Map<str, Vec<str>>, pages: Vec<str> = []) -> str needs { sql.Db } fails { marrow.Error } {
+    state.with { mut run =>
+        let row = run.app.accounts.schema.save("panel_roles", 0, 0, marrow.values([("name", name.clone()), ("base", base.clone()), ("rights", std.json.encode(granted)), ("pages", std.json.encode(pages))]))?
+        "#${row.id}"
+    }
+}
+
+/// Give this account a role without ending its sessions.
+priv fn hand_over(state: std.sync.Mutex<Runtime>, id: u64, role: str) needs { sql.Db } fails { marrow.Error } {
+    state.with { mut run =>
+        let row = run.app.accounts.schema.query("panel_accounts").find(id)? ?? { fail marrow.Error.Conflict }
+        row.values.insert("role", role.clone())
+        let _ = run.app.accounts.schema.save("panel_accounts", id, row.revision, row.values)?
+    }
+}
+
+test "an administrator makes, changes, gives and deletes a role" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = role_server()?
+        defer { let _ = state.into_inner() }
+        let admin = live_cookie(state, "administrator")
+        let blank = exchange(state, "GET", "/admin/users/roles/create", admin, "")
+        let csrf = csrf_of(blank.body)
+        assert blank.status == 200 && !blank.body.contains(" checked>") && blank.body.contains("href=\"/admin/users/roles\"")
+        // Every ability in plain words, and every action by its label.
+        for text in ["See the list", "Open records", "Delete", "Export", "See the history", "Publish now", "Withdraw", "Restrict", "Allowed on audit log", "Vault", "Desk", "It gives no rights.", "To save records that link to boards, this role must see the list of those too."] { assert blank.body.contains(text) }
+        assert !blank.body.contains("value=\"lobby\"")
+        assert !blank.body.contains("value=\"restore\"") && !blank.body.split("name=\"base\"")[1].split("</select>")[0].contains("Administrator")
+        // Ticking one thing ticks what it needs.
+        let made = exchange(state, "POST", "/admin/users/roles/create", admin, "csrf=$csrf&name=+Publisher+&base=Editor&can_posts.0=run%3Apublish&can_boards.1=create&pages.1=vault")
+        assert made.status == 303 && made.location == "/admin/users/roles/1"
+        let row = role_row(state, 1)?
+        let own = stored_role(row)
+        assert own.name == "Publisher" && own.base == "Editor" && own.pages == ["vault"].to_vec()
+        assert own.rights.get("posts")? == ["run:publish", "list", "view"].to_vec() && own.rights.get("boards")? == ["create", "list"].to_vec()
+        let shown = exchange(state, "GET", made.location, admin, "").body
+        assert shown.contains("Role created.") && shown.contains("Also allowed, because the rest needs it. Boards: see the list, Posts: see the list, Posts: open records.")
+        assert std.text.count(shown, " checked>") == 6
+        let users = exchange(state, "GET", "/admin/users/create", admin, "").body
+        assert users.contains("value=\"#1\">Publisher</option>") && users.contains("value=\"Author\">Author</option>")
+        let added = exchange(state, "POST", "/admin/users/create", admin, "csrf=$csrf&name=Pia&email=pia%40example.com&role=%231&password=temporary+words")
+        assert added.status == 303
+        assert exchange(state, "POST", "/admin/users/3/role", admin, "csrf=$csrf&role=%231").status == 303
+        for wrong in ["%232", "%2301", "%23", "Publisher", "publisher", "%231+", "Owner"] {
+            assert exchange(state, "POST", "/admin/users/3/role", admin, "csrf=$csrf&role=$wrong").status == 422
+            assert exchange(state, "POST", "/admin/users/create", admin, "csrf=$csrf&name=Q&email=q%40example.com&role=$wrong&password=temporary+words").status == 422
+        }
+        state.with { mut run =>
+            assert run.app.accounts.schema.query("panel_accounts").sort("id").values("role")? == ["Administrator", "Editor", "#1", "#1"].to_vec()
+            for wrong in ["#2", "#01", "Publisher"] { assert (try run.app.accounts.set_role(3, wrong)).is_err() }
+        }
+        let list = exchange(state, "GET", "/admin/users", admin, "").body
+        assert list.contains("Publisher") && !list.contains(">#1<")
+        assert exchange(state, "GET", "/admin/users?filter.role=%231", admin, "").body.contains("Pia")
+        // A name that another role has or had in code, whatever its case.
+        for name in ["", "+", "publisher", "EDITOR", "administrator", "author", "Two%0Alines", std.text.repeat("a", 61)] {
+            let form = if name == "publisher" { "/admin/users/roles/create" } else { "/admin/users/roles/1" }
+            let sent = exchange(state, "POST", form, admin, "csrf=$csrf&revision=${row.revision}&base=Viewer&name=$name")
+            assert sent.status == 422 && sent.body.contains("data-unsaved")
+        }
+        // Forged values.
+        for form in ["base=Administrator", "base=%231", "base=Owner", "base=", "base=Editor&can_posts.0=run%3Aerase", "base=Editor&can_posts.0=restore", "base=Editor&can_log.0=edit", "base=Editor&pages.0=lobby"] {
+            assert exchange(state, "POST", "/admin/users/roles/create", admin, "csrf=$csrf&name=Forged&$form").status == 422
+        }
+        assert exchange(state, "POST", "/admin/users/roles/create", admin, "name=Forged&base=Editor").status == 403
+        assert role_row(state, 1)?.revision == row.revision
+        for path in ["0", "01", "2", "x", "1/edit", "1/delete/x", "create/delete", "%231"] { assert exchange(state, "GET", "/admin/users/roles/$path", admin, "").status == 404 }
+        assert exchange(state, "POST", "/admin/users/roles", admin, "csrf=$csrf").status == 405
+        // Nobody can delete it while someone has it, also someone who cannot sign in.
+        let gone = "csrf=$csrf&revision=${row.revision}"
+        assert !exchange(state, "GET", "/admin/users/roles/1", admin, "").body.contains("roles/1/delete")
+        assert exchange(state, "GET", "/admin/users/roles/1/delete", admin, "").status == 409 && exchange(state, "POST", "/admin/users/roles/1/delete", admin, gone).status == 409
+        assert exchange(state, "POST", "/admin/users/4/role", admin, "csrf=$csrf&role=Viewer").status == 303
+        assert exchange(state, "POST", "/admin/users/3/disable", admin, "csrf=$csrf").status == 303
+        assert exchange(state, "POST", "/admin/users/roles/1/delete", admin, gone).status == 409
+        assert exchange(state, "POST", "/admin/users/3/role", admin, "csrf=$csrf&role=Editor").status == 303
+        assert exchange(state, "GET", "/admin/users/roles/1/delete", admin, "").body.contains("Delete Publisher?")
+        assert exchange(state, "POST", "/admin/users/roles/1/delete", admin, "csrf=$csrf&revision=9").status == 409
+        assert exchange(state, "POST", "/admin/users/roles/1/delete", admin, "revision=${row.revision}").status == 403
+        assert exchange(state, "POST", "/admin/users/roles/1/delete", admin, gone).location == "/admin/users/roles"
+        // The next role never gets the number of a deleted one.
+        assert exchange(state, "POST", "/admin/users/roles/create", admin, "csrf=$csrf&name=Publisher&base=Editor").location == "/admin/users/roles/2"
+    }
+}
+
+test "a new role can start with the rights of another one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = role_server()?
+        defer { let _ = state.into_inner() }
+        let admin = live_cookie(state, "administrator")
+        let _ = stored(state, "Desk", "Viewer", rights("posts", ["list", "view", "delete"]), ["desk"])?
+        // Administrator: 8 and 4 rights that exist on posts and boards, the log, and both pages. It is no base.
+        for (from, base, some, none) in [
+            ("Viewer", "Viewer", ["value=\"export\" data-option=\"5\" checked>"].to_vec(), ["value=\"edit\" data-option=\"3\" checked>", "value=\"desk\" data-option=\"0\" checked>"].to_vec()),
+            ("Editor", "Editor", ["value=\"run:publish\" data-option=\"7\" checked>", "value=\"desk\" data-option=\"0\" checked>"].to_vec(), ["value=\"run:draft\" data-option=\"8\" checked>", "value=\"vault\" data-option=\"1\" checked>"].to_vec()),
+            ("Administrator", "", ["value=\"run:draft\" data-option=\"8\" checked>", "value=\"vault\" data-option=\"1\" checked>", "value=\"history\" data-option=\"6\" checked>"].to_vec(), ["value=\"Viewer\" selected>"].to_vec()),
+            ("%231", "Viewer", ["value=\"delete\" data-option=\"4\" checked>", "value=\"desk\" data-option=\"0\" checked>"].to_vec(), ["value=\"export\" data-option=\"5\" checked>"].to_vec()),
+            ("Author", "Author", ["See the list"].to_vec(), [" checked>"].to_vec()),
+        ] {
+            let body = exchange(state, "GET", "/admin/users/roles/create?from=$from", admin, "").body
+            let form = body.split("method=\"post\" action=\"/admin/users/roles/create\"")[1].clone()
+            for text in some { assert form.contains(text) }
+            for text in none { assert !form.contains(text) }
+            if !base.is_empty() { assert form.contains("value=\"$base\" selected>") }
+        }
+        for from in ["Owner", "%239", "%23x", "%2301"] { assert !exchange(state, "GET", "/admin/users/roles/create?from=$from", admin, "").body.contains(" checked>") }
+    }
+}
+
+priv fn reached(state: std.sync.Mutex<Runtime>, me: str) -> Vec<u16> needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
+    let out: Vec<u16> = []
+    for path in ["boards", "posts", "users"] { out.push(exchange(state, "GET", "/admin/$path", me, "").status) }
+    out
+}
+
+test "accounts follow their role through a new name and a namesake in code" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = role_server()?
+        defer { let _ = state.into_inner() }
+        let admin = live_cookie(state, "administrator")
+        let csrf = csrf_of(exchange(state, "GET", "/admin", admin, "").body)
+        let role = stored(state, "Reader", "Viewer", rights("boards", ["list"]))?
+        hand_over(state, 3, role)?
+        let me = live_cookie(state, "viewer")
+        assert reached(state, me) == [200u16, 403, 403].to_vec()
+        assert exchange(state, "POST", "/admin/users/roles/1", admin, "csrf=$csrf&revision=1&name=Librarian&base=Viewer&can_boards.0=list").status == 303
+        assert reached(state, me) == [200u16, 403, 403].to_vec()
+        // The code gets roles with both names, which may do everything.
+        state.with { mut run =>
+            run.app.panel.roles = ["Author", "Reader", "Librarian"]
+            run.app.accounts.roles = run.app.panel.roles.clone()
+            for r in mut run.app.panel.resources { r.policy = .Some(policy().allow_all("Administrator").allow_all("Reader").allow_all("Librarian")) }
+        }
+        assert reached(state, me) == [200u16, 403, 403].to_vec()
+        let choices = exchange(state, "GET", "/admin/users/3", admin, "").body
+        assert choices.contains("value=\"Librarian\">Librarian</option>") && choices.contains("value=\"#1\" selected>Librarian (made in the panel)</option>")
+        state.with { mut run => assert run.app.accounts.find("viewer@example.com")?.get()?.role == "#1" }
+    }
+}
+
+test "without its role an account may do nothing at all" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = role_server()?
+        defer { let _ = state.into_inner() }
+        let admin = live_cookie(state, "administrator")
+        let role = stored(state, "Reader", "Author", rights("boards", ["list"]))?
+        let raised = stored(state, "Raised", "Administrator", rights("boards", ["list"]))?
+        let me = live_cookie(state, "viewer")
+        let csrf = csrf_of(exchange(state, "GET", "/admin", me, "").body)
+        for lost in ["#9", "#", "#x", "#01", "# 1", "", "Owner", "viewer", "Viewer ", raised.clone(), role.clone()] {
+            hand_over(state, 3, lost)?
+            // The last one is a role whose base leaves the code.
+            if lost == role {
+                assert exchange(state, "GET", "/admin/boards", me, "").status == 200
+                state.with { mut run =>
+                    run.app.panel.roles = []
+                    run.app.accounts.roles = []
+                }
+            }
+            for path in ["/admin", "/admin/posts", "/admin/lobby", "/admin/profile", "/admin/notifications", "/admin/assistant", "/admin/users", "/admin/users/roles", "/admin/password", "/admin/nothing", "/admin/search?q=a"] {
+                let seen = exchange(state, "GET", path, me, "")
+                assert seen.status == 403 && seen.body.contains("<h1") && seen.body.contains("No access") && !seen.body.contains("/admin")
+            }
+            for path in ["/admin/posts/create", "/admin/profile", "/admin/profile/password", "/admin/theme", "/admin/assistant", "/admin/users/3/role"] { assert exchange(state, "POST", path, me, "csrf=$csrf&title=New&role=Administrator").status == 403 }
+            assert exchange(state, "GET", "/live", me, "").status == 204
+        }
+        // The people who can help see what is wrong.
+        assert exchange(state, "GET", "/admin/users", admin, "").status == 200
+        assert exchange(state, "GET", "/admin/users/roles/1", admin, "").body.contains("no longer exists, so this role may do nothing")
+        hand_over(state, 3, "#9")?
+        assert exchange(state, "GET", "/admin/users", admin, "").body.contains("Missing role")
+        assert exchange(state, "POST", "/logout", me, "csrf=$csrf").location == "/login"
+    }
+}
+
+test "no stored role reaches what belongs to administrators" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory, http.SseHub.Memory(http.SseHubConfig {}) } {
+        let state = role_server()?
+        defer { let _ = state.into_inner() }
+        let all: Map<str, Vec<str>> = []
+        let keys: Vec<str> = ["list", "view", "create", "edit", "delete", "restore", "purge", "export", "history", "run:publish", "run:draft", "run:restrict"]
+        for slug in ["posts", "boards", "log", "users", "roles", "panel_accounts", "panel_roles"] { all.insert(slug.clone(), keys.clone()) }
+        let role = stored(state, "Administrator", "Editor", all, ["users", "roles", "vault", "desk"])?
+        hand_over(state, 3, role)?
+        let me = live_cookie(state, "viewer")
+        let home = exchange(state, "GET", "/admin", me, "").body
+        let csrf = csrf_of(home)
+        assert !home.contains("/admin/users") && home.contains("/admin/vault") && home.contains("For editors")
+        for path in ["", "/create", "/1", "/roles", "/roles/create", "/roles/1", "/roles/1/delete", "/roles/create?from=Administrator"] { assert exchange(state, "GET", "/admin/users$path", me, "").status == 403 }
+        for path in ["/create", "/3/role", "/1/disable", "/1/password", "/roles/create", "/roles/1", "/roles/1/delete"] {
+            assert exchange(state, "POST", "/admin/users$path", me, "csrf=$csrf&revision=1&role=Administrator&name=Mine&base=Editor").status == 403
+        }
+        // The log is for administrators and read only for them, and that is the ceiling.
+        assert exchange(state, "GET", "/admin/log/1", me, "").status == 200 && exchange(state, "GET", "/admin/log/1/edit", me, "").status == 403
+        assert exchange(state, "POST", "/admin/log/create", me, "csrf=$csrf&name=x").status == 403
+        // Records outside the scope stay out of reach.
+        assert exchange(state, "GET", "/admin/posts/2", me, "").status == 404 && !exchange(state, "GET", "/admin/posts", me, "").body.contains("Secret")
+        assert live_call(state, "/live", me).status == 200
+        let hears = http.SseHub.drain_pending().len()
+        assert hears == 1 && http.SseHub.subscriber_count("users") == 0 && http.SseHub.subscriber_count("log") == 1
+    }
+}
+
+test "nothing links to records that a role cannot open" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = role_server()?
+        defer { let _ = state.into_inner() }
+        state.with { mut run => run.app.panel.widgets = [latest("boards", "Latest boards", "name")] }
+        for (keys, opens) in [(["list", "create"].to_vec(), false), (["list", "create", "view"].to_vec(), true)] {
+            hand_over(state, 3, stored(state, "Clerk ${keys.len()}", "Viewer", rights("boards", keys))?)?
+            let me = live_cookie(state, "viewer")
+            let csrf = csrf_of(exchange(state, "GET", "/admin", me, "").body)
+            for path in ["/admin", "/admin/boards", "/admin/search?q=town"] {
+                let page = exchange(state, "GET", path, me, "").body
+                assert page.contains("Town Hall") && page.contains("/admin/boards/1\"") == opens
+            }
+            let made = exchange(state, "POST", "/admin/boards/create", me, "csrf=$csrf&name=New&team=Open").location
+            assert made.starts_with("/admin/boards/") == opens && exchange(state, "GET", made, me, "").status == 200
+        }
+    }
+}
+
+test "the last administrator stays one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = role_server()?
+        defer { let _ = state.into_inner() }
+        let admin = live_cookie(state, "administrator")
+        let csrf = csrf_of(exchange(state, "GET", "/admin", admin, "").body)
+        // A role with this name and all rights is still no administrator.
+        let role = stored(state, "Administrator", "Editor", rights("posts", ["list", "view", "edit"]))?
+        hand_over(state, 2, role)?
+        for form in ["role=%231", "role=Author", "role=Viewer"] { assert exchange(state, "POST", "/admin/users/1/role", admin, "csrf=$csrf&$form").status == 422 }
+        assert exchange(state, "POST", "/admin/users/1/disable", admin, "csrf=$csrf").status == 422
+        state.with { mut run => assert (try run.app.accounts.set_role(1, "#1")).is_err() && (try run.app.accounts.set_disabled(1, true)).is_err() }
+        assert exchange(state, "POST", "/admin/users/3/role", admin, "csrf=$csrf&role=Administrator").status == 303
+        assert exchange(state, "POST", "/admin/users/1/role", admin, "csrf=$csrf&role=%231").status == 303
+        assert exchange(state, "GET", "/admin/users", live_cookie(state, "administrator"), "").status == 403
+    }
+}
+
+test "of two administrators who edit a role at once the second sees a conflict" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = role_server()?
+        defer { let _ = state.into_inner() }
+        let _ = stored(state, "Reader", "Viewer", rights("boards", ["list"]))?
+        hand_over(state, 2, "Administrator")?
+        let first = live_cookie(state, "administrator")
+        let second = live_cookie(state, "editor")
+        let form = "revision=1&base=Viewer&can_posts.0=list"
+        assert exchange(state, "POST", "/admin/users/roles/1", first, "csrf=${csrf_of(exchange(state, "GET", "/admin", first, "").body)}&name=First&$form").status == 303
+        let late = exchange(state, "POST", "/admin/users/roles/1", second, "csrf=${csrf_of(exchange(state, "GET", "/admin", second, "").body)}&name=Second&$form")
+        assert late.status == 409 && late.body.contains("changed")
+        assert exchange(state, "POST", "/admin/users/roles/1", first, "csrf=${csrf_of(exchange(state, "GET", "/admin", first, "").body)}&name=Third&base=Viewer").status == 409
+        assert stored_role(role_row(state, 1)?).name == "First"
+    }
+}
+
+/// Leave a question and a description of records waiting for the provider.
+priv fn ask_both(state: std.sync.Mutex<Runtime>, me: str, csrf: str) needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
+    assert exchange(state, "POST", "/admin/assistant", me, "csrf=$csrf&do=ask&text=Count+the+posts").status is 200 | 303
+    assert exchange(state, "POST", "/admin/posts/ask", me, "csrf=$csrf&text=the+drafts").status == 303
+    state.with { mut run =>
+        assert run.app.assistant.conversations.len() == 1
+        assert run.app.assistant.sentences.len() == 1
+    }
+}
+
+test "other rights count from the next request, and nothing open outlives them" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory, http.SseHub.Memory(http.SseHubConfig {}) } {
+        let state = role_server()?
+        defer { let _ = state.into_inner() }
+        let admin = live_cookie(state, "administrator")
+        let csrf = csrf_of(exchange(state, "GET", "/admin", admin, "").body)
+        let role = stored(state, "Reader", "Viewer", rights("posts", ["list", "view"]))?
+        hand_over(state, 3, role)?
+        let me = live_cookie(state, "viewer")
+        let mine = csrf_of(exchange(state, "GET", "/admin", me, "").body)
+        let other = live_cookie(state, "editor")
+        assert live_call(state, "/live", me).status == 200 && live_call(state, "/live", other).status == 200 && told() == "ready: ready:"
+        ask_both(state, me, mine)
+        // A new name changes nothing for anyone.
+        assert live_call(state, "/admin/users/roles/1", admin, "csrf=$csrf&revision=1&name=Guest&base=Viewer&can_posts.0=list&can_posts.1=view").status == 303
+        assert !told().contains("ended")
+        state.with { mut run => assert run.app.assistant.conversations.len() == 1 && run.app.assistant.sentences.len() == 1 && run.app.live.streams.len() == 2 }
+        // Other rights, another base and another page each end everything of this person, and nothing of others.
+        for (form, status) in [("base=Viewer&can_posts.0=list", 404u16), ("base=Editor&can_posts.0=list", 404), ("base=Editor&can_posts.0=list&pages.0=desk", 404), ("base=Editor&can_boards.0=list", 403)] {
+            let revision = role_row(state, 1)?.revision
+            assert live_call(state, "/admin/users/roles/1", admin, "csrf=$csrf&revision=$revision&name=Guest&$form").status == 303
+            assert told().contains("ended:access full")
+            state.with { mut run => assert run.app.assistant.conversations.is_empty() && run.app.assistant.sentences.is_empty() && run.app.live.streams.len() == 1 }
+            // The same with only one of the two waiting.
+            if form == "base=Viewer&can_posts.0=list" {
+                for (at, path, sent) in [(1u64, "/admin/assistant", "do=ask&text=Count"), (2, "/admin/posts/ask", "text=drafts")] {
+                    assert exchange(state, "POST", path, me, "csrf=$mine&$sent").status is 200 | 303
+                    state.with { mut run => assert run.app.assistant.conversations.len() + run.app.assistant.sentences.len() == 1 }
+                    let revision = role_row(state, 1)?.revision
+                    assert exchange(state, "POST", "/admin/users/roles/1", admin, "csrf=$csrf&revision=$revision&name=Guest&$form&can_boards.$at=${if at == 1 { "view" } else { "create" }}").status == 303
+                    state.with { mut run => assert run.app.assistant.conversations.is_empty() && run.app.assistant.sentences.is_empty() }
+                }
+            }
+            // The session itself goes on.
+            assert exchange(state, "GET", "/admin/posts/1", me, "").status == status && exchange(state, "GET", "/admin", me, "").status == 200
+            if form.contains("can_boards") { continue }
+            assert live_call(state, "/live", me).status == 200 && told() == "ready:"
+            ask_both(state, me, mine)
+        }
+        assert exchange(state, "GET", "/admin/posts", me, "").status == 403 && exchange(state, "GET", "/admin/boards", me, "").status == 200
+    }
+}
+
+test "roles of other teams are read only, and nobody learns who has them" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        // Accounts: 1 acorn, 2 zebra, 3 both, 4 editor in team 1, 5 in no team, 6 viewer in team 2.
+        let roles: Vec<str> = []
+        for name in ["Free", "Near", "Far", "Loose"] { roles.push(stored(state, name, "Viewer", rights("projects", ["list"]))?) }
+        hand_over(state, 4, roles[1])?
+        hand_over(state, 6, roles[2])?
+        hand_over(state, 5, roles[3])?
+        let acorn = live_cookie(state, "acorn")
+        let both = live_cookie(state, "both")
+        let csrf = csrf_of(exchange(state, "GET", "/admin/1", acorn, "").body)
+        let theirs = csrf_of(exchange(state, "GET", "/admin/1", both, "").body)
+        let list = exchange(state, "GET", "/admin/1/users/roles", acorn, "").body
+        for name in ["Free", "Near", "Far", "Loose"] { assert list.contains(name) }
+        let far = exchange(state, "GET", "/admin/1/users/roles/3", acorn, "")
+        assert far.status == 200 && far.body.contains("also used outside your teams") && far.body.contains("value=\"Far\"") && far.body.contains("create?from=%233")
+        assert !far.body.contains("Save changes") && !far.body.contains("roles/3/delete") && !std.text.lower(far.body).contains("zebra")
+        for path in ["/3", "/3/delete"] { assert exchange(state, "POST", "/admin/1/users/roles$path", acorn, "csrf=$csrf&revision=1&name=Mine&base=Editor").status == 403 }
+        assert exchange(state, "GET", "/admin/1/users/roles/3/delete", acorn, "").status == 403
+        // The answer is the same for an old revision, which would tell whether someone changed it.
+        assert exchange(state, "POST", "/admin/1/users/roles/3", acorn, "csrf=$csrf&revision=7&name=Mine&base=Editor").status == 403
+        // Another holder elsewhere changes nothing that this administrator can see.
+        hand_over(state, 2, roles[2])?
+        let again = exchange(state, "GET", "/admin/1/users/roles/3", acorn, "").body
+        assert again == far.body
+        hand_over(state, 2, "Administrator")?
+        for (id, name) in [(1u64, "Free"), (2, "Near"), (4, "Loose")] { assert exchange(state, "POST", "/admin/1/users/roles/$id", acorn, "csrf=$csrf&revision=1&name=$name+2&base=Viewer").status == 303 }
+        assert exchange(state, "POST", "/admin/1/users/roles/3", both, "csrf=$theirs&revision=1&name=Far+2&base=Viewer").status == 303
+        // Someone in both teams has it: neither administrator of one team may change it.
+        hand_over(state, 6, "Viewer")?
+        hand_over(state, 4, roles[2])?
+        assert exchange(state, "GET", "/admin/1/users/roles/3", acorn, "").body.contains("Save changes")
+        state.with { mut run => run.app.accounts.join(4, 2)? }
+        assert !exchange(state, "GET", "/admin/1/users/roles/3", acorn, "").body.contains("Save changes")
+        // A disabled person counts as well.
+        state.with { mut run => run.app.accounts.set_disabled(4, true)? }
+        assert exchange(state, "POST", "/admin/1/users/roles/3", acorn, "csrf=$csrf&revision=2&name=Mine&base=Editor").status == 403
+    }
+}
+
+test "a role can create teams and edit its own, and nothing else with them" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = teams_server()?
+        defer { let _ = state.into_inner() }
+        let acorn = live_cookie(state, "acorn")
+        let csrf = csrf_of(exchange(state, "GET", "/admin/1", acorn, "").body)
+        let form = exchange(state, "GET", "/admin/1/users/roles/create", acorn, "").body
+        let section = form.split("name=\"can_teams.")
+        assert section.len() == 3 && section[1].starts_with("0\" value=\"create\"") && section[2].starts_with("1\" value=\"edit\"")
+        assert exchange(state, "POST", "/admin/1/users/roles/create", acorn, "csrf=$csrf&name=Founder&base=Viewer&can_teams.0=delete").status == 422
+        let me = live_cookie(state, "editor")
+        let mine = csrf_of(exchange(state, "GET", "/admin/1", me, "").body)
+        for (tick, create, edit) in [("", false, false), ("&can_teams.0=create", true, false), ("&can_teams.1=edit", false, true)] {
+            let made = exchange(state, "POST", "/admin/1/users/roles/create", acorn, "csrf=$csrf&name=Founder+${tick.len()}$create&base=Viewer$tick")
+            assert made.status == 303 && !exchange(state, "GET", made.location, acorn, "").body.contains("Also allowed")
+            hand_over(state, 4, "#${made.location.split("/")[5]}")?
+            let home = exchange(state, "GET", "/admin/1", me, "").body
+            assert home.contains("href=\"/admin/new\"") == create && home.contains("href=\"/admin/1/profile\"") == edit
+            assert exchange(state, "GET", "/admin/new", me, "").status == (if create { 200u16 } else { 404 })
+            assert exchange(state, "POST", "/admin/1/profile", me, "csrf=$mine&revision=1&name=Oak").status == (if edit { 303u16 } else { 403 })
+            assert exchange(state, "GET", "/admin/1/teams", me, "").status == 404
+        }
+    }
+}
+
+test "a form with a checkbox for everything still saves" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = role_server()?
+        defer { let _ = state.into_inner() }
+        state.with { mut run =>
+            for i in 0u64..60 { run.app.panel.resources.push(Resource { slug: "extra$i", singular: "extra", plural: "Extra $i", title: "name", fields: [field("name", "Name", "text")], columns: [] }) }
+        }
+        let admin = live_cookie(state, "administrator")
+        let csrf = csrf_of(exchange(state, "GET", "/admin", admin, "").body)
+        let form = "csrf=$csrf&name=All&base=Editor"
+        for i in 0u64..60 { for (at, key) in [(0u64, "list"), (1, "view"), (2, "create"), (3, "edit"), (4, "delete")] { form.push("&can_extra$i.$at=$key") } }
+        assert exchange(state, "POST", "/admin/users/roles/create", admin, form).status == 303
+        assert stored_role(role_row(state, 1)?).rights.len() == 60
+        assert exchange(state, "POST", "/admin/posts/create", admin, form).status == 413
+    }
+}

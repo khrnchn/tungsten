@@ -1,0 +1,187 @@
+namespace filament
+
+priv fn ability_label(r: Resource, ability: Ability) -> str {
+    match ability {
+        .List => "See the list", .View => "Open records", .Create => "Create", .Edit => "Edit",
+        .Delete => if r.soft_delete { "Move to the trash" } else { "Delete" },
+        .Restore => "Restore from the trash", .Purge => "Delete from the trash for good", .Export => "Export", .History => "See the history",
+        .Run(name) => if r.actions.find({ a => a.name == name }) is .Some(a) { a.label.clone() } else { name.clone() },
+    }
+}
+
+/// Every role that an account can have, as (value, label): those in code, then those made in the panel.
+priv fn role_choices(app: Application) -> Vec<(str, str)> needs { sql.Db } fails { marrow.Error } {
+    let out: Vec<(str, str)> = [("Administrator", "Administrator"), ("Editor", "Editor"), ("Viewer", "Viewer")]
+    for role in app.panel.roles { out.push((role.clone(), role.clone())) }
+    let coded = out.len()
+    for row in app.accounts.schema.query("panel_roles").sort("name").get()? {
+        let name = stored_role(row).name
+        // The code may have got a role of this name since.
+        let twin = out[0..coded].any { choice => std.text.lower(choice.0) == std.text.lower(name) }
+        out.push(("#${row.id}", if twin { "$name (made in the panel)" } else { name.clone() }))
+    }
+    out
+}
+
+/// A field for the name, one for the base, and a list of checkboxes for each resource and for the pages.
+priv fn role_fields(app: Application) -> Vec<Field> {
+    let bases: Vec<str> = ["Editor", "Viewer"]
+    for role in app.panel.roles { bases.push(role.clone()) }
+    let fields: Vec<Field> = [
+        field("name", "Name", "text").required().limit(60).section("Role"),
+        field("base", "Based on", "select").options(bases).required()
+            .hint("It gives no rights. It decides which records and links this role gets to see, and what it may change in them."),
+    ]
+    for r in all_resources(app.panel) {
+        let keys: Vec<str> = []
+        let labels: Vec<str> = []
+        let team = app.panel.resource(r.slug).is_none()
+        for ability in grantable(r) {
+            // A team has no list and no page of its own, and nothing can delete it.
+            if team && !(ability is .Create | .Edit) { continue }
+            keys.push(ability_key(ability))
+            labels.push(ability_label(r, ability))
+        }
+        if keys.is_empty() { continue }
+        let linked: Vec<str> = []
+        for key in r.parents.keys_view() {
+            if app.panel.resource(r.parents.get(key) ?? "") is .Some(parent) && !linked.contains(std.text.lower(parent.plural)) { linked.push(std.text.lower(parent.plural)) }
+        }
+        let about = if linked.is_empty() { "" } else { "To save records that link to ${std.text.join(linked, " or ")}, this role must see the list of those too." }
+        fields.push(field("can_${r.slug}", "Allowed on ${std.text.lower(r.plural)}", "checkboxes").options(keys).option_labels(labels).repeat_grid(3).hint(about).section(r.plural).full())
+    }
+    let pages: Vec<str> = []
+    let titles: Vec<str> = []
+    for p in app.panel.pages {
+        if p.roles.is_empty() { continue }
+        pages.push(p.slug.clone())
+        titles.push(p.title.clone())
+    }
+    if !pages.is_empty() { fields.push(field("pages", "Allowed pages", "checkboxes").options(pages).option_labels(titles).repeat_grid(3).section("Pages").full()) }
+    fields
+}
+
+/// What the form shows for a role: all that the gate lets someone with it do.
+priv fn role_input(app: Application, role: str, own: Option<StoredRole>) -> Map<str, str> {
+    let out: Map<str, str> = []
+    if own is .Some(r) { out.insert("base", r.base.clone()) } else if role != "Administrator" { out.insert("base", role.clone()) }
+    let s = Session { account: Account { id: 0, name: "", email: "", role: role.clone() }, own_role: own.clone(), csrf: "" }
+    for r in all_resources(app.panel) {
+        let keys: Vec<str> = []
+        for ability in grantable(r) { if r.offers(s, ability) { keys.push(ability_key(ability)) } }
+        out.insert("can_${r.slug}", std.json.encode(keys))
+    }
+    let pages: Vec<str> = []
+    for p in app.panel.pages { if !p.roles.is_empty() && page_allowed(p, s) { pages.push(p.slug.clone()) } }
+    out.insert("pages", std.json.encode(pages))
+    out
+}
+
+/// The list of roles, and the page to create, change or delete one. Only `users` calls this, for an administrator.
+priv fn roles_page(mut app: Application, s: Session, parts: Vec<str>, post: bool, params: Map<str, str>)
+    -> http.Response needs { sql.Db } fails { marrow.Error } {
+    let home = "${root(s)}/users/roles"
+    let roles = app.accounts.schema.query("panel_roles")
+    let fields = role_fields(app)
+    if parts.len() == 4 {
+        if post { return http.Response.status(405) }
+        let columns: Vec<Column> = [column("name", "Name").searchable().sortable(), column("base", "Based on").badge().filterable().sortable()]
+        let list = render_table(roles, columns, params, home, s.csrf, TableAccess { singular: "role", plural: "roles" }, [fields[1].clone()])?
+        return page(200, shell(app.panel, s, "users/roles", "Roles", "<a class=\"${btn("primary")}\" href=\"$home/create\">New role</a>", list))
+    }
+    let creating = parts[4] == "create"
+    let id = std.num.parse_u64(parts[4]) ?? 0
+    let act = parts.get_cloned(5) ?? ""
+    if parts.len() > 6 || (!creating && (id == 0 || parts[4] != "$id")) || !(act.is_empty() || (act == "delete" && !creating)) { return http.Response.status(404) }
+    let row = marrow.Record { id: 0, revision: 0, values: [] }
+    if !creating { row = roles.find(id)? ?? { return problem(app.panel, s, 404, "Role unavailable.") } }
+    let held = app.accounts.schema.query("panel_accounts").with_trashed().filter("role", "#$id")
+    // A role counts in every team, so changing it also takes an administrator of everybody who has it.
+    let mine: Vec<sql.Query> = [sql"0"]
+    for t in s.teams { mine.push(sql"${t.id}") }
+    let beyond = app.panel.tenancy.is_some()
+        && held.clone().where_sql(sql"t.id in (select account from panel_members where team not in (${sql.join_queries(mine, ", ")}))").count()? > 0
+    if beyond && (post || !act.is_empty()) { return denied(app.panel, s) }
+    let used = held.count()? > 0
+    if post && !creating && sent_revision(params) != row.revision { return failed_write(app.panel, s, .Conflict) }
+    let name = row.values.get("name") ?? ""
+    if act == "delete" {
+        if used { return problem(app.panel, s, 409, "Someone still has this role. Give everyone another one first, also those whose account is disabled.") }
+        if post {
+            app.accounts.schema.delete("panel_roles", [row])?
+            app.outbox.push(Notification { title: "Role deleted.", body: name, url: home.clone() })
+            return redirect(home)
+        }
+        return page(200, shell(app.panel, s, "users/roles", "Delete role", "", modal(Modal {
+            target: "$home/$id/delete", cancel: "$home/$id", heading: "Delete $name?", inputs: "${hidden("csrf", s.csrf)}${hidden("revision", "${row.revision}")}",
+            description: "Nobody has this role.", submit: "Delete", danger: true, symbol: "trash",
+        })))
+    }
+
+    let errors: Map<str, str> = []
+    let input: Map<str, str> = []
+    let choices = role_choices(app)?
+    let from = params.get("from") ?? ""
+    if !creating {
+        input = role_input(app, "#$id", .Some(stored_role(row)))
+        input.insert("name", name.clone())
+    } else if !post && choices.any({ choice => choice.0 == from }) {
+        let source = if from.starts_with("#") { roles.find(std.num.parse_u64(from[1..]) ?? 0)? } else { Option<marrow.Record>.None }
+        input = role_input(app, from, if source is .Some(found) { .Some(stored_role(found)) } else { .None })
+    }
+    if post {
+        input = form_input(fields, params, "")
+        errors = validate(fields, input)
+        let wanted = (input.get("name") ?? "").trim()
+        if wanted.contains("\n") || wanted.contains("\r") { errors.insert("name", "Use one line.") }
+        let taken: Vec<str> = ["Administrator", "Editor", "Viewer"]
+        for role in app.panel.roles { taken.push(role.clone()) }
+        for other in roles.get()? { if other.id != id { taken.push(other.values.get("name") ?? "") } }
+        if taken.any({ other => std.text.lower(other) == std.text.lower(wanted) }) { errors.insert("name", "Another role already has this name.") }
+        if errors.is_empty() {
+            let rights: Map<str, Vec<str>> = []
+            let added: Vec<str> = []
+            for r in all_resources(app.panel) {
+                let keys = list_of(input.get("can_${r.slug}") ?? "")
+                if keys.is_empty() { continue }
+                let needed: Vec<Ability> = [.List]
+                if keys.any({ key => key != "list" && key != "create" }) { needed.push(.View) }
+                for ability in needed {
+                    if keys.contains(ability_key(ability)) { continue }
+                    keys.push(ability_key(ability))
+                    if app.panel.resource(r.slug).is_some() { added.push("${r.plural}: ${std.text.lower(ability_label(r, ability))}") }
+                }
+                rights.insert(r.slug.clone(), keys)
+            }
+            let saved = app.accounts.schema.save("panel_roles", row.id, row.revision, marrow.values([
+                ("name", wanted.clone()), ("base", input.get("base") ?? ""), ("rights", std.json.encode(rights)), ("pages", input.get("pages") ?? ""),
+            ]))?
+            let more = if added.is_empty() { wanted.clone() } else { "Also allowed, because the rest needs it. ${std.text.join(added, ", ")}." }
+            app.outbox.push(Notification { title: if creating { "Role created." } else { "Role saved." }, body: more, url: "$home/${saved.id}" })
+            return redirect("$home/${saved.id}")
+        }
+    }
+    let body = ""
+    if beyond {
+        for f in mut fields { f.locked = true }
+        body.push("<div class=\"fi-callout fi-color fi-color-info\">${icon("info", "lg", "fi-color fi-color-info fi-callout-icon")}<div class=\"fi-callout-main\"><div class=\"fi-callout-text\"><p class=\"fi-callout-description\">This role is also used outside your teams, so you cannot change it here. You can copy it.</p></div></div></div>")
+    } else if used {
+        fields[0].about = "Someone has this role, so it cannot be deleted."
+    }
+    if !creating && !post && !known_roles([input.get("base") ?? ""], app.panel.roles) {
+        errors.insert("base", "The role it was based on no longer exists, so this role may do nothing. Choose another one.")
+    }
+    if creating && !post {
+        let source = field("from", "Copy the rights of", "select").options(choices.map { choice => choice.0.clone() }).option_labels(choices.map { choice => choice.1.clone() })
+        let chosen: Map<str, str> = []
+        chosen.insert("from", from)
+        body.push("<form class=\"fi-sc-form\" method=\"get\" action=\"$home/create\">${render_fields([source], chosen, [])}<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\"><button class=\"${btn("gray")}\">Copy rights</button></div></div></form>")
+    }
+    let (action, submit) = if creating { ("$home/create", "Create") } else { ("$home/$id", "Save changes") }
+    let form = "<form class=\"fi-sc-form\" data-record-form${if errors.is_empty() { "" } else { " data-unsaved" }} novalidate autocomplete=\"off\" method=\"post\" action=\"$action\">${hidden("csrf", s.csrf)}${hidden("revision", "${row.revision}")}${render_fields(fields, input, errors)}"
+    form.push("<div class=\"fi-sc-actions\"><div class=\"fi-ac fi-align-start\">${if beyond { "" } else { "<button class=\"${btn("primary")}\">$submit</button>" }}<a class=\"${btn("gray")}\" href=\"$home\">${if beyond { "Back to roles" } else { "Cancel" }}</a></div></div></form>")
+    body.push(form)
+    let tools = if creating { "" } else { "<a class=\"${btn("gray")}\" href=\"$home/create?from=%23$id\">Copy</a>" }
+    if !creating && !used { tools.push("<a class=\"${btn("danger")}\" href=\"$home/$id/delete\" data-modal>Delete</a>") }
+    page(if post { 422 } else { 200 }, shell(app.panel, s, "users/roles", if creating { "Create role" } else { name.clone() }, tools, "<div $STACK>$body</div>"))
+}

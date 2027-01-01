@@ -43,7 +43,8 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
             if matches.rows.is_empty() { continue }
             groups.push("<li class=\"fi-global-search-result-group\"><h3 class=\"fi-global-search-result-group-header\">${esc(r.plural)}</h3><ul class=\"fi-global-search-result-group-results\">")
             for row in matches.rows {
-                groups.push("<li class=\"fi-global-search-result\"><a href=\"${r.base(s)}/${row.id}\" class=\"fi-global-search-result-link\"><h4 class=\"fi-global-search-result-heading\">${esc(record_title(r,row))}</h4></a></li>")
+                let (open, close) = if r.offers(s, .View) { ("<a href=\"${r.base(s)}/${row.id}\" class=\"fi-global-search-result-link\">", "</a>") } else { ("<div class=\"fi-global-search-result-link\">", "</div>") }
+                groups.push("<li class=\"fi-global-search-result\">$open<h4 class=\"fi-global-search-result-heading\">${esc(record_title(r,row))}</h4>$close</li>")
             }
             if matches.total > matches.rows.len() {
                 let url = "${r.base(s)}?"

@@ -7,7 +7,7 @@ const SENTENCE_OPTIONS: u64 = 60
 // A description of records that waits to become the filters of a list.
 priv struct Sentence {
     account: u64
-    role: str
+    access: str
     slug: str
     text: str
     // The list it was written on, as the query of its address.
@@ -48,11 +48,11 @@ priv fn sentence_page(mut a: Assistant, app: Application, r: Resource, s: Sessio
             let oldest = a.sentences.keys()[0]
             let _ = a.sentences.shift_remove(oldest)
         }
-        a.sentences.insert((s.id, s.team), Sentence { account: s.account.id, role: s.account.role.clone(), slug: r.slug.clone(), text, view, run: a.last_id, deadline: now + SENTENCE_TIME })
+        a.sentences.insert((s.id, s.team), Sentence { account: s.account.id, access: access_of(s.account.role, s.own_role), slug: r.slug.clone(), text, view, run: a.last_id, deadline: now + SENTENCE_TIME })
         return redirect("${r.base(s)}/ask")
     }
     let .Some(asked) = a.sentences.remove((s.id, s.team)) else { return redirect(r.base(s)) }
-    if asked.account != s.account.id || asked.role != s.account.role || asked.slug != r.slug { return redirect(r.base(s)) }
+    if asked.account != s.account.id || asked.access != access_of(s.account.role, s.own_role) || asked.slug != r.slug { return redirect(r.base(s)) }
     let reply = asked.reply.clone() ?? {
         if now <= asked.deadline {
             a.sentences.insert((s.id, s.team), asked.clone())

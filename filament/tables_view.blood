@@ -202,12 +202,12 @@ priv fn table_header(cols: Vec<Column>, page: TableSelection, base: str, selecta
 }
 
 priv fn table_row(
-    cols: Vec<Column>, row: marrow.Record, base: str, writable: bool, selectable: bool,
+    cols: Vec<Column>, row: marrow.Record, base: str, viewable: bool, writable: bool, selectable: bool,
     menu: str, edit: bool, fields: Vec<Field>, hidden_inputs: str, mut forms: str,
 ) -> str {
     let path = "${esc(base)}/${row.id}"
     let target = if edit && writable { "$path/edit" } else { path.clone() }
-    let html = "<tr id=\"row-${row.id}\" class=\"fi-ta-row fi-clickable\" data-record=\"$target\">"
+    let html = "<tr id=\"row-${row.id}\" class=\"fi-ta-row${if viewable { " fi-clickable\" data-record=\"$target" } else { "" }}\">"
     if selectable {
         html.push("<td class=\"fi-ta-cell fi-ta-selection-cell\"><input aria-label=\"Select/deselect item ${row.id} for bulk actions.\" type=\"checkbox\" class=\"fi-ta-record-checkbox fi-checkbox-input\" data-row name=\"row_${row.id}\" value=\"${row.revision}\"></td>")
     }
@@ -225,12 +225,13 @@ priv fn table_row(
             forms.push("<form id=\"$id\" method=\"post\" action=\"$path/cell/${esc(c.name)}\">$hidden_inputs${hidden("revision", "${row.revision}")}</form>")
         } else {
             let value = row.values.get(c.name) ?? ""
-            let content = if !value.is_empty() && fields.any({ f => f.name == c.name && f.kind == "image" }) {
+            let content = if viewable && !value.is_empty() && fields.any({ f => f.name == c.name && f.kind == "image" }) {
                 "<div class=\"fi-ta-image\">${upload_images(table_stored(row, c.name), path, "2.5rem")}</div>"
             } else { table_cell(c, value, table_stored(row, c.name), detail) }
-            html.push("<a class=\"fi-ta-col\" href=\"$target\">$content</a></td>")
+            html.push(if viewable { "<a class=\"fi-ta-col\" href=\"$target\">$content</a></td>" } else { "<div class=\"fi-ta-col\">$content</div></td>" })
         }
     }
+    if !viewable { return "$html<td class=\"fi-ta-cell\"></td></tr>" }
     if !menu.is_empty() { return "$html<td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\">$menu</div></td></tr>" }
     html.push("<td class=\"fi-ta-cell\"><div class=\"fi-ta-actions\"><a class=\"fi-link fi-size-sm\" href=\"$path\">${icon("c-eye", "sm")}<span class=\"fi-link-label\">View<span class=\"fi-sr-only\"> record ${row.id}</span></span></a>")
     if writable { html.push("<a class=\"${table_colors("primary", "link")}fi-link fi-size-sm\" href=\"$path/edit\">${icon("c-pencil-square", "sm")}<span class=\"fi-link-label\">Edit<span class=\"fi-sr-only\"> record ${row.id}</span></span></a>") }
@@ -392,15 +393,17 @@ pub fn render_table(
                     html.push("<td colspan=\"${visible.len() + 1}\" class=\"fi-ta-group-header-cell\"><details open data-collapse><summary class=\"fi-ta-group-header fi-collapsible\"><div><h2 class=\"fi-ta-group-heading\">$heading</h2></div><span class=\"fi-icon-btn fi-size-sm\">${icon("m-chevron-up","sm")}</span></summary></details></td></tr>")
                 }
             }
+            let viewable = true
             let writable = access.writable
             let menu = ""
             if access.context is .Some(context) {
                 // Policies and rules look at stored values, not at the labels in the list.
                 let original = page.originals[i]
+                viewable = context.0.can(context.1, .View, original)
                 writable = access.writable && context.0.can(context.1, .Edit, original)
                 if context.0.group_actions { menu = row_menu(context.0, context.1, base, original, writable) }
             }
-            html.push(table_row(visible, row, base, writable, selectable, menu, edit, fields, hidden_inputs, mut forms))
+            html.push(table_row(visible, row, base, viewable, writable, selectable, menu, edit, fields, hidden_inputs, mut forms))
             if !page.group.is_empty() && (i + 1 == page.rows.len() || group_key(page, page.rows[i + 1]) != group) {
                 html.push(table_sums(visible, TableSelection { amounts: sums.get(group) ?? [] }, selectable, plural, "$title summary"))
             }

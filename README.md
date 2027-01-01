@@ -68,11 +68,29 @@ A database without accounts asks for its first administrator. Only someone with 
 
 | Role | What it may do |
 | --- | --- |
-| Administrator | Everything, including the Users page |
+| Administrator | Everything, including the Users and Roles pages |
 | Editor | Read, create and edit |
 | Viewer | Read |
 
 Administrators create and disable accounts on the Users page. They set roles there, and temporary passwords that must be changed at the next sign-in. The last active administrator cannot be disabled or given another role. Everyone can change their own name, email and password in their profile, and sign out their other browsers.
+
+### Roles of your own
+
+Name more roles in code with `Panel { roles: ["Author"], .. }`, then use them in policies, pages and links. Without a policy that mentions it, such a role gets nothing. Administrators can also make roles in the panel, on the Roles page next to Users. Each one lists what it may do on every resource, and which restricted pages it may open.
+
+| A role made in the panel | |
+| --- | --- |
+| Most it can get | What administrators may do on that resource. It never reaches the Users and Roles pages. |
+| Based on | A role in code, but not Administrator. It gives no rights. Its limits on records (`only`, `when`, `unless`, `scope_key`) and its links apply. |
+| Rights its base lacks | They bring the limits that code puts on them for any other role. For the list, opening records and exports, those limits narrow the whole list. |
+| What needs what | Everything needs the list, and all but Create needs opening records. Saving adds what is missing. |
+| Linked records | A record can only be saved by someone who sees the list of what it links to. |
+| Changes | They count from the next request. Open pages reload, and a running conversation with the assistant ends. |
+| Deleting | Only when nobody has the role, not even a disabled account. An account whose role is missing can only sign out. |
+
+In code outside this package, `Account.role` holds the name of a role in code, or `#` and a number for a role made in the panel. The number survives a new name, and role names in code cannot start with `#`.
+
+With teams, roles belong to the whole panel, so every administrator sees the names and rights of all roles. Only an administrator of all the teams that its holders are in can change or delete one.
 
 ### Teams
 
@@ -141,7 +159,7 @@ The mail server must speak TLS 1.3, the only version that Blood supports. The pa
 
 ### Policies
 
-A resource can replace the rules of the three roles with its own policy. This one lets editors delete tasks, but only finished ones:
+A resource can replace the rules of the built-in roles with its own policy. This one lets editors delete tasks, but only finished ones:
 
 ```blood
 policy: .Some(policy().allow_all("Administrator")
@@ -209,13 +227,13 @@ The panel uses the driver of the plain Marrow column, which needs no C code. It 
 - **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
 - **Resources:** relation tables in tabs with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
-- **Accounts:** sign-in with a password and an authenticator app, password reset by email, roles, teams with their own records and a switcher, a users page, a profile page and a list of open sessions
+- **Accounts:** sign-in with a password and an authenticator app, password reset by email, roles in code and roles made in the panel, teams with their own records and a switcher, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters
 - **Panel:** notifications, navigation groups and badges, accent color (any hex, or `"blood"` for the reds of the logo), light and dark themes, and search across all resources
 - **Live updates:** a change shows on every other open page that lists it, usually within half a second, and links swap the page in place. A page with unsaved input, an open menu or a selection shows a notice instead. Each session gets four live pages at a time
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 
-Not here yet: files inside rich text, nested repeaters, roles of your own, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
+Not here yet: files inside rich text, nested repeaters, and plenty more of [Filament's component catalogue](https://filamentphp.com/docs).
 
 ## Before you use it
 

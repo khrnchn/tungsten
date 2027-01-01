@@ -58,7 +58,7 @@ function follow() {
   stream.addEventListener('ready', event => { failures = 0; hear(event); });
   stream.addEventListener('change', hear);
   // Signing out in this tab leaves the page by itself, so give that a moment.
-  stream.addEventListener('ended', () => { hush(); setTimeout(sessionOver, 1000); });
+  stream.addEventListener('ended', ({ data }) => { hush(); setTimeout(sessionOver, 1000, data); });
   stream.addEventListener('error', () => {
     hush();
     // Asking for the page finds out whether the session is over, and updates a page that gets no stream.
@@ -155,12 +155,12 @@ function notice(title, text, label, act) {
   say(`${title}. ${text}`);
 }
 
-function sessionOver() {
+function sessionOver(reason) {
   version = 0;
   hush();
   document.querySelector('[data-news]')?.remove();
   // What was typed stays readable until the person leaves.
-  if (busy()) notice('This session has ended', 'Copy what you still need, then reload the page.', 'Reload page', () => location.reload());
+  if (busy()) notice(reason === 'access' ? 'Your access has changed' : 'This session has ended', 'Copy what you still need, then reload the page.', 'Reload page', () => location.reload());
   else location.reload();
 }
 

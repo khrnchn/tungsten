@@ -516,6 +516,7 @@ priv fn render_choice(f: Field, id: str, name: str, attrs: str, value: str) -> s
     match f.kind {
         "buttons" => "<div class=\"fi-fo-toggle-buttons fi-inline\" role=\"${if multi { "group" } else { "radiogroup" }}\" $group>$options</div>",
         "radio" => "<div class=\"fi-fo-radio fi-grid fi-grid-direction-col\" $columns role=\"radiogroup\" $group>$options</div>",
+        _ if f.row_columns > 1 => "<div class=\"fi-fo-checkbox-list\" role=\"group\" $group><div class=\"fi-fo-checkbox-list-options fi-grid fi-grid-direction-col lg:fi-grid-cols\" style=\"--cols-default: 1; --cols-lg: ${f.row_columns}\">$options</div></div>",
         _ => "<div class=\"fi-fo-checkbox-list\" role=\"group\" $group><div class=\"fi-fo-checkbox-list-options fi-grid fi-grid-direction-col\" $columns>$options</div></div>",
     }
 }

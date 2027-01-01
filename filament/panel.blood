@@ -51,6 +51,9 @@ pub struct Resource {
 pub struct Panel {
     pub brand: str
     pub resources: Vec<Resource>
+    /// Roles besides Administrator, Editor and Viewer, for policies, pages and links to name.
+    /// A resource without a policy gives them nothing.
+    pub roles: Vec<str> = []
     pub widgets: Vec<Widget> = []
     pub filter: Option<DashboardFilter> = .None
     pub pages: Vec<Page> = []
@@ -87,15 +90,17 @@ pub struct Application {
 pub fn Panel.start(move panel: Panel) -> Application needs { sql.Db } fails { std.sys.IoError } {
     let misuse = password_misuse(panel)
     if misuse.is_empty() { misuse = tenancy_misuse(panel) }
+    if misuse.is_empty() { misuse = role_misuse(panel) }
     if !misuse.is_empty() { fail std.sys.io(.Invalid, misuse) }
     if !panel.valid() { fail std.sys.io(.Invalid, "The panel has a missing, repeated or unknown name.") }
     let schema = panel.schema()
     schema.create_tables()?
-    Application { panel: move panel, schema, accounts: Accounts.start()? }
+    let accounts = Accounts { roles: panel.roles.clone(), ..Accounts.start()? }
+    Application { panel: move panel, schema, accounts }
 }
 
 /// Everything with a table of its own: the resources, and what teams are made of.
-priv fn Panel.stored(panel: Panel) -> Vec<Resource> {
+priv fn all_resources(panel: Panel) -> Vec<Resource> {
     let all = panel.resources.clone()
     if panel.tenancy is .Some(t) { all.push(t.resource.clone()) }
     all
@@ -104,7 +109,7 @@ priv fn Panel.stored(panel: Panel) -> Vec<Resource> {
 /// The tables behind the resources.
 pub fn Panel.schema(panel: Panel) -> marrow.Schema {
     let models: Vec<marrow.Model> = []
-    for r in panel.stored() {
+    for r in all_resources(panel) {
         let columns: Vec<marrow.Column> = []
         let many: Vec<marrow.Many> = []
         let withheld = r.history_excludes.clone()
@@ -177,7 +182,7 @@ priv fn visible(app: Application, r: Resource, session: Session) -> marrow.Query
     }
     for table in tables {
         let .Some(target) = app.panel.resource(table) else { continue }
-        q = target.rules().guard(target.in_team(q, session), session.account, table)
+        q = rules_for(target, session).guard(target.in_team(q, session), session.account, table)
     }
     q
 }
@@ -201,7 +206,7 @@ priv fn identifier(s: str) -> bool {
 }
 
 pub fn Panel.valid(panel: Panel) -> bool {
-    for r in panel.stored() {
+    for r in all_resources(panel) {
         if !identifier(r.slug) || reserved_slug(r.slug) { return false }
         let names: Set<str> = Set.new()
         for f in r.fields {
@@ -248,7 +253,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
         }
         if !r.scope_key.is_empty() && !names.contains(r.scope_key) { return false }
         if !names.contains(r.title) || !fields_valid(r.fields) { return false }
-        if !r.rules().valid(r) { return false }
+        if !r.rules().valid(r, panel.roles) { return false }
         // Options that a policy would silently replace.
         if r.policy.is_some() && (r.admins_only || r.read_only || !r.allow_delete || !r.scope_key.is_empty() || r.actions.any({ a => a.admins_only })) { return false }
         for key in r.parents.keys_view() {
@@ -264,7 +269,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
             if !identifier(a.name) || !actions.insert(a.name.clone()) || !valid_action(a, names) { return false }
         }
     }
-    password_misuse(panel).is_empty() && tenancy_misuse(panel).is_empty() && panel.schema().valid() && extras_valid(panel)
+    password_misuse(panel).is_empty() && tenancy_misuse(panel).is_empty() && role_misuse(panel).is_empty() && panel.schema().valid() && extras_valid(panel)
 }
 
 /// Why a password field cannot stay as it is configured, and what to do about
@@ -272,7 +277,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
 priv fn password_misuse(panel: Panel) -> str {
     let shown = panel.widgets.clone()
     for p in panel.pages { for w in p.widgets { shown.push(w.clone()) } }
-    for r in panel.stored() {
+    for r in all_resources(panel) {
         for f in r.fields {
             for a in r.actions {
                 for asked in a.inputs {
@@ -302,12 +307,13 @@ priv fn password_misuse(panel: Panel) -> str {
     ""
 }
 
-/// The policy of this resource, or the one that its options describe.
+/// The policy of this resource, or the one that its options describe. It knows
+/// only roles in code. `offers` and `can` also know those made in the panel.
 pub fn Resource.rules(r: Resource) -> Policy { r.policy.clone() ?? r.default_policy() }
 
-pub fn Resource.offers(r: Resource, s: Session, ability: Ability) -> bool { r.rules().offers(s.account, ability) }
+pub fn Resource.offers(r: Resource, s: Session, ability: Ability) -> bool { rules_for(r, s).offers(s.account, ability) }
 
-pub fn Resource.can(r: Resource, s: Session, ability: Ability, row: marrow.Record) -> bool { r.rules().can(s.account, ability, row) }
+pub fn Resource.can(r: Resource, s: Session, ability: Ability, row: marrow.Record) -> bool { rules_for(r, s).can(s.account, ability, row) }
 
 priv fn record_title(r: Resource, row: marrow.Record) -> str {
     let title = row.values.get(r.title) ?? ""

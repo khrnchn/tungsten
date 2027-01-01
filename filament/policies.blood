@@ -137,15 +137,16 @@ pub fn Policy.guard(p: Policy, move q: marrow.Query, who: Account, table: str) -
     q
 }
 
-/// Whether every role, column and action in the policy exists on this resource.
-pub fn Policy.valid(p: Policy, r: Resource) -> bool {
+/// Whether every column and action in the policy exists on this resource, and
+/// every role is a built-in one or among `roles`.
+pub fn Policy.valid(p: Policy, r: Resource, roles: Vec<str> = []) -> bool {
     let abilities: Vec<Ability> = []
     for g in p.grants {
-        if !known_roles([g.role.clone()]) { return false }
+        if !known_roles([g.role.clone()], roles) { return false }
         for ability in g.abilities { abilities.push(ability.clone()) }
     }
     for limit in p.limits {
-        if !known_roles([limit.role.clone()]) || !r.fields.any({ f => f.saved && f.name == limit.column }) { return false }
+        if !known_roles([limit.role.clone()], roles) || !r.fields.any({ f => f.saved && f.name == limit.column }) { return false }
         let .Some(ability) = limit.ability else {
             if limit.value is .Not(_) { return false }
             continue
@@ -161,7 +162,7 @@ pub fn Policy.valid(p: Policy, r: Resource) -> bool {
 
 /// The policy of a resource without one of its own. It follows the options of
 /// the resource: administrators do everything, editors work with records and
-/// viewers read them.
+/// viewers read them. Roles of your own get nothing.
 pub fn Resource.default_policy(r: Resource) -> Policy {
     let p = policy()
     for role in ["Administrator", "Editor", "Viewer"] {

@@ -7,6 +7,7 @@ pub fn Field.entry_format(move f: Field, format: Column) -> Field {
 
 pub fn Field.copyable(move f: Field) -> Field { Field { copy_text: true, ..f } }
 
+/// Lay out the rows of a repeater, or the options of checkboxes, in this many columns.
 pub fn Field.repeat_grid(move f: Field, columns: u64) -> Field {
     Field { row_columns: columns, ..f }
 }

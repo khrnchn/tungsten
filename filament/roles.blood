@@ -1,0 +1,127 @@
+namespace filament
+
+/// A role that an administrator made in the panel. An account refers to it as
+/// "#" and the ID of its row, which outlives a new name and is never used again.
+/// No role in code may start with "#", so the two can never be confused.
+priv struct StoredRole {
+    name: str
+    // The role in code whose limits on records and whose links it follows.
+    base: str
+    // The keys of what it may do, by the slug of the resource.
+    rights: Map<str, Vec<str>> = []
+    // The slugs of the pages it may open, of those that are not open to everyone.
+    pages: Vec<str> = []
+}
+
+priv fn stored_role(row: marrow.Record) -> StoredRole {
+    StoredRole {
+        name: row.values.get("name") ?? "", base: row.values.get("base") ?? "",
+        rights: std.json.decode(row.values.get("rights") ?? "") ?? [], pages: list_of(row.values.get("pages") ?? ""),
+    }
+}
+
+/// Why the extra roles of this panel cannot be used, and what to do about it.
+priv fn role_misuse(panel: Panel) -> str {
+    let seen: Set<str> = Set.new()
+    for role in ["Administrator", "Editor", "Viewer"] { let _ = seen.insert(std.text.lower(role)) }
+    for role in panel.roles {
+        if role.trim().is_empty() || role.trim() != role { return "A role in Panel.roles is empty or has spaces around it. Give it a name." }
+        if role.starts_with("#") { return "The role “$role” cannot start with #, which marks the roles that administrators make. Choose another name." }
+        if !seen.insert(std.text.lower(role)) { return "The role “$role” is in Panel.roles twice or has the name of a built-in role. Choose another name." }
+    }
+    ""
+}
+
+priv fn known_roles(roles: Vec<str>, extra: Vec<str>) -> bool {
+    roles.all { role => role is "Administrator" | "Editor" | "Viewer" || extra.contains(role) }
+}
+
+// The stored role behind this name, if its base still exists. An account whose
+// role is neither this nor in the code may do nothing.
+priv fn own_role(a: Accounts, role: str) -> Option<StoredRole> needs { sql.Db } fails { marrow.Error } {
+    if !role.starts_with("#") { return .None }
+    let id = std.num.parse_u64(role[1..]) ?? { return .None }
+    let .Some(row) = a.schema.query("panel_roles").find(id)? else { return .None }
+    if role != "#$id" { return .None }
+    let own = stored_role(row)
+    if own.base == "Administrator" || !known_roles([own.base.clone()], a.roles) { return .None }
+    .Some(own)
+}
+
+/// The role of each account, followed by its rights if they are stored, to
+/// notice that either changed. A new name for a role changes nothing here.
+priv fn current_access(a: Accounts) -> Map<u64, str> needs { sql.Db } fails { marrow.Error } {
+    let stored: Map<str, str> = []
+    for row in a.schema.query("panel_roles").get()? { stored.insert("#${row.id}", access_of("#${row.id}", .Some(stored_role(row)))) }
+    let out: Map<u64, str> = []
+    for row in a.schema.query("panel_accounts").pick(["role"]).get()? {
+        let role = row.values.get("role") ?? ""
+        out.insert(row.id, stored.get(role) ?? role)
+    }
+    out
+}
+
+priv fn access_of(role: str, own: Option<StoredRole>) -> str {
+    let .Some(r) = own else { return role.clone() }
+    "$role ${std.json.encode(r.base)} ${std.json.encode(r.rights)} ${std.json.encode(r.pages)}"
+}
+
+priv fn ability_key(ability: Ability) -> str {
+    match ability {
+        .List => "list", .View => "view", .Create => "create", .Edit => "edit", .Delete => "delete",
+        .Restore => "restore", .Purge => "purge", .Export => "export", .History => "history", .Run(name) => "run:$name",
+    }
+}
+
+/// What a stored role can get here: nothing that administrators may not do themselves.
+priv fn grantable(r: Resource) -> Vec<Ability> {
+    let all: Vec<Ability> = [.List, .View, .Create, .Edit, .Delete]
+    if r.soft_delete {
+        all.push(.Restore)
+        all.push(.Purge)
+    }
+    all.push(.Export)
+    all.push(.History)
+    for a in r.actions { all.push(.Run(a.name.clone())) }
+    let rules = r.rules()
+    let admin = Account { id: 0, name: "", email: "", role: "Administrator" }
+    all.filter { ability => rules.offers(admin, ability) }
+}
+
+/// The rules for the person of this session. A stored role gets a policy made
+/// from the rules in code: what was ticked, within the limits of administrators
+/// and of its base role. What its base role may not do comes with the limits of
+/// every other role on it, or another base would be a way around them.
+priv fn rules_for(r: Resource, s: Session) -> Policy {
+    let code = r.rules()
+    let .Some(own) = s.own_role else { return code }
+    let ticked = own.rights.get(r.slug) ?? []
+    let granted = grantable(r).filter { ability => ticked.contains(ability_key(ability)) }
+    let base = Account { role: own.base.clone(), ..s.account.clone() }
+    let added = granted.filter { ability => !code.offers(base, ability) }
+    let out = policy().allow(s.account.role, granted)
+    // Nobody but administrators gets past this one, also where the options admit no other role.
+    if !r.scope_key.is_empty() { out = out.only(s.account.role, r.scope_key, .Is(r.scope_value.clone())) }
+    for limit in code.limits {
+        let mine = Limit { role: s.account.role.clone(), ..limit.clone() }
+        if limit.role == "Administrator" || limit.role == own.base {
+            out.limits.push(mine)
+            continue
+        }
+        for ability in added {
+            if limit.ability is .Some(only) && only != ability { continue }
+            // Lists and exports are read in SQL, which knows only limits on everything.
+            let scope: Option<Ability> = if ability is .List | .View | .Export { .None } else { .Some(ability.clone()) }
+            out.limits.push(Limit { ability: scope, ..mine.clone() })
+        }
+    }
+    out
+}
+
+priv fn page_allowed(p: Page, s: Session) -> bool {
+    p.roles.is_empty() || (if s.own_role is .Some(own) { own.pages.contains(p.slug) } else { p.roles.contains(s.account.role) })
+}
+
+priv fn link_allowed(l: NavLink, s: Session) -> bool {
+    l.roles.is_empty() || l.roles.contains(if s.own_role is .Some(own) { own.base.clone() } else { s.account.role.clone() })
+}

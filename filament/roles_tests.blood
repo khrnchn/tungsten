@@ -1,0 +1,168 @@
+namespace filament
+
+priv fn custom(role: StoredRole, id: u64 = 7) -> Session {
+    Session { account: person("#4", id), own_role: .Some(role.clone()), csrf: "unit-session" }
+}
+
+// A policy and the option for administrators on an action do not go together.
+priv fn governed(p: Policy) -> Resource {
+    Resource { policy: .Some(p.clone()), actions: [action("publish", "Publish").set("team", "Open"), action("hide", "Hide").set("team", "")], ..note_resource() }
+}
+
+priv fn rights(slug: str, keys: Vec<str>) -> Map<str, Vec<str>> {
+    let out: Map<str, Vec<str>> = []
+    out.insert(slug.clone(), keys.clone())
+    out
+}
+
+priv fn every_key() -> Vec<str> { every_ability().map { ability => ability_key(ability) } }
+
+test "the panel refuses roles that are empty, repeated, built in or unknown" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let bare = Panel { brand: "Notes", resources: [note_resource()] }
+        // What a policy allows a role and how it limits one are looked at apart.
+        for p in [policy().allow_all("Administrator").allow("Author", [.List]), policy().allow_all("Administrator").only("Author", "owner", .Me)] {
+            let r = governed(p)
+            assert !p.valid(r) && p.valid(r, ["Author"]) && !Panel { resources: [r.clone()], ..bare.clone() }.valid()
+        }
+        let author = policy().allow_all("Administrator").allow("Author", [.List]).only("Author", "owner", .Me)
+        let ruled = Panel { resources: [governed(author)], ..bare.clone() }
+        let paged = Panel { pages: [Page { slug: "desk", title: "Desk", roles: ["Author"], content: "<p>Desk</p>" }], ..bare.clone() }
+        let linked = Panel { links: [NavLink { label: "Desk", url: "/admin/notes", roles: ["Author"] }], ..bare.clone() }
+        let menu = Panel { user_links: [NavLink { label: "Desk", url: "/admin/notes", roles: ["Author"] }], ..bare.clone() }
+        for panel in [ruled, paged, linked, menu] {
+            assert !panel.valid() && (try panel.clone().start()).is_err()
+            for roles in [["author"].to_vec(), ["Writer"].to_vec()] { assert !Panel { roles: roles.clone(), ..panel.clone() }.valid() }
+            let known = Panel { roles: ["Author"], ..panel.clone() }
+            assert known.valid() && (try known.start()).is_ok()
+        }
+        for roles in [[""].to_vec(), [" "].to_vec(), ["Author "].to_vec(), ["Author", "author"].to_vec(), ["Administrator"].to_vec(), ["EDITOR"].to_vec(), ["viewer"].to_vec(), ["#4"].to_vec()] {
+            let panel = Panel { roles: roles.clone(), ..bare.clone() }
+            assert !panel.valid() && (try panel.start()).is_err()
+        }
+        assert bare.valid() && Panel { roles: ["Author", "Team lead"], ..bare.clone() }.valid()
+    }
+}
+
+test "a role in code gets what a policy says and nothing without one" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let p = policy().allow_all("Administrator").allow("Author", [.List, .View, .Edit]).only("Author", "owner", .Me)
+        let plain = Resource { slug: "plain", ..note_resource() }
+        let app = seeded_app(Panel {
+            brand: "Notes", roles: ["Author"], resources: [governed(p), plain],
+            pages: [Page { slug: "desk", title: "Desk", roles: ["Author"], content: "<p>Desk</p>" }, Page { slug: "vault", title: "Vault", roles: ["Editor"], content: "<p>Vault</p>" }],
+            links: [NavLink { label: "For authors", url: "/admin/desk", roles: ["Author"] }, NavLink { label: "For editors", url: "/admin/desk", roles: ["Editor"] }],
+        }, [marrow.Write { table: "notes", values: panel_values("title=Mine&owner=3") }, marrow.Write { table: "notes", values: panel_values("title=Theirs&owner=8") }])?
+        let s = panel_actor("Author")
+        for ability in every_ability() { assert !app.panel.resources[1].offers(s, ability) }
+        let list = panel_body(served(mut app, s, "/admin/notes", false, []))
+        assert list.contains("/admin/notes/1") && !list.contains("/admin/notes/2")
+        assert list.contains("For authors") && !list.contains("For editors") && !list.contains("href=\"/admin/plain\"")
+        for (path, status) in [("/admin/plain", 403u16), ("/admin/notes/2", 404), ("/admin/notes/1/edit", 200), ("/admin/notes/1/delete", 403), ("/admin/desk", 200), ("/admin/vault", 403)] {
+            assert served(mut app, s, path, false, []).status == status
+        }
+    }
+}
+
+test "a stored role does what was ticked, and never more than administrators" {
+    let admin = policy().allow("Administrator", [.List, .View, .Edit, .Delete, .Run("publish")]).when("Administrator", .Delete, "locked", .Not("1"))
+    let code = admin.clone()
+    let r = Resource { policy: .Some(admin.allow("Viewer", [.List, .View])), soft_delete: true, ..note_resource() }
+    let row = note_row("title=A&locked=0")
+    for key in every_key() {
+        let s = custom(StoredRole { name: "One", base: "Viewer", rights: rights("notes", ["list", "view", key.clone()]) })
+        for ability in every_ability() {
+            let ticked = ability_key(ability) is "list" | "view" || ability_key(ability) == key
+            assert r.can(s, ability, row) == (ticked && (ability is .List | .View | .Edit | .Delete || ability == .Run("publish")))
+        }
+    }
+    let all = custom(StoredRole { name: "All", base: "Viewer", rights: rights("notes", every_key()) })
+    // The limits of administrators hold as well.
+    assert r.can(all, .Delete, row) && !r.can(all, .Delete, note_row("title=A&locked=1"))
+    let free = Resource { policy: .Some(code.allow("Editor", [.List, .View, .Delete])), ..r.clone() }
+    assert !free.can(custom(StoredRole { name: "All", base: "Editor", rights: rights("notes", every_key()) }), .Delete, note_row("title=A&locked=1"))
+    // Without the two that the others need, nothing works.
+    for key in every_key() {
+        let s = custom(StoredRole { name: "One", base: "Viewer", rights: rights("notes", [key.clone()]) })
+        for ability in every_ability() { assert r.can(s, ability, row) == (key == "list" && ability is .List) }
+    }
+    // Rights for an action, a resource or an ability that the code no longer has.
+    let stale = custom(StoredRole { name: "Old", base: "Viewer", rights: rights("notes", ["list", "view", "run:erase", "everything", "run:"]) })
+    for ability in [Ability.Run("erase"), Ability.Run(""), Ability.Edit, Ability.Create] { assert !r.offers(stale, ability) }
+    assert !note_resource().offers(custom(StoredRole { name: "Old", base: "Viewer", rights: rights("gone", every_key()) }), .List)
+    // The options of a resource set the same ceiling as a policy.
+    let locked = Resource { read_only: true, allow_delete: false, ..note_resource() }
+    for ability in every_ability() { assert locked.offers(all, ability) == (ability is .List | .View | .Export | .History) }
+    // Without what was ticked, the name alone is worth nothing.
+    for ability in every_ability() { assert !r.offers(Session { own_role: .None, ..all.clone() }, ability) }
+}
+
+test "a stored role keeps the limits of its base" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let p = policy().allow_all("Administrator").allow("Editor", every_ability()).allow("Viewer", [.List, .View])
+            .only("Editor", "owner", .Me).when("Editor", .Delete, "team", .Is("Open")).when("Editor", .Edit, "locked", .Not("1"))
+        let ruled = governed(p)
+        let scoped = Resource { scope_key: "team", scope_value: "Open", ..note_resource() }
+        // No role but Administrator has the scope in its rules here.
+        let closed = Resource { admins_only: true, ..scoped.clone() }
+        let seeds: Vec<marrow.Write> = []
+        for data in ["title=Mine&owner=7&team=Open", "title=Mine+too&owner=7&team=Private&locked=1", "title=Theirs&owner=8&team=Open", "title=Hidden&owner=8&team=Private"] {
+            seeds.push(marrow.Write { table: "notes", values: panel_values(data) })
+        }
+        let app = seeded_app(Panel { brand: "Notes", resources: [ruled.clone()] }, seeds)?
+        let editor = custom(StoredRole { name: "E", base: "Editor", rights: rights("notes", every_key()) })
+        let viewer = custom(StoredRole { name: "V", base: "Viewer", rights: rights("notes", every_key().filter { key => key != "export" }) })
+        for (r, as_editor, seen) in [(ruled.clone(), true, [1u64, 2].to_vec()), (ruled.clone(), false, [1u64, 2, 3, 4].to_vec()), (scoped.clone(), true, [1u64, 3].to_vec()), (scoped.clone(), false, [1u64, 3].to_vec()), (closed, true, [1u64, 3].to_vec())] {
+            app.panel.resources = [r.clone()]
+            assert ids_of((if as_editor { visible(app, r, editor) } else { visible(app, r, viewer) }).sort("id").get()?) == seen
+            for row in rows(app, "notes")? { assert (if as_editor { r.can(editor, .View, row) } else { r.can(viewer, .View, row) }) == seen.contains(row.id) }
+        }
+        let all = rows(app, "notes")?
+        assert ruled.can(editor, .Delete, all[0]) && !ruled.can(editor, .Delete, all[1]) && !ruled.can(editor, .Delete, all[2])
+        assert ruled.can(editor, .Edit, all[0]) && !ruled.can(editor, .Edit, all[1])
+        // What the base cannot do brings the limits of the other roles along, on that ability only.
+        assert ruled.can(viewer, .View, all[3]) && ruled.can(viewer, .Delete, all[0])
+        for i in 1u64..4 { assert !ruled.can(viewer, .Delete, all[i]) }
+        assert ruled.can(viewer, .Edit, all[0]) && !ruled.can(viewer, .Edit, all[1]) && !ruled.can(viewer, .Edit, all[2])
+        assert !ruled.can(viewer, .Create, all[2]) && ruled.can(viewer, .Create, all[0])
+        // An export holds what the list shows, so here the limit counts for both.
+        let export = custom(StoredRole { name: "X", base: "Viewer", rights: rights("notes", ["list", "view", "export"]) })
+        app.panel.resources = [ruled.clone()]
+        assert ids_of(visible(app, ruled, export).sort("id").get()?) == [1u64, 2].to_vec()
+        for row in all { assert ruled.can(export, .Export, row) == (row.id < 3) }
+    }
+}
+
+test "no base is a way around a limit on an ability it lacks" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        // Viewer and Guest cannot even list, and only Editor is limited.
+        let p = policy().allow_all("Administrator").allow("Editor", every_ability()).only("Editor", "team", .Is("Open")).when("Editor", .Run("publish"), "owner", .Me)
+        let r = governed(p)
+        let seeds: Vec<marrow.Write> = []
+        for data in ["title=A&owner=7&team=Open", "title=B&owner=8&team=Open", "title=C&owner=7&team=Private"] { seeds.push(marrow.Write { table: "notes", values: panel_values(data) }) }
+        let app = seeded_app(Panel { brand: "Notes", roles: ["Guest"], resources: [r.clone()] }, seeds)?
+        for base in ["Editor", "Viewer", "Guest"] {
+            let s = custom(StoredRole { name: "N", base: base.clone(), rights: rights("notes", every_key()) })
+            assert ids_of(visible(app, r, s).sort("id").get()?) == [1u64, 2].to_vec()
+            for row in rows(app, "notes")? {
+                for ability in every_ability() {
+                    if !grantable(r).contains(ability) { continue }
+                    assert r.can(s, ability, row) == (row.id < 3 && (ability != .Run("publish") || row.id == 1))
+                }
+            }
+        }
+    }
+}
+
+test "links follow the base and pages follow the checkboxes" {
+    let pages: Vec<Page> = [Page { slug: "open", title: "Open" }, Page { slug: "desk", title: "Desk", roles: ["Editor"] }, Page { slug: "vault", title: "Vault", roles: ["Administrator"] }]
+    let links: Vec<NavLink> = [NavLink { label: "All", url: "" }, NavLink { label: "Editors", url: "", roles: ["Editor"] }, NavLink { label: "Admins", url: "", roles: ["Administrator"] }]
+    let none = custom(StoredRole { name: "N", base: "Editor" })
+    assert pages.map({ p => page_allowed(p, none) }) == [true, false, false].to_vec() && links.map({ l => link_allowed(l, none) }) == [true, true, false].to_vec()
+    let some = custom(StoredRole { name: "N", base: "Viewer", pages: ["vault", "gone"] })
+    assert pages.map({ p => page_allowed(p, some) }) == [true, false, true].to_vec() && links.map({ l => link_allowed(l, some) }) == [true, false, false].to_vec()
+    for role in ["Administrator", "Editor"] {
+        let s = panel_actor(role)
+        assert page_allowed(pages[1], s) == (role == "Editor") && link_allowed(links[2], s) == (role == "Administrator")
+    }
+}

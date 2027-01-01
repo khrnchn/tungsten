@@ -139,7 +139,7 @@ The panel uses the driver of the plain Marrow column, which needs no C code. It 
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
 - **Accounts:** sign-in with a password, roles, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters
-- **Panel:** notifications, navigation groups and badges, accent color, light and dark themes, and search across all resources
+- **Panel:** notifications, navigation groups and badges, accent color (any hex, or `"blood"` for the reds of the logo), light and dark themes, and search across all resources
 - **Live updates:** a change shows on every other open page that lists it, usually within half a second, and links swap the page in place. A page with unsaved input, an open menu or a selection shows a notice instead. Each session gets four live pages at a time
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 

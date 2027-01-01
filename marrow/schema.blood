@@ -39,12 +39,21 @@ pub fn Column.unique(move c: Column) -> Column { Column { distinct: true, ..c } 
 
 pub fn Column.labelled(move c: Column, labels: Vec<(str, str)>) -> Column { Column { labels: labels.clone(), ..c } }
 
+/// A set of related records. The join table holds one row per pair.
+pub struct Many {
+    pub name: str
+    pub target: str
+    pub through: str
+    pub columns: Vec<Column> = []
+}
+
 /// One table. Every record also has id, revision, created_at, updated_at and deleted_at.
 pub struct Model {
     pub table: str
     /// The column that names a record wherever another one links to it.
     pub title: str
     pub columns: Vec<Column>
+    pub many: Vec<Many> = []
     /// Keep every past state of every record.
     pub history: bool = false
     /// Columns whose old values must never be kept.
@@ -89,7 +98,20 @@ pub fn Schema.valid(s: Schema) -> bool {
             if c.kind is .Link(parent) && !s.models.any({ model => model.table == parent }) { return false }
         }
         if !has_column(m, m.title) { return false }
-        for name in m.withheld { if !has_column(m, name) { return false } }
+        for link in m.many {
+            let join = std.text.lower(link.through)
+            let name = std.text.lower(link.name)
+            if !identifier(join) || join == REVISIONS || join.starts_with("sqlite_") || !tables.insert(join) { return false }
+            if !identifier(name) || system_column(name) || !names.insert(name) || s.model(link.target).is_none() { return false }
+            let extra: Set<str> = Set.new()
+            for c in link.columns {
+                let key = std.text.lower(c.name)
+                if !identifier(key) || key is "owner_id" | "target_id" || !extra.insert(key) || c.distinct || c.kind is .Link(_) { return false }
+            }
+        }
+        for name in m.withheld {
+            if !has_column(m, name) && !m.many.any({ link => link.name == name }) { return false }
+        }
     }
     !s.models.is_empty()
 }
@@ -223,6 +245,29 @@ pub fn Schema.create_tables(s: Schema) needs { sql.Db } fails { std.sys.IoError 
                     "create unique index if not exists $name on \"${m.table}\" (\"${c.name}\") where deleted_at is null"
                 } else { "drop index if exists $name" }
                 let _ = run(scope, .Exec, sql.unsafe_raw(change))?
+            }
+            for link in m.many {
+                step = "Join table \"${link.through}\""
+                let join = quoted(link.through)
+                let _ = run(scope, .Exec, sql"create table if not exists $join (owner_id integer not null references ${quoted(m.table)}(id) on delete cascade, target_id integer not null references ${quoted(link.target)}(id) on delete cascade, primary key (owner_id, target_id)) without rowid")?
+                let _ = run(scope, .Exec, sql"create index if not exists ${quoted("${link.through}.target")} on $join (target_id)")?
+                let existing: Map<str,str> = []
+                for item in run(scope, .Query, sql"pragma table_info($join)")? {
+                    existing.insert(text_of(item.vals[1]), std.text.lower(text_of(item.vals[2])))
+                }
+                for c in link.columns {
+                    let kind = match c.kind {
+                        .Number => "numeric",
+                        .Boolean => "integer",
+                        _ => "text",
+                    }
+                    if existing.lookup(c.name) is .Some(found) {
+                        if found != kind { fail Error.Invalid }
+                        continue
+                    }
+                    let definition = sql.unsafe_raw(if c.kind is .Boolean { "integer not null default 0" } else { kind })
+                    let _ = run(scope, .Exec, sql"alter table $join add column ${quoted(c.name)} $definition")?
+                }
             }
             step = "The history of \"${m.table}\""
             // This also covers values that were kept before the column was withheld.

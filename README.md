@@ -133,6 +133,7 @@ The panel uses the driver of the plain Marrow column, which needs no C code. It 
 - **Tables:** search, sort, filters, list tabs, groups that collapse, totals, inline editing, reordering, column types, paging, and CSV or Excel export with the columns you choose
 - **Forms:** step-by-step forms, tabs, sections, column layouts, repeaters, tags, multi-selects, markdown, a rich text editor, file and image uploads, and validation on the server
 - **Linked records:** options that follow another field, search on the server for long lists, and a dialog to create a missing one
+- **Many-to-many links:** pick several records in one field, filter by them, show them as badges or a count, and keep details on each link
 - **Detail pages:** badges, icons, colors, images, copy buttons and repeated rows, in the same layout as the form
 - **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
 - **Resources:** relation tables in tabs with attach and detach, trash and restore, and a policy per role and record

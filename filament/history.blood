@@ -5,9 +5,39 @@ priv fn disclosed(f: Field) -> bool {
     f.saved && f.kind != "password" && f.kind != "hidden"
 }
 
+// Filter before comparing versions. Hidden pairs must not create a change,
+// a conflict or a field to undo, even if their extra values changed.
+priv fn visible_history(app: Application, r: Resource, fields: Vec<Field>, id: u64) -> Vec<marrow.Revision>
+    needs { sql.Db } fails { marrow.Error } {
+    let versions = app.schema.history(r.slug, id)?
+    for f in fields {
+        if f.relation.is_none() { continue }
+        for version in mut versions {
+            let .Some(raw) = version.values.remove(f.name) else { continue }
+            let pairs: Vec<marrow.Pair> = std.json.decode(raw) ?? []
+            pairs.retain { pair => f.choices.contains("${pair.id}") }
+            if !pairs.is_empty() { version.values.insert(f.name.clone(), std.json.encode(pairs)) }
+        }
+    }
+    versions
+}
+
 priv fn history_value(r: Resource, f: Field, values: Map<str, str>) -> str {
     let value = field_value(f, values, false)
     if value.is_empty() { return "<p class=\"fi-in-placeholder\">Empty</p>" }
+    if f.relation is .Some(link) {
+        let pairs: Vec<marrow.Pair> = std.json.decode(value) ?? { return entry_text(f, value) }
+        let html = ""
+        for pair in pairs {
+            if !f.choices.contains("${pair.id}") { continue }
+            html.push(entry_text(f, std.json.encode(["${pair.id}"].to_vec())))
+            for item in link.extra {
+                let text = pair.extra.get(item.name) ?? ""
+                if !text.is_empty() { html.push(entry(item.label, entry_text(item, text))) }
+            }
+        }
+        return html
+    }
     // Never present the stored identifier of a choice this user cannot see.
     if (f.single_choice() || r.parents.contains(f.name)) && !f.choices.contains(value) {
         return "<p class=\"fi-in-placeholder\">Unavailable</p>"
@@ -62,7 +92,7 @@ priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Recor
     let fields = schema(app, r, s)?
     // Stored values never include unsaved fields, so they cannot be checked here.
     fields.retain { f => f.saved }
-    let versions = app.schema.history(r.slug, row.id)?
+    let versions = visible_history(app, r, fields, row.id)?
     let offered = undo_fields(fields, row, versions, change) catch { e => return failed_write(app.panel, s, e) }
     let selected: Vec<str> = []
     for item in offered {
@@ -70,6 +100,14 @@ priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Recor
     }
     if selected.is_empty() { return undo_page(app, r, s, row, change, .Some(selected), ["Select at least one field to undo."])? }
     let proposed = marrow.recovery_values(row, versions, change, selected) catch { e => return failed_write(app.panel, s, e) }
+    let restored: Map<str,Vec<marrow.Pair>> = []
+    for f in fields {
+        if f.relation.is_none() || !selected.contains(f.name) { continue }
+        let pairs: Vec<marrow.Pair> = std.json.decode(proposed.get(f.name) ?? "") ?? []
+        let ids = pairs.map { pair => "${pair.id}" }
+        proposed.insert(f.name.clone(), if ids.is_empty() { "" } else { std.json.encode(ids) })
+        restored.insert(f.name.clone(), pairs)
+    }
     let errors: Vec<str> = []
     let state = form_state(fields, proposed, false)
     for f in fields {
@@ -81,13 +119,13 @@ priv fn history(mut app: Application, r: Resource, s: Session, row: marrow.Recor
     let invalid = validate(fields, proposed, row.values)
     for key in invalid.keys_view() { errors.push(invalid.get(key) ?? "") }
     if !errors.is_empty() { return undo_page(app, r, s, row, change, .Some(selected), errors)? }
-    write_row(mut app, r, s, row, proposed, "undone", .Edit)?
+    write_row(mut app, r, s, row, proposed, "undone", .Edit, "", move restored)?
 }
 
 priv fn history_page(app: Application, r: Resource, s: Session, row: marrow.Record, params: Map<str, str>)
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let fields = schema(app, r, s)?
-    let versions = app.schema.history(r.slug, row.id)?
+    let versions = visible_history(app, r, fields, row.id)?
     if versions.is_empty() { return problem(app.panel, s, 404, "This record has no history.") }
     let path = "${r.base()}/${row.id}"
     let body = ""
@@ -145,7 +183,9 @@ priv fn undo_fields(fields: Vec<Field>, row: marrow.Record, versions: Vec<marrow
     result.retain { item =>
         let changes = false
         for f in fields {
-            if f.name == item.name { changes = field_value(f, proposed, false) != field_value(f, row.values, false) }
+            if f.name != item.name { continue }
+            changes = if f.relation.is_some() { item.previous != item.current }
+                else { field_value(f, proposed, false) != field_value(f, row.values, false) }
         }
         changes && state.contains(item.name)
     }
@@ -157,7 +197,7 @@ priv fn undo_fields(fields: Vec<Field>, row: marrow.Record, versions: Vec<marrow
 priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record, change: u64,
     selected: Option<Vec<str>>, errors: Vec<str>) -> http.Response needs { sql.Db } fails { marrow.Error } {
     let fields = schema(app, r, s)?
-    let versions = app.schema.history(r.slug, row.id)?
+    let versions = visible_history(app, r, fields, row.id)?
     let offered = undo_fields(fields, row, versions, change) catch { e => return failed_write(app.panel, s, e) }
     let before = versions[change - 2].values
     let after = versions[change - 1].values
@@ -177,11 +217,12 @@ priv fn undo_page(app: Application, r: Resource, s: Session, row: marrow.Record,
             if field_value(f, before, false) != field_value(f, after, false) { skipped.push(f.label.clone()) }
             continue
         }
+        let current = if f.relation.is_some() { history_value(r, f, versions[versions.len() - 1].values) } else { history_value(r, f, row.values) }
         let conflict = offered[i].conflict
         let on = if selected is .Some(names) { names.contains(f.name) } else { !conflict }
         let checked = if on { " checked" } else { "" }
         let warning = if conflict { "<tr><td colspan=\"3\">${alert("Conflict. This field was edited again later. Select it only if you want to replace that newer value.")}</td></tr>" } else { "" }
-        rows_html.push("<tr><td><div class=\"fi-fo-field\"><label class=\"fi-fo-field-label\"><input class=\"fi-checkbox-input\" type=\"checkbox\" name=\"field_${esc(f.name)}\" value=\"1\"$checked><span class=\"fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</span></label></div></td><td>${entry("Now", history_value(r,f,row.values))}</td><td>${entry("After undo", history_value(r,f,before))}</td></tr>$warning")
+        rows_html.push("<tr><td><div class=\"fi-fo-field\"><label class=\"fi-fo-field-label\"><input class=\"fi-checkbox-input\" type=\"checkbox\" name=\"field_${esc(f.name)}\" value=\"1\"$checked><span class=\"fi-in-text-item fi-size-sm fi-font-medium\">${esc(f.label)}</span></label></div></td><td>${entry("Now", current)}</td><td>${entry("After undo", history_value(r,f,before))}</td></tr>$warning")
     }
     let body = ""
     for error in errors { body.push(alert(error)) }

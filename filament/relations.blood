@@ -69,6 +69,11 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
             if child.parents.lookup(key) == .Some(r.slug.clone()) { relations.push((child.clone(), key.clone())) }
         }
     }
+    for f in r.fields {
+        let .Some(link) = f.relation else { continue }
+        let .Some(target) = app.panel.resource(link.target) else { continue }
+        if target.offers(s, .View) { relations.push((target, "@${f.name}")) }
+    }
     if relations.is_empty() { return "" }
     let path = "${r.base()}/${row.id}"
     let page_path = if editing { "$path/edit" } else { path.clone() }
@@ -95,15 +100,21 @@ priv fn related(app: Application, r: Resource, s: Session, row: marrow.Record, p
                 if f.name == link { label.push(" (${f.label})") }
             }
         }
+        for f in r.fields { if link == "@${f.name}" { label = f.label.clone() } }
         if i == open { title = label.clone() }
         let url = "$page_path?"
         std.url.push_query(mut url, "relation", "${other.slug}.$link")
         for name in state.keys_view() { table_param(mut url, name, state.get(name) ?? "") }
-        let count = visible(app, other, s).filter(link, "${row.id}").count()?
+        let count = if link.starts_with("@") { list_of(row.values.get(link[1..]) ?? "").len() }
+            else { visible(app, other, s).filter(link, "${row.id}").count()? }
         tabs.push(table_tab_link("${esc(url)}#relations", label, other.icon, count, i == open))
     }
     if relations.len() > 1 { tabs = "<nav class=\"fi-tabs\" aria-label=\"Relations\">$tabs</nav>" } else { tabs = "" }
 
+    if key.starts_with("@") {
+        let .Some(f) = r.fields.find({ field => field.name == key[1..] }) else { fail .Invalid }
+        return pair_table(app, r, s, row, child, f, tabs)?
+    }
     let own: Map<str,str> = []
     let others: Map<str,str> = []
     if relations.len() > 1 { others.insert("relation", relation.clone()) }

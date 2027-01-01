@@ -68,6 +68,7 @@ priv fn table_cell(c: Column, value: str, stored: str = "", detail: str = "") ->
     let below = if detail.is_empty() { "" } else { "<p class=\"fi-ta-text-description\">${esc(detail)}</p>" }
     let stacked = if below.is_empty() { "" } else { " fi-ta-text-has-descriptions" }
     let empty = "<div class=\"fi-ta-text$stacked$align\"><p class=\"fi-ta-placeholder\">${esc(c.fallback)}</p>$below</div>"
+    if c.as_count { return "<div class=\"fi-ta-text fi-align-end\"><p class=\"fi-ta-text-item fi-size-sm\">${list_of(value).len()}</p>$below</div>" }
     if value.is_empty() { return empty }
     let key = if stored.is_empty() { value.clone() } else { stored.clone() }
     if c.as_tags && table_tags(value) is .Some(tags) {

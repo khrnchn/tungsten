@@ -120,14 +120,16 @@ Resources, with the fields of each:
         for f in r.fields {
             if !readable(r, s, f) && !(disclosed(f) && r.offers(s, .Create)) { continue }
             out.push("- ${f.name}: ${f.label}, ")
-            if r.parents.lookup(f.name) is .Some(parent) {
+            if f.relation.is_some() {
+                out.push("several linked records, filter by title or ID, edit links on the record form")
+            } else if r.parents.lookup(f.name) is .Some(parent) {
                 out.push("one record of $parent, by title or ID")
             } else if !f.children.is_empty() {
                 let names: Vec<str> = []
                 for child in f.children { names.push("${child.name} (${child.kind})") }
                 out.push("a JSON list of objects with the texts ${std.text.join(names, ", ")}")
             } else {
-                out.push(if f.kind == "toggle" || f.kind == "checkbox" { "yes or no" } else if f.multi() || f.kind == "tags" { "several, separated by commas" } else { f.kind.clone() })
+                out.push(if f.kind == "toggle" || f.kind == "checkbox" { "yes or no" } else if f.multi() || f.kind == "tags" { "several, separated by commas" } else if f.kind == "rich" { "formatted text as HTML with only p, h2, h3, strong, em, u, s, a, ul, ol, li, blockquote, pre, code and br" } else { f.kind.clone() })
             }
             if !f.choices.is_empty() {
                 let labels: Vec<str> = []
@@ -236,7 +238,7 @@ priv fn matching(app: Application, r: Resource, s: Session, fields: Vec<Field>, 
             if !table_bound(if number { .Number } else { .Date }, text) { return .Err("\"${shortened(text, 100)}\" does not fit $name. Write dates as 2027-01-31.") }
             q = if kind == "from" { q.between(name, text, "") } else { q.between(name, "", text) }
         } else if kind == "is" {
-            match stored_value(f, r.parents.contains(name), text) {
+            match stored_value(f, r.parents.contains(name) || f.relation.is_some(), text) {
                 .Ok(value) => {
                     // A list matches when it contains the value.
                     let values = list_of(value)
@@ -261,6 +263,7 @@ priv fn plan_change(app: Application, r: Resource, s: Session, row: marrow.Recor
     for item in json_items(args, "values") {
         let name = argument(item, "field")
         let .Some(at) = fields.find_index({ f => f.name == name && disclosed(f) }) else { return .Err("${r.slug} has no field \"${shortened(name, 100)}\".") }
+        if fields[at].relation.is_some() { return .Err("Use the record form to change $name and review the details of each link.") }
         if fields[at].upload() || fields[at].locked { return .Err("$name cannot be changed.") }
         if asked.contains(name) { return .Err("$name is given twice.") }
         match stored_value(fields[at], r.parents.contains(name), argument(item, "value")) {
@@ -302,10 +305,10 @@ priv fn plan_change(app: Application, r: Resource, s: Session, row: marrow.Recor
     .Ok((input, changes))
 }
 
-// Markdown is shown as it was written, so nothing in it can hide.
+// Markdown and rich text are shown as they were written, so nothing in them can hide.
 priv fn change_html(f: Field, value: str) -> str {
     if !disclosed(f) { return "<em>Not shown</em>" }
-    if f.kind == "markdown" && !value.is_empty() { return "<div class=\"fi-in-text fi-in-text-item fi-size-sm\" style=\"white-space: pre-line\">${esc(value)}</div>" }
+    if (f.kind == "markdown" || f.kind == "rich") && !value.is_empty() { return "<div class=\"fi-in-text fi-in-text-item fi-size-sm\" style=\"white-space: pre-line\">${esc(value)}</div>" }
     entry_text(f, value)
 }
 
@@ -374,7 +377,7 @@ priv fn run_tool(app: Application, s: Session, call: ToolCall, id: u64, expires:
         }
         let sort = argument(args, "sort")
         if !sort.is_empty() {
-            if sort != "id" && !fields.any({ f => f.name == sort && f.controller.is_empty() }) { return tool_error(call, "These records cannot be sorted by \"${shortened(sort, 100)}\".") }
+            if sort != "id" && !fields.any({ f => f.name == sort && f.controller.is_empty() && f.relation.is_none() }) { return tool_error(call, "These records cannot be sorted by \"${shortened(sort, 100)}\".") }
             q = q.sort(sort, argument(args, "descending") == "true")
         }
         let limit = std.num.clamp(std.num.parse_u64(argument(args, "limit")) ?? 10, 1, TOOL_ROWS)

@@ -1,0 +1,134 @@
+namespace filament
+
+test "rich text keeps what the toolbar can make" {
+    for kept in [
+        "",
+        "<p>Plain</p>",
+        "<h2>Plan</h2><h3>Part</h3><p>One<br>two</p>",
+        "<p><strong>bold <em>both</em></strong> <u>under</u> <s>gone</s></p>",
+        "<blockquote><p>First</p><p>Second</p></blockquote>",
+        "<ul><li>a</li><li><strong>b</strong></li></ul><ol><li>c</li></ol>",
+        "<pre><code>let a = 1\n\n  &lt;b&gt;</code></pre><pre><code>two</code></pre>",
+        "<p>a</p><p><br></p><p><br></p><p>b</p>",
+        "<p><a href=\"https://example.org/a?b=1&amp;c=2\" rel=\"noreferrer\">site</a> <a href=\"/admin/tasks\" rel=\"noreferrer\" target=\"_blank\"><strong>tasks</strong></a></p>",
+        "<p><a href=\"mailto:me@example.com\" rel=\"noreferrer\">me</a></p>",
+        "<p>猫 🦊 &amp;amp; &quot;q&quot; it&#39;s</p>",
+    ] { assert rich_html(kept) == kept }
+}
+
+test "rich text turns similar markup into its own" {
+    for (source, wanted) in [
+        ("<div>a</div><div>b</div>", "<p>a</p><p>b</p>"),
+        ("<h1>a</h1><h5>b</h5>", "<h2>a</h2><h3>b</h3>"),
+        ("<B>a</B><i>b</i><strike>c</strike><del>d</del>", "<p><strong>a</strong><em>b</em><s>cd</s></p>"),
+        ("<ul><li><p>a</p><p>b</p></li><li>c<ol><li>d</li></ol></li></ul>", "<ul><li>a<br>b</li><li>c</li></ul><ol><li>d</li></ol>"),
+        ("<p>a</p>\n\n<p>b\n  c</p>\n", "<p>a</p><p>b c</p>"),
+        ("<p>a </p><p> <b> b </b> </p><p></p><p>&nbsp;</p><p>c<br><br></p><p><br></p>", "<p>a</p><p><strong>b</strong></p><p><br></p><p>c</p>"),
+        ("<table><tr><td>a</td><td>b</td></tr></table>", "<p>a</p><p>b</p>"),
+        ("<pre><b>a</b>\r\nb</pre>", "<pre><code>a\nb</code></pre>"),
+    ] { assert rich_html(source) == wanted }
+}
+
+test "text typed without markup keeps its lines and signs" {
+    assert rich_html("One\ntwo\n\nThree & four") == "<p>One<br>two</p><p>Three &amp; four</p>"
+    assert rich_html("a < b > c <3 <me@example.com> <https://example.org>") == "<p>a &lt; b &gt; c &lt;3 &lt;me@example.com&gt; &lt;https://example.org&gt;</p>"
+    assert rich_html("a\n<b>b</b>") == "<p>a<br><strong>b</strong></p>"
+    assert rich_html("ends with <b") == "<p>ends with &lt;b</p>"
+}
+
+// What a browser could act on: any element or attribute besides the known ones.
+priv fn rich_problem(out: str) -> str {
+    let parts = out.split("<")
+    if parts[0] != "" { return "text before the first element" }
+    for i in 1..parts.len() {
+        let tag = parts[i].split(">")
+        if tag.len() != 2 { return parts[i].clone() }
+        if tag[0] is "p" | "/p" | "h2" | "/h2" | "h3" | "/h3" | "blockquote" | "/blockquote" | "ul" | "/ul" | "ol" | "/ol" | "li" | "/li" { continue }
+        if tag[0] is "pre" | "/pre" | "code" | "/code" | "br" | "strong" | "/strong" | "em" | "/em" | "u" | "/u" | "s" | "/s" | "/a" { continue }
+        let quoted = tag[0].split("\"")
+        if !(quoted.len() is 5 | 7) || quoted[0] != "a href=" || quoted[2] != " rel=" || quoted[3] != "noreferrer" { return tag[0].clone() }
+        if quoted.len() == 7 && (quoted[4] != " target=" || quoted[5] != "_blank") { return tag[0].clone() }
+        if !rich_link(html.decode_entities(quoted[1])) { return tag[0].clone() }
+    }
+    ""
+}
+
+test "rich text drops every element, attribute and link that it does not know" {
+    for source in [
+        "<script>alert(1)</script>", "<ScRiPt src=//evil.example></sCrIpT>", "<script>a</script x>b", "<<script>alert(1)</script>",
+        "<scr<script>ipt>alert(1)</scr</script>ipt>", "<script/x>alert(1)</script>", "<script", "<script>alert(1)",
+        "<img src=x onerror=alert(1)>", "<img src=\"x\"onerror=\"alert(1)\"", "<p onclick=\"alert(1)\">a</p>", "<b/onmouseover=alert(1)>a</b>",
+        "<p title=\"><img src=x onerror=alert(1)>\">a</p>", "<p title='</p><script>'>a", "<a href=\"x\" onclick=alert(1)>a</a>",
+        "<svg onload=alert(1)><a xlink:href=\"javascript:alert(1)\"><text>x</text></a></svg>", "<svg><style><img src=x onerror=alert(1)></style></svg>",
+        "<math><mtext><table><mglyph><style><!--</style><img title=\"--&gt;&lt;img src=1 onerror=alert(1)&gt;\">",
+        "<style>*{background:url(//evil.example)}</style>", "<p style=\"position:fixed;inset:0\" class=\"fi-modal\" id=\"main\">a</p>",
+        "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">", "<textarea></textarea><script>alert(1)</script></textarea>",
+        "<title></title><img src=x onerror=alert(1)>", "<template><script>alert(1)</script></template>", "<xmp><p title=\"</xmp><svg onload=alert(1)>\">",
+        "<iframe srcdoc=\"<script>alert(1)</script>\"></iframe>", "<object data=x></object><embed src=x><base href=//evil.example><meta http-equiv=refresh content=0>",
+        "<form action=//evil.example><input name=csrf><button formaction=//evil.example>a</button></form>", "<link rel=stylesheet href=//evil.example>",
+        "<!-- a --><p>b</p><!-- <script>alert(1)</script>", "<!--><script>alert(1)</script>-->", "<!-- --!><img src=x onerror=alert(1)> -->",
+        "<![CDATA[<script>alert(1)</script>]]>", "<?xml <script>alert(1)</script>?>", "<!doctype html><p>a",
+        "</p></p></b></a></ul><p>a", "<b><i>a</b>b</i>", "<a href=\"/a\"><a href=\"/b\">a</a>b</a>", "<ul></ol><li>a</ul></ul>b", "<table><p>a<td>b",
+        "&lt;script&gt;alert(1)&lt;/script&gt;", "&#60;script&#62;alert(1)", "&lt<b>script</b>&gt", "<p>\0a\x01b</p>", "<\0script>alert(1)</script>", "<p \0onclick=alert(1)>a",
+        "<a href='/x\" onclick=\"alert(1)'>a</a>", "<a href=/x\"onclick=alert(1)>a</a>", "<a href=\"/x&quot; onclick=&quot;alert(1)\">a</a>",
+    ] {
+        let out = rich_html(source)
+        assert rich_problem(out) == ""
+        assert rich_html(out) == out
+    }
+    assert rich_html("<script>alert(1)</script>") == "" && rich_html("<p onclick=\"x\" style=\"y\">a</p>") == "<p>a</p>"
+    assert rich_html("&lt;script&gt;") == "<p>&lt;script&gt;</p>"
+    assert rich_html("a<!-- b -->c<svg><p>d</p></svg>e") == "<p>ace</p>"
+}
+
+test "links lead only to the web, to mail and to this site" {
+    for href in [
+        "javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "java\tscript:alert(1)", "java\nscript:alert(1)", "\x01javascript:alert(1)",
+        "&#106;avascript:alert(1)", "&#x6A&#x61vascript:alert(1)", "javascript&colon;alert(1)", "java&Tab;script:alert(1)", "java&NewLine;script:alert(1)",
+        "javascript://example.org/%0aalert(1)", "jav&#0;ascript:alert(1)", "data:text/html,<script>alert(1)</script>", "DATA:text/html;base64,PHM+", "vbscript:msgbox(1)",
+        "file:///etc/passwd", "blob:https://example.org/a", "ftp://example.org", "tel:1", "//evil.example", "/\\evil.example", "\\\\evil.example", "/\t/evil.example",
+        "&#47;&#47;evil.example", "https:evil.example", "https:///", "http://", "https:\\\\evil.example", "ht\ttps://evil.example", "mailto:", "example.org", "#a", "?a", "./a", "",
+        "https://example.org/a b", ":", "http", "https://example.org/\x7f",
+    ] {
+        let out = rich_html("<a href=\"$href\">text</a>")
+        assert out == "<p>text</p>"
+    }
+    for href in ["https://example.org", "HTTPS://example.org/a#b", "http://localhost:8080/?a=1", "mailto:me@example.com?subject=Hi", "/", "/admin/tasks?page=2#top"] {
+        assert rich_html("<A HREF='$href' target=_BLANK>text</A>") == "<p><a href=\"$href\" rel=\"noreferrer\" target=\"_blank\">text</a></p>"
+    }
+    assert rich_html("<a href=\"/one\" href=\"/two\">a</a>") == "<p><a href=\"/one\" rel=\"noreferrer\">a</a></p>"
+    assert rich_html("<a href=\"/${std.text.repeat("a", 2000)}\">a</a>") == "<p>a</p>"
+}
+
+test "rich text of any length and depth takes one pass" {
+    for piece in ["<b>", "<ul><li>", "<blockquote>", "<div>", "</div>", "<a href=\"/a\">", "<a ", "<a href=\"", "<", "</", "<!--", "<!", "&", "&#", "<script>", "<svg>", "<svg></s", "<br>", " ", "\n", "x\n", "<p>", "<pre>\n", "<i>a<b>a</i>", "a</b>"] {
+        let source = std.text.repeat(piece, 10000)
+        let out = rich_html(source)
+        assert rich_problem(out) == ""
+        assert rich_html(out) == out
+    }
+    let deep = "${std.text.repeat("<div><ul><li><b>", 5000)}a${std.text.repeat("</b></li></ul></div>", 5000)}b"
+    assert rich_html(deep) == "<ul><li><strong>a</strong></li></ul><p>b</p>"
+}
+
+test "any mix of pieces comes out safe and settled" {
+    let pieces = ["<b>", "</b>", "<a href=\"/x\">", "<a href=javascript:x>", "</a>", "<p>", "</p>", "<ul>", "</ul>", "<ol>", "</ol>", "<li>", "</li>", "<blockquote>", "</blockquote>",
+        "<pre>", "</pre>", "<h2>", "</h2>", "<br>", "a", "b", " ", "\n", "\n\n", "&lt;", "&nbsp;", "<", ">", "\"", "'", "<!--", "-->", "<script>", "</script>", "<i x=\"", "<i>", "</i>", "&amp;lt;", "="]
+    let seed: u64 = 7
+    for _ in 0..3000 {
+        let source = ""
+        for _ in 0..14 {
+            seed = (seed * 48271) % 2147483647
+            source.push(pieces[seed % pieces.len()])
+        }
+        let out = rich_html(source)
+        assert rich_problem(out) == ""
+        assert rich_html(out) == out
+        assert rich_text(out) == rich_text(source)
+    }
+}
+
+test "the words of rich text come without markup" {
+    assert rich_text("<h2>Plan</h2><ul><li>a <b>b</b></li><li>c</li></ul><p>R&amp;D<br>x</p>") == "Plan\na b\nc\nR&D\nx"
+    assert rich_text("<p><br></p><p>&nbsp;</p>") == "" && rich_text("") == ""
+}

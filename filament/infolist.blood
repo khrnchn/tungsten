@@ -20,6 +20,10 @@ priv fn entry_text(f: Field, value: str) -> str {
             else { "<div class=\"fi-in-icon\">${icon("o-x-circle", "lg", "fi-color fi-color-danger fi-text-color-500 dark:fi-text-color-600")}<span class=\"fi-sr-only\">No</span></div>" }
     }
     if f.kind == "markdown" { return "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-prose\">${markdown(value)}</div>" }
+    if f.kind == "rich" {
+        let content = rich_html(value)
+        return if content.is_empty() { nothing } else { "<div class=\"fi-in-text fi-in-text-item fi-size-sm fi-prose\">$content</div>" }
+    }
     if f.kind == "color" && field_error(f, value).is_empty() {
         return "<div class=\"fi-in-color\"><div class=\"fi-in-color-item\" role=\"img\" aria-label=\"${esc(value)}\" title=\"${esc(value)}\" style=\"background-color: ${esc(value)}\"></div></div>"
     }

@@ -1,0 +1,170 @@
+namespace filament
+
+priv fn tagged() -> Application needs { sql.Db } fails { std.sys.IoError, marrow.Error } {
+    let tags = Resource {
+        slug: "tags", title: "name", singular: "Tag", plural: "Tags", soft_delete: true,
+        fields: [field("name", "Name", "text"), field("team", "Team", "text")],
+        columns: [column("name", "Tag").searchable()],
+        policy: .Some(policy().allow_all("Administrator").allow("Editor", [.List,.View,.Edit])
+            .only("Editor","team",.Is("Open")).when("Editor",.Edit,"name",.Not("Locked"))),
+    }
+    let projects = Resource {
+        slug: "projects", title: "name", singular: "Project", plural: "Projects", importable: true, replicable: true, soft_delete: true,
+        fields: [
+            field("name", "Name", "text").required(),
+            field("tags", "Tags", "select").belongs_to_many("tags", "project_tags", [field("note", "Note", "text").limit(20)]),
+        ],
+        columns: [column("name", "Name"), column("tags", "Tags").tags().searchable().multi_filter()],
+        policy: .Some(policy().allow_all("Administrator").allow("Editor", [.List,.View,.Edit,.Create,.Export,.History])
+            .when("Editor",.Edit,"name",.Not("Closed"))),
+    }
+    let links = marrow.LinkEdit { name: "tags", mode: .Attach, pairs: [
+        marrow.Pair { id: 1, extra: panel_values("note=First") },
+        marrow.Pair { id: 2, extra: panel_values("note=Concealed") },
+    ] }
+    seeded_app(Panel { brand: "Work", resources: [projects, tags] }, [
+        marrow.Write { table: "tags", values: panel_values("name=Green&team=Open") },
+        marrow.Write { table: "tags", values: panel_values("name=Secret&team=Hidden") },
+        marrow.Write { table: "tags", values: panel_values("name=Blue&team=Open") },
+        marrow.Write { table: "tags", values: panel_values("name=Locked&team=Open") },
+        marrow.Write { table: "projects", values: panel_values("name=Demo"), links: [links] },
+        marrow.Write { table: "projects", values: panel_values("name=Closed") },
+    ])?
+}
+
+test "many links limit titles, counts, filters, search, export, history, copies and tools" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = tagged()?
+        let editor = asker("Editor")
+        let path = "/admin/projects"
+        for suffix in ["", "/1", "/1/edit", "/1/replicate", "/1/history", "/export", "/data"] {
+            let page = served(mut app, editor, "$path$suffix", false, [])
+            let text = panel_body(page)
+            assert page.status == 200 && text.contains("Green")
+            assert !text.contains("Secret") && !text.contains("Concealed")
+        }
+        let copy = panel_values("name=Copy&@replica=1.1&tags.0=1")
+        assert served(mut app, editor, "$path/create", true, copy).status == 303
+        let linked = app.schema.query("projects").linked("tags")?.get(3)?
+        assert linked.len() == 1 && linked[0].extra.get("note")? == "First"
+        let projects = app.panel.resources[0]
+        let q = visible(app, projects, editor)
+        let fields = schema(app, projects, editor)?
+        let count = [column("tags", "Tags").link_count()].to_vec()
+        assert table_csv(q.clone().sort("id"), count, fields, [])? == "Tags\r\n1\r\n0\r\n1\r\n"
+        for bad in ["filter_tags=2", "filter_tags=Secret", "q=secret"] {
+            assert select_table(q, projects.columns, fields, panel_values(bad))?.total == 0
+        }
+        assert select_table(q, projects.columns, fields, panel_values("filter_tags=Green"))?.total == 2
+        let book = served(mut app, editor, "$path/export/options", true, panel_values("column.tags=1&pick.tags=1&format=xlsx&view="))
+        let .Bytes(data) = book.body else { fail marrow.Error.Invalid }
+        let text = read_workbook(data)?
+        assert text.contains("Green") && !text.contains("Secret")
+        let read = use_tool(app, editor, "read_record", r#"{"resource":"projects","id":1}"#)?.text
+        assert read.contains("Green") && !read.contains("Secret")
+        let list = use_tool(app, editor, "list_records", r#"{"resource":"projects","filters":[{"field":"tags","match":"is","value":"Green"}]}"#)?.text
+        assert list.contains("Demo") && !list.contains("Closed") && !list.contains("Secret")
+        assert use_tool(app, editor, "update_record", r#"{"resource":"projects","id":1,"values":[{"field":"tags","value":"Blue"}]}"#)?.text.contains("record form")
+        assert served(mut app, editor, "$path/1/edit", true, panel_values("revision=1&name=Demo&tags.1=2")).status == 422
+        assert served(mut app, editor, "$path/1/edit", true, panel_values("revision=1&name=Demo&tags.0=3")).status == 303
+        let pairs = app.schema.query("projects").linked("tags")?.get(1)?
+        assert pairs.len() == 2 && pairs[0].record.id == 2 && pairs[0].extra.get("note")? == "Concealed"
+        let undo = panel_body(served(mut app, editor, "$path/1/history/2", false, []))
+        assert undo.contains("Green") && undo.contains("First") && !undo.contains("Concealed")
+        assert served(mut app, editor, "$path/1/history/2", true, panel_values("revision=2&field_tags=1")).status == 303
+        let back = app.schema.query("projects").linked("tags")?.get(1)?
+        assert back.len() == 2 && back[0].extra.get("note")? == "First" && back[1].extra.get("note")? == "Concealed"
+    }
+}
+
+test "many links check both ends and validate pair edits with undo" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = tagged()?
+        let editor = panel_actor("Editor")
+        let base = "/admin/projects/1"
+        let attach = "$base/attach/@tags"
+        let choose = panel_body(served(mut app, editor, attach, false, []))
+        assert choose.contains("Blue") && !choose.contains("Green") && !choose.contains("Secret")
+        let sent = panel_values("revision=1&row_3=1")
+        assert served(mut app, editor, "/admin/projects/2/attach/@tags", true, sent).status == 403
+        for id in [2u64, 99] {
+            let bad = served(mut app, editor, attach, true, panel_values("revision=1&row_3=1&row_$id=1"))
+            assert bad.status == 422 && !panel_body(bad).contains("Secret")
+        }
+        assert served(mut app, editor, "/admin/tags/4/edit", false, []).status == 403
+        assert served(mut app, editor, attach, true, panel_values("revision=1&row_3=1&row_4=1")).status == 303
+        assert served(mut app, editor, attach, true, sent).status == 409
+        let edit = "$base/pair/@tags.3"
+        assert served(mut app, editor, edit, false, []).status == 200
+        assert served(mut app, editor, edit, true, panel_values("revision=2&row_3=1&note=abcdefghijklmnopqrstuvwxyz")).status == 422
+        assert served(mut app, editor, edit, true, panel_values("revision=2&row_3=1&note=%3Cold%3E")).status == 303
+        let page = panel_body(served(mut app, editor, base, false, []))
+        assert page.contains("&lt;old&gt;") && !page.contains("Concealed")
+        assert served(mut app, editor, "$base/history/3", true, panel_values("revision=3&field_tags=1")).status == 303
+        assert !panel_body(served(mut app, editor, base, false, [])).contains("&lt;old&gt;")
+        assert served(mut app, editor, "$base/detach/@tags.3", true, panel_values("revision=4&row_3=1")).status == 303
+        assert app.schema.query("projects").link_counts("tags")?.get(1)? == 3
+    }
+}
+
+test "many links search beyond the first page and import by visible title" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = tagged()?
+        let editor = panel_actor("Editor")
+        let tags: Vec<marrow.Write> = []
+        for i in 100..160 { tags.push(marrow.Write { table: "tags", values: panel_values("name=Tag+$i&team=Open") }) }
+        let _ = app.schema.save_all(tags)?
+        let path = "/admin/projects/1/edit"
+        let page = panel_body(served(mut app, editor, path, false, []))
+        assert page.contains("name=\"@find.tags\"") && !page.contains("Tag 159")
+        let search = panel_values("name=Demo&revision=1&tags.0=1&@find.tags=159&@rows=show+tags+0")
+        let found = panel_body(served(mut app, editor, path, true, search))
+        assert found.contains("Green") && found.contains("Tag 159") && !found.contains("Tag 100")
+        let run = "/admin/projects/import/run"
+        let bad = panel_values("csv=Name,Tags%0ABad,Secret")
+        assert served(mut app, editor, run, true, bad).status == 422
+        let csv = panel_values("csv=Name,Tags%0AGood,%22Green,Blue%22")
+        assert served(mut app, editor, run, true, csv).status == 303
+        assert app.schema.query("projects").link_counts("tags")?.get(3)? == 2
+    }
+}
+
+test "many links preserve trashed pairs and hide changes to inaccessible pairs" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = tagged()?
+        let admin = panel_actor("Administrator")
+        let editor = panel_actor("Editor")
+        let path = "/admin/projects/1"
+        let changed = panel_values("revision=1&row_2=1&note=Unseen")
+        assert served(mut app, admin, "$path/pair/@tags.2", true, changed).status == 303
+        let history = panel_body(served(mut app, editor, "$path/history", false, []))
+        assert !history.contains("Unseen") && !history.contains("Concealed") && !history.contains("Undo this change")
+        assert served(mut app, editor, "$path/history/2", true, panel_values("revision=2&field_tags=1")).status == 422
+        assert served(mut app, admin, "/admin/tags/bulk/delete", true, panel_values("row_1=1")).status == 303
+        let hidden = panel_body(served(mut app, editor, path, false, []))
+        assert !hidden.contains("Green") && !hidden.contains("First") && !hidden.contains("Secret")
+        assert served(mut app, editor, "$path/edit", true, panel_values("revision=2&name=New&tags.0=3")).status == 303
+        assert served(mut app, admin, "/admin/tags/trash/restore", true, panel_values("row_1=2")).status == 303
+        let all = app.schema.query("projects").linked("tags")?.get(1)?
+        assert all.len() == 3 && all[0].extra.get("note")? == "First" && all[1].extra.get("note")? == "Unseen"
+        assert served(mut app, admin, "/admin/projects/bulk/delete", true, panel_values("row_1=3")).status == 303
+        assert served(mut app, admin, "/admin/projects/trash/restore", true, panel_values("row_1=4")).status == 303
+        assert app.schema.query("projects").link_counts("tags")?.get(1)? == 3
+    }
+}
+
+test "many links round trip a workbook with commas in titles" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = tagged()?
+        let editor = panel_actor("Editor")
+        let _ = app.schema.save("tags", 1, 1, panel_values("name=One%2C+two&team=Open"))?
+        let params = panel_values("column.name=1&pick.name=1&column.tags=1&pick.tags=1&format=xlsx&view=")
+        let book = served(mut app, editor, "/admin/projects/export/options", true, params)
+        let .Bytes(data) = book.body else { fail marrow.Error.Invalid }
+        let plan = read_import(app, app.panel.resources[0], editor, csv_input(read_workbook(data)?))?
+        assert plan.errors.is_empty() && plan.writes.len() == 2
+        let saved = app.schema.save_all(plan.writes)?
+        let found = app.schema.query("projects").filter("tags", "1").get()?
+        assert saved.len() == 2 && found.len() == 2
+    }
+}

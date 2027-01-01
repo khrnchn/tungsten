@@ -366,3 +366,20 @@ test "the example in the README works" {
         assert cheap.len() == 1 && authors.get(ana.id)?.values.get("name")? == "Ana"
     }
 }
+
+test "formatted text is searched by its words" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = Schema { models: [Model { table: "notes", title: "name", history: false, withheld: [], columns: [
+            Column { name: "name", kind: .Text, distinct: false, labels: [] }, Column { name: "body", kind: .Html, distinct: false, labels: [] },
+        ] }] }
+        db.create_tables()?
+        for body in ["<h2>One</h2><p>t<strong>w</strong>o R&amp;D &amp;lt; 5 &lt; 6 <a href=\"https://site.example\" rel=\"noreferrer\">link</a></p>", "<p>a &lt; b</p>", "<p>a &gt; b</p>", ""] {
+            let values: Map<str, str> = []
+            values.insert("body", body.clone())
+            db.save("notes", 0, 0, values)?
+        }
+        for text in ["one two", "r&d", "&lt; 5 < 6", "LINK", "site.example"] { assert ids_of(db.query("notes").containing(["body"], text).get()?) == [1] }
+        for text in ["strong", "href", "noreferrer", "amp;"] { assert db.query("notes").containing(["body"], text).count()? == 0 }
+        assert ids_of(db.query("notes").containing(["body"], "a < b").get()?) == [2]
+    }
+}

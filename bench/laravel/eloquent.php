@@ -37,6 +37,7 @@ $capsule->addConnection([
 ]);
 $capsule->bootEloquent();
 $db = $capsule->getConnection();
+$size = 20;
 
 $filtered = fn (int $low, int $high) => Book::where('in_print', true)->whereBetween('price', [$low, $high]);
 
@@ -48,12 +49,12 @@ $operations = [
     'read' => fn (int $after) => Book::where('id', '>', $after)->orderBy('id')->limit(1000)->get(),
     'update' => fn (int $id, float $price) => Book::whereKey($id)->update(['price' => $price]),
     'insert' => fn (array $book) => Book::create($book)->id,
-    'insert_many' => fn (array $books) => $db->transaction(function () use ($books) {
-        foreach ($books as $book) {
-            $id = Book::create($book)->id;
+    'insert_many' => fn (array $books) => $db->transaction(function () use ($books, $db, $size) {
+        foreach (array_chunk($books, $size) as $chunk) {
+            Book::fillAndInsert($chunk);
         }
 
-        return $id;
+        return (int) $db->getPdo()->lastInsertId();
     }),
 ];
 

@@ -22,6 +22,10 @@ $insert = $db->prepare('
     INSERT INTO books (title, author_id, price, in_print, published, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
 ');
+$size = 20;
+$insertMany = $db->prepare('
+    INSERT INTO books (title, author_id, price, in_print, published, created_at, updated_at)
+    VALUES '.implode(', ', array_fill(0, $size, '(?, ?, ?, ?, ?, ?, ?)')));
 
 function run(PDOStatement $statement, int|float|string ...$values): PDOStatement
 {
@@ -48,11 +52,17 @@ $operations = [
     'read' => fn (int $after) => run($read, $after)->fetchAll(),
     'update' => fn (int $id, float $price) => run($update, $price, gmdate('Y-m-d H:i:s'), $id)->rowCount(),
     'insert' => $create,
-    'insert_many' => function (array $books) use ($db, $create) {
+    'insert_many' => function (array $books) use ($db, $insertMany, $size) {
         $db->beginTransaction();
-        foreach ($books as $book) {
-            $id = $create($book);
+        foreach (array_chunk($books, $size) as $chunk) {
+            $now = gmdate('Y-m-d H:i:s');
+            $values = [];
+            foreach ($chunk as $book) {
+                array_push($values, $book['title'], $book['author_id'], $book['price'], (int) $book['in_print'], $book['published'], $now, $now);
+            }
+            run($insertMany, ...$values);
         }
+        $id = (int) $db->lastInsertId();
         $db->commit();
 
         return $id;

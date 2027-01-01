@@ -3,6 +3,7 @@ import { client, db, drizzleVersion, platform } from './client.ts'
 import { main } from './harness.ts'
 import { books } from './schema.ts'
 
+const size = 20
 const filter = (low: number, high: number) => and(eq(books.inPrint, true), between(books.price, low, high))
 
 main(
@@ -21,7 +22,9 @@ main(
         insert_many: (rows) =>
             db.transaction((tx) => {
                 let id = 0
-                for (const book of rows) id = Number(tx.insert(books).values(book).run().lastInsertRowid)
+                for (let start = 0; start < rows.length; start += size) {
+                    id = Number(tx.insert(books).values(rows.slice(start, start + size)).run().lastInsertRowid)
+                }
                 return id
             }),
     },

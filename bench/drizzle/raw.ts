@@ -20,6 +20,11 @@ const insert = client.prepare(`
     INSERT INTO books (title, author_id, price, in_print, published, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
 `)
+const size = 20
+const insertMany = client.prepare(`
+    INSERT INTO books (title, author_id, price, in_print, published, created_at, updated_at)
+    VALUES ${Array(size).fill('(?, ?, ?, ?, ?, ?, ?)').join(', ')}
+`)
 
 function create({ title, authorId, price, inPrint, published }: NewBook) {
     const time = now()
@@ -41,7 +46,14 @@ main(
         insert: create,
         insert_many: client.transaction((books: NewBook[]) => {
             let id = 0
-            for (const book of books) id = create(book)
+            for (let start = 0; start < books.length; start += size) {
+                const time = now()
+                const values: (string | number)[] = []
+                for (const { title, authorId, price, inPrint, published } of books.slice(start, start + size)) {
+                    values.push(title, authorId, price, Number(inPrint), published, time, time)
+                }
+                id = Number(insertMany.run(...values).lastInsertRowid)
+            }
             return id
         }),
     },

@@ -96,7 +96,7 @@ pub fn Query.any_of(move q: Query, name: str, values: Vec<str>) -> Query {
     let c = q.column(name)
     let target = sql"t.${quoted(name)}"
     let parts: Vec<sql.Query> = []
-    let plain: Vec<sql.Query> = []
+    let plain: Vec<sql.Val> = []
     for value in values {
         if value.is_empty() && !(c.kind is .Boolean) {
             parts.push(sql"$target is null")
@@ -106,11 +106,18 @@ pub fn Query.any_of(move q: Query, name: str, values: Vec<str>) -> Query {
             let item = std.json.encode(value)
             parts.push(sql"instr($target, ${"[$item"}) > 0 or instr($target, ${",$item"}) > 0")
         } else if (try value_for(c, value)).ok() is .Some(typed) {
-            plain.push(sql"$typed")
+            plain.push(typed)
         }
     }
     if plain.len() == 1 { parts.push(sql"$target = ${plain[0]}") }
-    if plain.len() > 1 { parts.push(sql"$target in (${sql.join_queries(plain, ", ")})") }
+    if plain.len() > 1 {
+        let list = sql.begin(plain.len(), 64)
+        for i in 0..plain.len() {
+            if i > 0 { list.lit(", ") }
+            list.push_val(plain[i].clone())
+        }
+        parts.push(sql"$target in (${list.finish()})")
+    }
     if parts.is_empty() { parts.push(sql"0") }
     q.where_sql(sql.join_queries(parts, " or "))
 }
@@ -309,6 +316,24 @@ priv fn Query.push_order(q: Query, mut out: sql.QueryBuilder) {
     if q.most is .Some(most) { out.lit(" limit $most"); out.push_query(sql" offset ${q.skipped}") }
 }
 
+// A later page sorts every row up to its end. Sort only IDs there, and then
+// read the few records on the page, so that no other column is carried along.
+priv fn Query.push_page(q: Query, mut out: sql.QueryBuilder) {
+    let by_id = q.order.is_empty() || (q.ordered_by_id && q.order.len() == 1)
+    if by_id || q.skipped == 0 {
+        q.push_from(mut out)
+        q.push_order(mut out)
+        return
+    }
+    out.lit(" from (select t.id as id")
+    q.push_from(mut out)
+    q.push_order(mut out)
+    out.lit(") page join \"")
+    out.lit(q.model.table)
+    out.lit("\" t on t.id = page.id")
+    Query { most: .None, ..q.clone() }.push_order(mut out)
+}
+
 priv fn Query.can_select(q: Query, names: Vec<str>) -> bool {
     !q.invalid && names.all { name => system_column(name) || has_column(q.model, name) }
 }
@@ -321,8 +346,7 @@ priv fn Query.read(q: Query, scope: sql.TxScope) -> Vec<Record> needs { sql.Db }
     let query = sql.begin(8, 512)
     query.lit("select t.id, t.revision")
     for name in names { query.lit(", t.\""); query.lit(name); query.lit("\"") }
-    q.push_from(mut query)
-    q.push_order(mut query)
+    q.push_page(mut query)
     let out: Vec<Record> = []
     for item in run(scope, .Query, query.finish())? { out.push(record_from(names, item)) }
     if !q.model.many.is_empty() && q.picked.is_empty() && !out.is_empty() { q.load_ids(scope, mut out)? }
@@ -341,8 +365,7 @@ pub fn Query.get_as<T: sql.Row>(q: Query) -> Vec<T> needs { sql.Db } fails { Err
         word = "\", t.\""
     }
     query.lit("\"")
-    q.push_from(mut query)
-    q.push_order(mut query)
+    q.push_page(mut query)
     query.finish().with_prepare(.Always).query_as<T>() catch { e => fail error_from(e) }
 }
 

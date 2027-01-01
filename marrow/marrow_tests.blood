@@ -82,6 +82,51 @@ test "a batch is saved together or not at all" {
     }
 }
 
+test "a batch returns what a read returns, in its own order" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = seeded([author("name=Ana")])?
+        let prices = ["", "0", "-0.0", "5.0", "1.50", "007", "0.1", "1e3", "1e18", "1e-7", "-7.125", "9223372036854775807"]
+        let batch: Vec<Write> = []
+        for i in 0..47 { batch.push(book("title=Book+$i&author=1&out=yes&tags=[%22a%22]&code=$i&price=${prices[i % prices.len()]}")) }
+        // Another table splits the run of new books.
+        batch.push(author("name=Ben"))
+        for i in 47..72 { batch.push(book("title=Book+$i")) }
+        for round in 1u64..=2 {
+            let saved = db.save_all(batch)?
+            let edits: Vec<Write> = []
+            for i in 0..batch.len() {
+                let Record { id, revision, values } = saved[i].clone()
+                let read = db.query(batch[i].table).find(id)?.get()?
+                assert revision == round && read.revision == round && read.values == values
+                assert values.lookup("title") == batch[i].values.lookup("title")
+                edits.push(Write { table: batch[i].table.clone(), id, revision, values })
+            }
+            batch = edits
+        }
+    }
+}
+
+test "every page is a slice of the whole order" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let batch: Vec<Write> = [author("name=ana"), author("name=Ben"), author("name=")]
+        for i in 0..30 { batch.push(book("title=${["b", "B", "a", ""][i % 4]}&author=${1 + i % 3}&price=${i % 7}&out=${i % 2}")) }
+        let db = seeded(batch)?
+        let found = db.query("books").filter("out", "1").between("price", "1", "5")
+        let orders = [
+            found.clone(), found.clone().sort("id"), found.clone().sort("title"), found.clone().sort("title", true).sort("id"),
+            found.clone().sort("author").sort("price", true), found.clone().group("author"), found.clone().guard("authors", .Nothing).sort("author"),
+        ]
+        for query in orders {
+            let whole = ids_of(query.get()?)
+            assert whole.len() == 11
+            for skipped in 0..13 {
+                let page = ids_of(query.clone().limit(4, skipped).get()?)
+                assert page == whole[std.num.min(skipped, 11)..std.num.min(skipped + 4, 11)].to_vec()
+            }
+        }
+    }
+}
+
 test "a single save without history changes nothing when it fails" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
         let db = Schema { models: [

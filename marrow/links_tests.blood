@@ -98,3 +98,28 @@ test "many links load for more records than one statement takes parameters" {
         assert found[0].values.get("writers")? == "" && found[32999].values.get("writers")? == "[\"1\"]"
     }
 }
+
+test "a batch with links and guards in its middle keeps its order" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let db = library()
+        db.models[1].many.push(Many { name: "writers", target: "authors", through: "credits" })
+        db.create_tables()?
+        let batch: Vec<Write> = []
+        for i in 0..52 { batch.push(author("name=Author+$i&team=A")) }
+        batch[22] = db.query("authors").guard("authors", .Only { column: "team", value: "A" }).protect(batch[22].clone())
+        let linked = book("title=Trees&price=007")
+        linked.links.push(LinkEdit { name: "writers", mode: .Attach, pairs: [Pair { id: 23 }] })
+        batch.push(linked)
+        for i in 53..75 { batch.push(author("name=Author+$i&team=A")) }
+        let saved = db.save_all(batch)?
+        assert saved.len() == batch.len()
+        for i in 0..batch.len() {
+            let read = db.query(batch[i].table).find(saved[i].id)?.get()?
+            for name in saved[i].values.keys_view() { assert read.values.lookup(name) == saved[i].values.lookup(name) }
+            assert read.revision == saved[i].revision && saved[i].values.lookup(if i == 52 { "title" } else { "name" }) == .Some(if i == 52 { "Trees" } else { "Author $i" })
+        }
+        assert db.history("books", 1)?[0].values.get("writers")?.contains("23")
+        batch[40] = db.query("authors").guard("authors", .Only { column: "team", value: "B" }).protect(batch[40].clone())
+        assert (try db.save_all(batch)).is_err() && db.query("authors").count()? == 74
+    }
+}

@@ -108,10 +108,11 @@ The [runner](run.ts) prints Markdown tables and writes `bench/out/results.json`,
 | Records | `marrow-records` | `marrow-c-records` | Read string maps, then find and save the entire record for an edit, checking its revision |
 | History | `marrow-history` | `marrow-c-history` | Read structs and store a snapshot for every write. Updates also read the matching record |
 
-All six variants skip trashed records, sort titles without regard to ASCII case and break ties by ID. The seed has no trashed rows and uses unique, consistently capitalized titles, so the extra work leaves the results unchanged. Marrow tracks revisions even with history off. Inserts return full records. For `insert_many`, Marrow calls `save_all` once and shares a timestamp across the batch. The other contenders call their insert operation for each book.
+All six variants skip trashed records, sort titles without regard to ASCII case and break ties by ID. The seed has no trashed rows and uses unique, consistently capitalized titles, so the extra work leaves the results unchanged. Marrow tracks revisions even with history off. Inserts return full records. For `insert_many`, Marrow calls `save_all` once and shares a timestamp across the batch.
 
 - **Engines.** The default Blood driver and raw Blood use `bsqlite`, written in Blood. [libsqlite](../libsqlite/README.md) and PHP load a C library built from better-sqlite3's SQLite source and options. Bun has its own build. There is no raw libsqlite row.
 - **Queries.** Marrow reuses prepared statements. Drizzle runs with and without explicit preparation on both Node and Bun. Marrow loads authors in a second query. The raw SQL joins limit books in a subquery to avoid sorting the whole join on `bsqlite`.
+- **Inserting 1,000.** Every contender puts 20 books in one statement, which was the best or close to the best of 10, 20, 50, 200 and 1,000 for each of them. Marrow does this by itself. Eloquent uses `fillAndInsert`, which returns no models.
 - **Models.** Eloquent runs with `illuminate/database` alone, without the Laravel application or model events. It casts attributes lazily, so reading only an ID for the checksum can skip conversions. PHP runs with OPcache and JIT enabled.
 
 ## Add a contender

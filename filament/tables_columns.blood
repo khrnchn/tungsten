@@ -53,6 +53,37 @@ priv fn table_date(value: str, format: str) -> str {
     value.clone()
 }
 
+// The value of a cell as text, in the format of its column.
+priv fn table_display(c: Column, value: str) -> str {
+    if c.as_boolean { return table_boolean(value) }
+    if c.is_numeric {
+        if c.currency.is_empty() { return grouped_number(value) }
+        if (try decimal.Decimal.parse_exact(value)).ok() is .Some(n) { return table_amount(c, n) }
+    }
+    if !c.date_format.is_empty() { return table_date(value, c.date_format) }
+    if c.as_since { return table_date(value, if value.len() == 10 { "%d %b %Y" } else { "%d %b %Y %H:%M UTC" }) }
+    value.clone()
+}
+
+/// How long before `now` this was, in the largest unit that fits. Dates count whole days.
+priv fn time_since(value: str, now: str) -> Option<str> {
+    let day = value.len() == 10
+    if day && now.len() < 10 { return .None }
+    let start = (try std.time.parse_rfc3339(if day { "${value}T00:00:00Z" } else { value.clone() })).ok() ?? { return .None }
+    let end = (try std.time.parse_rfc3339(if day { "${now[0..10]}T00:00:00Z" } else { now.clone() })).ok() ?? { return .None }
+    let passed = (end.ns - start.ns) / 1000000000
+    if passed == 0 { return .Some(if day { "today" } else { "just now" }) }
+    let n = if passed < 0 { -passed } else { passed }
+    let (count, unit) = if n < 60 { (n, "second") }
+        else if n < 3600 { (n / 60, "minute") }
+        else if n < 86400 { (n / 3600, "hour") }
+        else if n < 604800 { (n / 86400, "day") }
+        else if n < 2592000 { (n / 604800, "week") }
+        else if n < 31536000 { (std.num.min(n / 2592000, 11), "month") }
+        else { (n / 31536000, "year") }
+    .Some("$count $unit${if count == 1 { "" } else { "s" }} ${if passed < 0 { "from now" } else { "ago" }}")
+}
+
 // Only plain hexadecimal notation may enter the style attribute.
 priv fn table_hex_color(value: str) -> bool {
     if !value.starts_with("#") || (value.len() != 4 && value.len() != 7) { return false }
@@ -63,7 +94,8 @@ priv fn table_hex_color(value: str) -> bool {
 }
 
 /// The content of a cell. `value` is what a list shows and `stored` the value behind it.
-priv fn table_cell(c: Column, value: str, stored: str = "", detail: str = "") -> str {
+/// Without the time of the request, `now`, a relative time shows the exact one.
+priv fn table_cell(c: Column, value: str, stored: str = "", detail: str = "", now: str = "") -> str {
     let align = if c.is_numeric { " fi-align-end" } else { "" }
     let below = if detail.is_empty() { "" } else { "<p class=\"fi-ta-text-description\">${esc(detail)}</p>" }
     let stacked = if below.is_empty() { "" } else { " fi-ta-text-has-descriptions" }
@@ -78,7 +110,7 @@ priv fn table_cell(c: Column, value: str, stored: str = "", detail: str = "") ->
         html.push("</ul>")
         return html
     }
-    let display = if c.as_boolean { table_boolean(value) } else { value.clone() }
+    let display = table_display(c, value)
     let symbol = c.icons.get_cloned(key) ?? ""
     let color = table_tone(c, key, display)
     if symbol.is_empty() && c.as_boolean && !c.as_badge && (display == "Yes" || display == "No") {
@@ -92,11 +124,6 @@ priv fn table_cell(c: Column, value: str, stored: str = "", detail: str = "") ->
     if c.as_swatch && table_hex_color(value) {
         return "<div class=\"fi-ta-color\"><div class=\"fi-ta-color-item\" role=\"img\" aria-label=\"$value\" title=\"$value\" style=\"background-color:$value\"></div></div>"
     }
-    if c.is_numeric {
-        if c.currency.is_empty() { display = grouped_number(value) }
-        else if (try decimal.Decimal.parse_exact(value)).ok() is .Some(n) { display = table_amount(c, n) }
-    }
-    if !c.date_format.is_empty() { display = table_date(value, c.date_format) }
     let text = esc(display)
     let title = ""
     if c.max_length > 0 && display.len() > c.max_length {
@@ -111,6 +138,7 @@ priv fn table_cell(c: Column, value: str, stored: str = "", detail: str = "") ->
             text = "${esc(display[0..end].clone().trim_end())}..."
         }
     }
+    if c.as_since && time_since(value, now) is .Some(ago) { text = "<time datetime=\"${esc(value)}\" title=\"${esc(display)}\">$ago</time>" }
     text = "${esc(c.before)}$text${esc(c.after)}"
     let kind = " fi-size-sm"
     let box = if c.is_numeric { " fi-numeric" } else { "" }

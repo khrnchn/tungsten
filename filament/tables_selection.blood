@@ -19,8 +19,8 @@ priv fn across_pages(app: Application, r: Resource, s: Session, query: marrow.Qu
     let .Some(state) = params_of(view) else { return .Some(http.Response.status(400)) }
     let fields = schema(app,r,s)?
     let page = table_state(cols, fields, state, tabs)
-    // An unknown option would be ignored and widen the selection.
-    if view != table_url("", page, page.page, page.sort, page.descending)[1..] { return .Some(http.Response.status(400)) }
+    // An unknown option would be ignored and widen the selection. So would the trash, which no bulk action reaches.
+    if !page.trashed.is_empty() || view != table_url("", page, page.page, page.sort, page.descending)[1..] { return .Some(http.Response.status(400)) }
     let matches = table_matches(query, cols, fields, page).get()?
     let ids: Vec<str> = []
     for row in matches { ids.push("${row.id}") }

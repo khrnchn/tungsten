@@ -32,6 +32,13 @@ pub struct Column {
     pub tones: Map<str,str> = []
     pub icons: Map<str,str> = []
     pub heading: str = ""
+    pub can_copy: bool = false
+    pub as_since: bool = false
+    pub starts_hidden: bool = false
+    pub link: str = ""
+    pub new_tab: bool = false
+    // The address that `link` became for the record of a view page.
+    priv href: str = ""
 }
 
 pub fn column(name: str, label: str) -> Column {
@@ -41,7 +48,10 @@ pub fn column(name: str, label: str) -> Column {
 pub fn Column.sortable(move c: Column) -> Column { Column { can_sort: true, ..c } }
 pub fn Column.searchable(move c: Column) -> Column { Column { can_search: true, ..c } }
 pub fn Column.individually_searchable(move c: Column) -> Column { Column { can_target: true, ..c } }
-pub fn Column.toggleable(move c: Column) -> Column { Column { can_hide: true, ..c } }
+/// Let people hide the column, or show it if it starts hidden.
+pub fn Column.toggleable(move c: Column, hidden_by_default: bool = false) -> Column { Column { can_hide: true, starts_hidden: hidden_by_default, ..c } }
+/// Show a button that copies the whole value.
+pub fn Column.copyable(move c: Column) -> Column { Column { can_copy: true, ..c } }
 pub fn Column.summarize(move c: Column) -> Column {
     Column { has_sum: true, is_numeric: true, show_summary: true, ..c }
 }
@@ -80,6 +90,8 @@ pub fn Column.prefix(move c: Column, text: str) -> Column { Column { before: tex
 pub fn Column.suffix(move c: Column, text: str) -> Column { Column { after: text.clone(), ..c } }
 /// Format a stored date, or date and time, with std.time directives such as "%d %b %Y".
 pub fn Column.date(move c: Column, format: str) -> Column { Column { date_format: format.clone(), ..c } }
+/// Show how long ago a date or a time of the record was, with the exact one as its tooltip.
+pub fn Column.since(move c: Column) -> Column { Column { as_since: true, ..c } }
 /// Color one stored value: success, warning, danger, info, primary or gray.
 pub fn Column.tone(move c: Column, value: str, color: str) -> Column {
     c.tones.insert(value.clone(), color.clone())
@@ -109,8 +121,9 @@ pub struct TableTab {
 priv fn table_params(r: Resource, params: Map<str,str>) -> Map<str,str> {
     let data = params.clone()
     let order = if r.default_sort.is_empty() { r.order_column.clone() } else { r.default_sort.clone() }
-    if data.contains("configured") || (r.default_filters.is_empty() && order.is_empty()) { return data }
+    if data.contains("configured") || (r.default_filters.is_empty() && order.is_empty() && r.default_group.is_empty()) { return data }
     data.insert("configured","1")
+    if !data.contains("group") && !r.default_group.is_empty() { data.insert("group",r.default_group.clone()) }
     if !data.contains("sort") && !order.is_empty() {
         data.insert("sort",order)
         if r.default_descending { data.insert("dir","desc") }
@@ -144,6 +157,10 @@ pub struct TableSelection {
     pub filters: Vec<TableFilter> = []
     pub targeted: Map<str,str> = []
     pub hidden: Vec<str> = []
+    // The parameters of the columns that differ from how they start.
+    priv switched: Vec<str> = []
+    // "with" or "only". It asks for records from the trash and gives no right to them.
+    priv trashed: str = ""
     priv by_day: bool = false
     pub group_descending: bool = false
     // Every number behind a total, and the options of each choice filter.
@@ -213,16 +230,54 @@ priv fn table_state(cols: Vec<Column>, fields: Vec<Field>, params: Map<str,str>,
             let text = (params.get("search_${c.name}") ?? "").trim()
             if !text.is_empty() { page.targeted.insert(c.name.clone(), text) }
         }
-        if c.can_hide && (params.get("hide_${c.name}") ?? "") == "1" {
-            page.hidden.push(c.name.clone())
+        if c.can_hide {
+            let switch = if c.starts_hidden { "show_${c.name}" } else { "hide_${c.name}" }
+            let switched = params.lookup(switch) == .Some("1")
+            if switched != c.starts_hidden { page.hidden.push(c.name.clone()) }
+            if switched { page.switched.push(switch) }
         }
         if c.can_filter && table_filter(c, fields, params) is .Some(f) { page.filters.push(f) }
     }
-    if page.hidden.len() == cols.len() { page.hidden.clear() }
+    if page.hidden.len() == cols.len() {
+        page.hidden.clear()
+        page.switched.clear()
+    }
+    let deleted = params.get("trashed") ?? ""
+    if deleted is "with" | "only" { page.trashed = deleted }
     let size = std.num.parse_u64(params.get("per_page") ?? "") ?? 10
     if table_sizes().contains(size) { page.per_page = size }
     page.page = std.num.max(std.num.parse_u64(params.get("page") ?? "") ?? 1, 1)
     page
+}
+
+/// Whether the options of this table name things that exist and fit together.
+priv fn table_options_valid(r: Resource) -> bool {
+    let all = r.columns.clone()
+    for c in r.export_columns { all.push(c.clone()) }
+    for c in all {
+        let f = r.fields.find { f => f.name == c.name }
+        let image = f is .Some(shown) && shown.upload()
+        if (c.new_tab && c.link.is_empty()) || (c.starts_hidden && !c.can_hide) { return false }
+        if !c.link.is_empty() && (c.can_edit || image || !link_valid(r, c.link)) { return false }
+        if c.can_copy && (c.can_edit || image || c.as_count) { return false }
+        // Other times are local to whoever typed them, so nobody knows how long ago they were.
+        if c.as_since && (c.can_edit || !(c.name is "created_at" | "updated_at" || (f is .Some(day) && day.kind == "date"))) { return false }
+    }
+    for f in r.fields {
+        let c = f.display
+        if c.new_tab && c.link.is_empty() || c.can_copy || c.as_since { return false }
+        if c.link.is_empty() { continue }
+        if f.upload() || f.boolean() || f.multi() || !f.children.is_empty() || !c.icons.is_empty() || f.kind is "tags" | "markdown" | "rich" | "color" { return false }
+        if !link_valid(r, c.link) { return false }
+    }
+    if !r.columns.is_empty() && r.columns.all({ c => c.starts_hidden }) { return false }
+    let exported: Set<str> = Set.new()
+    for c in r.export_columns { if !exported.insert(c.name.clone()) { return false } }
+    if !r.default_group.is_empty() && !r.columns.any({ c => c.can_group && c.name == r.default_group }) { return false }
+    if r.trashed_filter && !r.soft_delete { return false }
+    if !r.empty_state_icon.is_empty() && icon_shape(r.empty_state_icon).is_empty() { return false }
+    if r.search_details.is_empty() { return true }
+    r.globally_searchable && r.columns.any({ c => c.can_search }) && r.search_details.all({ name => r.columns.any({ c => c.name == name }) })
 }
 
 // Every record that matches the list state, in its order.

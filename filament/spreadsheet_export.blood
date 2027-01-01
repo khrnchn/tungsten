@@ -8,7 +8,8 @@ priv fn export_page(app: Application, r: Resource, s: Session, post: bool, param
     let fields = schema(app,r,s)?
     let list = if post { params_of(std.bytes.of_str(params.get("view") ?? "")) ?? { return http.Response.status(400) } } else { params.clone() }
     let state = table_state(r.columns,fields,table_params(r,list),r.tabs)
-    let columns = r.columns.filter { c => !state.hidden.contains(c.name) }
+    // Hiding a column of the table says nothing about a download with columns of its own.
+    let columns = if r.export_columns.is_empty() { r.columns.filter { c => !state.hidden.contains(c.name) } } else { r.export_columns.clone() }
     if post {
         // The form sends one hidden input per column, in the chosen order.
         let order: Vec<Column> = []

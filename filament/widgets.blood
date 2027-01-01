@@ -125,7 +125,8 @@ priv fn widget_valid(w: Widget, r: Resource) -> bool {
     if w.span > 12 || w.limit == 0 || w.limit > 100 { return false }
     match w.kind {
         .Stat => true,
-        .Table => !w.columns.is_empty(),
+        // Its rows link to their records only.
+        .Table => !w.columns.is_empty() && !w.columns.any({ c => !c.link.is_empty() || c.can_copy }),
         _ => !w.key.is_empty(),
     }
 }
@@ -167,7 +168,7 @@ priv fn widget_chart(w: Widget, rows: Vec<marrow.Record>) -> str {
 }
 
 // The markup of a list page table. Only the first cell links to the record, for those who may open it.
-priv fn widget_table(w: Widget, columns: Vec<Column>, rows: Vec<marrow.Record>, total: u64, path: str, viewable: bool, tag: str) -> str {
+priv fn widget_table(w: Widget, columns: Vec<Column>, rows: Vec<marrow.Record>, total: u64, path: str, viewable: bool, tag: str, now: str) -> str {
     let about = if rows.is_empty() { w.about.clone() } else if w.about.is_empty() { "Newest ${rows.len()} of $total" } else { "${w.about} Newest ${rows.len()} of $total." }
     let out = "<div class=\"fi-ta\"><div class=\"fi-ta-ctn fi-ta-ctn-with-header\"><div class=\"fi-ta-main\"><div class=\"fi-ta-header-ctn\"><div class=\"fi-ta-header fi-ta-header-adaptive-actions-position\"><div><h2 class=\"fi-ta-header-heading\">${esc(w.label)}</h2>"
     if !about.is_empty() { out.push("<p class=\"fi-ta-header-description\">${esc(about)}</p>") }
@@ -184,7 +185,7 @@ priv fn widget_table(w: Widget, columns: Vec<Column>, rows: Vec<marrow.Record>, 
         for i in 0..columns.len() {
             let c = columns[i]
             let align = if c.is_numeric { " fi-align-end" } else { "" }
-            let cell = table_cell(c, shown_value(row, c.name), table_stored(row, c.name))
+            let cell = table_cell(c, shown_value(row, c.name), table_stored(row, c.name), "", now)
             out.push(if i == 0 && viewable { "<td class=\"fi-ta-cell$align\"><a href=\"$path/${row.id}\" class=\"fi-ta-col\">$cell</a></td>" }
                 else { "<td class=\"fi-ta-cell$align\"><div class=\"fi-ta-col\">$cell</div></td>" })
         }
@@ -252,7 +253,7 @@ priv fn widgets(app: Application, s: Session, items: Vec<Widget>, filter: Filter
                     for f in fields { if f.name == key { columns.push(column(key, f.label)) } }
                 }
             }
-            html.push("<div class=\"fi-grid-col lg:fi-grid-col-span fi-wi-widget fi-wi-table\" $place>${widget_table(w, columns, rows, query.count()?, path, r.offers(s, .View), tag)}</div>")
+            html.push("<div class=\"fi-grid-col lg:fi-grid-col-span fi-wi-widget fi-wi-table\" $place>${widget_table(w, columns, rows, query.count()?, path, r.offers(s, .View), tag, s.now)}</div>")
             continue
         }
         let about = if w.about.is_empty() { "" } else { "<p class=\"fi-section-header-description\">${esc(w.about)}</p>" }

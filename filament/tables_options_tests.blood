@@ -1,0 +1,239 @@
+namespace filament
+
+// Two live notes and one in the trash.
+priv fn notes_fixture(change: Resource -> Resource) -> Application needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    let notes = Resource {
+        slug: "notes", title: "name", singular: "Note", plural: "Notes", soft_delete: true,
+        fields: [
+            field("name", "Name", "text"), field("state", "State", "select").options(["a", "b"]).option_labels(["Alpha", "Beta"]),
+            field("due", "Due", "date"), field("price", "Price", "number"), field("inner", "Inner", "text"), field("secret", "Secret", "password"),
+            field("moment", "Moment", "datetime-local"),
+        ],
+        columns: [
+            column("name", "Name").searchable().sortable(), column("state", "State").groupable().filterable(),
+            column("price", "Price").money("RM").summable(), column("due", "Due"), column("created_at", "Created"),
+        ],
+    }
+    let app = seeded_app(Panel { brand: "Notes", resources: [change(notes)] }, [
+        marrow.Write { table: "notes", at: "2027-01-01T08:00:00Z", values: panel_values("name=First&state=a&due=2027-01-02&price=1200&inner=inside") },
+        marrow.Write { table: "notes", at: "2027-01-01T08:00:00Z", values: panel_values("name=Second&state=b&due=2027-01-05&price=5&inner=inside+two") },
+        marrow.Write { table: "notes", at: "2027-01-01T08:00:00Z", values: panel_values("name=Gone&state=a&price=7") },
+    ])?
+    app.schema.trash("notes", app.schema.query("notes").any_of("id", ["3"]).get()?)?
+    app
+}
+
+priv fn at_noon(role: str) -> Session { Session { now: "2027-01-04T12:00:00Z", ..panel_actor(role) } }
+
+test "an elapsed time takes the largest unit that fits" {
+    let now = "2027-01-04T12:00:00Z"
+    for (value, text) in [
+        ("2027-01-04T12:00:00Z", "just now"), ("2027-01-04T11:59:59Z", "1 second ago"), ("2027-01-04T11:58:00Z", "2 minutes ago"), ("2027-01-04T11:00:00Z", "1 hour ago"),
+        ("2027-01-01T08:00:00Z", "3 days ago"), ("2026-12-20T12:00:00Z", "2 weeks ago"), ("2026-11-04T12:00:00Z", "2 months ago"), ("2026-01-10T12:00:00Z", "11 months ago"),
+        ("2025-01-04T12:00:00Z", "2 years ago"), ("2027-01-04T13:30:00Z", "1 hour from now"), ("2027-01-04", "today"), ("2027-01-03", "1 day ago"), ("2027-01-06", "2 days from now"),
+    ] { assert time_since(value, now) == .Some(text.clone()) }
+    assert time_since("soon", now).is_none() && time_since("2027-01-04", "").is_none() && time_since("2027-01-04T12:00:00Z", "").is_none()
+}
+
+test "a relative time keeps the exact one as its tooltip" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = notes_fixture({ r => Resource { columns: [column("name", "Name"), column("due", "Due").since(), column("created_at", "Created").since()], ..r.clone() } })?
+        let html = panel_body(served(mut app, at_noon("Viewer"), "/admin/notes", false, []))
+        assert html.contains("<time datetime=\"2027-01-01T08:00:00Z\" title=\"01 Jan 2027 08:00 UTC\">3 days ago</time>")
+        assert html.contains("<time datetime=\"2027-01-05\" title=\"05 Jan 2027\">1 day from now</time>")
+        // A download holds the stored value.
+        assert panel_body(served(mut app, at_noon("Viewer"), "/admin/notes/export", false, [])).contains("First,2027-01-02,2027-01-01T08:00:00Z")
+        for c in [column("name", "Name").since(), column("moment", "Moment").since(), column("due", "Due").since().editable()] {
+            app.panel.resources[0].columns = [c.clone()]
+            assert !app.panel.valid()
+        }
+    }
+}
+
+test "stacked rows name their columns and sort without headings" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = notes_fixture({ r => r.clone() })?
+        let plain = panel_body(served(mut app, at_noon("Administrator"), "/admin/notes", false, panel_values("sort=name&dir=desc")))
+        assert !plain.contains("stacked") && !plain.contains("fi-ta-cell-label") && plain.contains("<input type=\"hidden\" name=\"sort\" value=\"name\">")
+        app.panel.resources[0].stacked_on_mobile = true
+        let html = panel_body(served(mut app, at_noon("Administrator"), "/admin/notes", false, panel_values("sort=name&dir=desc")))
+        assert html.contains("<table class=\"fi-ta-table fi-ta-table-stacked-on-mobile\"") && html.contains("<tr class=\"fi-ta-table-stacked-header-row\">")
+        assert html.contains("<div class=\"fi-ta-cell-label\">State</div><div class=\"fi-ta-cell-content\"><a class=\"fi-ta-col\"")
+        // The parser refuses repeated names, so the order is in the form once.
+        assert html.split("name=\"sort\"").len() == 2 && html.split("name=\"dir\"").len() == 2
+        assert html.contains("<option value=\"name\" selected>Name</option>") && html.contains("<option value=\"desc\" selected>Descending</option>")
+    }
+}
+
+test "a copy button holds the whole value and never a hidden link" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = notes_fixture({ r => Resource { columns: [column("name", "Name").limit(3).copyable(), column("due", "Due").copyable()], ..r.clone() } })?
+        let html = panel_body(served(mut app, at_noon("Viewer"), "/admin/notes", false, []))
+        assert html.contains("hidden class=\"fi-link fi-size-sm\"") && html.contains("data-copy=\"Second\" aria-label=\"Copy Name of record 2\"") && !html.contains("data-copy=\"\"")
+        app.panel.resources[0].columns = [column("name", "Name").copyable().editable()]
+        assert !app.panel.valid()
+        let linked = link_fixture([column("owner", "Owner").copyable()])?
+        let editor = panel_body(served(mut linked, panel_actor("Editor"), "/admin/items", false, []))
+        assert editor.contains("data-copy=\"Ana\"") && editor.split("data-copy=").len() == 2
+        assert panel_body(served(mut linked, panel_actor("Administrator"), "/admin/items", false, [])).contains("data-copy=\"Hidden\"")
+    }
+}
+
+test "a column that starts hidden is switched on in the address" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = notes_fixture({ r => Resource { columns: [column("name", "Name").sortable().toggleable(), column("due", "Due").toggleable(true)], ..r.clone() } })?
+        let s = at_noon("Administrator")
+        let html = panel_body(served(mut app, s, "/admin/notes", false, []))
+        assert !html.contains("fi-ta-cell-due") && html.contains("name=\"show_due\" value=\"1\"><span>Show Due</span>") && html.contains("<span>Hide Name</span>")
+        let shown = panel_body(served(mut app, s, "/admin/notes", false, panel_values("show_due=1&hide_name=1")))
+        assert shown.contains("fi-ta-cell-due") && !shown.contains("fi-ta-cell-name\"") && shown.contains("name=\"show_due\" value=\"1\" checked")
+        assert shown.contains("name=\"view\" value=\"page=1&amp;hide_name=1&amp;show_due=1\"") && shown.contains("data-sync=\"columns\" href=\"/admin/notes?page=1\"")
+        // The dialog for a download offers the columns that the list shows.
+        assert !panel_body(served(mut app, s, "/admin/notes/export/options", false, [])).contains("pick.due")
+        assert panel_body(served(mut app, s, "/admin/notes/export/options", false, panel_values("show_due=1"))).contains("pick.due")
+        app.panel.resources[0].columns = [column("name", "Name").toggleable(true)]
+        assert !app.panel.valid()
+    }
+}
+
+test "a default group applies until someone submits the table" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = notes_fixture({ r => Resource { default_group: "state", ..r.clone() } })?
+        let s = at_noon("Viewer")
+        assert panel_body(served(mut app, s, "/admin/notes", false, [])).contains(">State: Alpha</h2>")
+        assert !panel_body(served(mut app, s, "/admin/notes", false, panel_values("configured=1&group="))).contains(">State: Alpha</h2>")
+        app.panel.resources[0].default_group = "name"
+        assert !app.panel.valid()
+    }
+}
+
+test "an empty list has its own words and a button for those who may create" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = notes_fixture({ r => Resource { empty_state_heading: "Nothing <noted>", empty_state_description: "Write it down.", empty_state_icon: "pencil", empty_state_create: true, trashed_filter: true, ..r.clone() } })?
+        let admin = at_noon("Administrator")
+        let button = "<div class=\"fi-ta-actions fi-align-center fi-wrapped\"><a class=\"${btn("primary")}\" href=\"/admin/notes/create\">New Note</a></div>"
+        let filtered = panel_body(served(mut app, admin, "/admin/notes", false, panel_values("q=nowhere")))
+        assert filtered.contains("No notes</h2>") && filtered.contains("Nothing matches") && !filtered.contains(button)
+        assert served(mut app, admin, "/admin/notes/bulk/delete", true, panel_values("row_1=1&row_2=1")).status == 303
+        let empty = panel_body(served(mut app, admin, "/admin/notes", false, []))
+        assert empty.contains("Nothing &lt;noted&gt;</h2><p class=\"fi-ta-empty-state-description\">Write it down.</p>$button") && empty.contains(icon("pencil", "lg"))
+        let viewer = panel_body(served(mut app, at_noon("Viewer"), "/admin/notes", false, []))
+        assert viewer.contains("Nothing &lt;noted&gt;") && !viewer.contains("/admin/notes/create")
+        app.panel.resources[0].empty_state_icon = "no-such-icon"
+        assert !app.panel.valid()
+    }
+}
+
+test "the trashed filter is for those who may restore or purge" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = notes_fixture({ r => Resource { trashed_filter: true, ..r.clone() } })?
+        let admin = at_noon("Administrator")
+        let plain = panel_body(served(mut app, admin, "/admin/notes", false, []))
+        assert plain.contains("name=\"trashed\"") && !plain.contains("Gone")
+        let with = panel_body(served(mut app, admin, "/admin/notes", false, panel_values("trashed=with")))
+        assert with.contains("Gone") && with.contains("First") && with.contains("With deleted records</span>")
+        // A trashed row has the two buttons of the trash page, and nothing else.
+        let row = with[with.find("<tr id=\"row-3\"")?..].clone()
+        row = row[..row.find("</tr>")?].clone()
+        assert row.contains(">Restore<") && row.contains("formaction=\"/admin/notes/trash/delete\" data-modal")
+        assert !row.contains("href=") && !row.contains("data-row") && !row.contains("data-record")
+        assert with.contains("<form id=\"trash-notes-3\" method=\"post\" action=\"/admin/notes/trash/restore\">")
+        // Exports and a selection of everything hold live records only, so neither is offered.
+        assert with.contains("name=\"row_1\"") && !with.contains("data-sync=\"export\"")
+        let only = panel_body(served(mut app, admin, "/admin/notes", false, panel_values("trashed=only")))
+        assert only.contains("Gone") && !only.contains("First") && !only.contains("Bulk actions")
+        assert !panel_body(served(mut app, admin, "/admin/notes/export", false, panel_values("trashed=only"))).contains("Gone")
+        let all = selection_stamp(["1", "2"])
+        assert served(mut app, admin, "/admin/notes/bulk", true, panel_values("@all=$all&view=page%3D1")).status == 200
+        assert served(mut app, admin, "/admin/notes/bulk", true, panel_values("@all=$all&view=page%3D1%26trashed%3Donly")).status == 400
+        for role in ["Editor", "Viewer"] {
+            let html = panel_body(served(mut app, at_noon(role), "/admin/notes", false, panel_values("trashed=only")))
+            assert !html.contains("Gone") && html.contains("First") && !html.contains("trashed")
+        }
+        // The same holds for roles made in the panel, each with its own button.
+        let reader = custom(StoredRole { name: "Reader", base: "Viewer", rights: rights("notes", ["list", "view"]) })
+        assert !panel_body(served(mut app, reader, "/admin/notes", false, panel_values("trashed=with"))).contains("Gone")
+        let keeper = custom(StoredRole { name: "Keeper", base: "Viewer", rights: rights("notes", ["list", "view", "restore"]) })
+        let kept = panel_body(served(mut app, keeper, "/admin/notes", false, panel_values("trashed=with")))
+        assert kept.contains("Gone") && kept.contains(">Restore<") && !kept.contains("trash/delete")
+        let purger = custom(StoredRole { name: "Purger", base: "Viewer", rights: rights("notes", ["list", "view", "purge"]) })
+        let doomed = panel_body(served(mut app, purger, "/admin/notes", false, panel_values("trashed=with")))
+        assert doomed.contains("trash/delete") && !doomed.contains(">Restore<")
+        assert served(mut app, keeper, "/admin/notes/trash/restore", true, panel_values("row_3=2")).status == 303
+        assert panel_body(served(mut app, admin, "/admin/notes", false, [])).contains("Gone")
+        app.panel.resources[0].soft_delete = false
+        assert !app.panel.valid()
+    }
+}
+
+test "the trashed filter stays inside the team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        for r in mut app.panel.resources { if r.slug == "clients" { r.trashed_filter = true } }
+        for mode in ["with", "only"] {
+            let html = panel_body(served(mut app, member(1), "/admin/clients", false, panel_values("trashed=$mode")))
+            assert html.contains("Acorn gone") && !html.contains("Zebra") && html.contains("action=\"/admin/1/clients/trash/restore\"")
+        }
+    }
+}
+
+test "search results show details of the table and skip resources that opt out" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = notes_fixture({ r => Resource { search_details: ["price", "state"], ..r.clone() } })?
+        let s = at_noon("Viewer")
+        let html = panel_body(served(mut app, s, "/admin/search", false, panel_values("q=first")))
+        assert html.contains("<dl class=\"fi-global-search-result-details\"><div class=\"fi-global-search-result-detail\"><dt class=\"fi-global-search-result-detail-label\">Price:</dt> <dd class=\"fi-global-search-result-detail-value\">RM 1,200.00</dd></div>")
+        assert html.contains("State:</dt> <dd class=\"fi-global-search-result-detail-value\">Alpha</dd>") && !html.contains("inside")
+        for names in [["inner"], ["secret"], ["missing"]] {
+            app.panel.resources[0].search_details = names.to_vec()
+            assert !app.panel.valid()
+        }
+        app.panel.resources[0].search_details = []
+        app.panel.resources[0].globally_searchable = false
+        assert app.panel.valid()
+        assert panel_body(served(mut app, s, "/admin/search", false, panel_values("q=first"))).contains("No search results found.")
+        // A linked record that the table hides stays hidden here.
+        let linked = link_fixture([column("name", "Name").searchable(), column("owner", "Owner")])?
+        linked.panel.resources[1].search_details = ["owner"]
+        assert panel_body(served(mut linked, panel_actor("Administrator"), "/admin/search", false, panel_values("q=a%2Fb"))).contains(">Hidden</dd>")
+        let editor = panel_body(served(mut linked, panel_actor("Editor"), "/admin/search", false, panel_values("q=a%2Fb")))
+        assert editor.contains("a/b?c&amp;d") && !editor.contains("Hidden")
+    }
+}
+
+test "the view page shows when a record was created and last changed" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = notes_fixture({ r => Resource { timestamps: true, ..r.clone() } })?
+        assert served(mut app, at_noon("Editor"), "/admin/notes/1/edit", true, panel_values("revision=1&name=Newer")).status == 303
+        let html = panel_body(served(mut app, at_noon("Viewer"), "/admin/notes/1", false, []))
+        assert html.contains("<time datetime=\"2027-01-01T08:00:00Z\">01 Jan 2027 08:00 UTC</time>") && html.contains("<time datetime=\"2027-01-04T12:00:00Z\">04 Jan 2027 12:00 UTC</time>")
+        app.panel.resources[0].timestamps = false
+        assert !panel_body(served(mut app, at_noon("Viewer"), "/admin/notes/1", false, [])).contains("Last changed")
+    }
+}
+
+test "a download can have columns of its own, for those who may open records" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = notes_fixture({ r => Resource {
+            export_columns: [column("inner", "Inner"), column("name", "Name")],
+            policy: .Some(policy().allow_all("Administrator").allow("Viewer", [.List, .Export])), ..r.clone()
+        } })?
+        let admin = at_noon("Administrator")
+        let all = "Inner,Name\r\ninside two,Second\r\ninside,First\r\n"
+        assert panel_body(served(mut app, admin, "/admin/notes/export", false, [])) == all
+        let form = panel_body(served(mut app, admin, "/admin/notes/export/options", false, []))
+        assert form.contains("pick.inner") && !form.contains("pick.state")
+        let pick = panel_values("format=csv&column.inner=1&column.name=1&pick.inner=1&pick.name=1")
+        assert panel_body(served(mut app, admin, "/admin/notes/export/options", true, pick)) == all
+        assert panel_body(served(mut app, admin, "/admin/notes/bulk/export", true, panel_values("row_1=1"))) == "Inner,Name\r\ninside,First\r\n"
+        // Whoever may not open records cannot download what only their pages show.
+        let lister = custom(StoredRole { name: "Lister", base: "Viewer", rights: rights("notes", ["list", "export"]) })
+        for s in [at_noon("Viewer"), lister] {
+            assert served(mut app, s, "/admin/notes/export", false, []).status == 403 && served(mut app, s, "/admin/notes/export/options", true, pick).status == 403
+        }
+        for c in [column("secret", "Secret"), column("missing", "Missing"), column("name", "Again")] {
+            app.panel.resources[0].export_columns = [column("name", "Name"), c.clone()]
+            assert !app.panel.valid()
+        }
+    }
+}

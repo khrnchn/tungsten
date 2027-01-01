@@ -128,7 +128,7 @@ priv fn sentence_view(app: Application, r: Resource, s: Session, fields: Vec<Fie
     }
     let params = params_of(std.bytes.of_str(view)) ?? []
     for key in params.keys() {
-        let kept = key == "per_page" || key == "group" || key == "group_dir" || key.starts_with("hide_") || (!chosen.contains("sort") && (key == "sort" || key == "dir"))
+        let kept = key == "per_page" || key == "group" || key == "group_dir" || key.starts_with("hide_") || key.starts_with("show_") || (!chosen.contains("sort") && (key == "sort" || key == "dir"))
         if !kept { let _ = params.remove(key) }
     }
     for key in chosen.keys_view() { params.insert(key.clone(), chosen.get(key) ?? "") }

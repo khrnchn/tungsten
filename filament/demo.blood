@@ -7,7 +7,8 @@ priv fn project_resource() -> Resource {
     parents.insert("client_id", "clients")
     Resource {
         slug: "projects", icon: "projects", singular: "project", plural: "Projects", title: "name",
-        remember_table: true,
+        remember_table: true, stacked_on_mobile: true, trashed_filter: true,
+        empty_state_heading: "No projects yet", empty_state_description: "Everything else here hangs off a project.", empty_state_icon: "projects", empty_state_create: true,
         tabs: [
             TableTab { name: "all", label: "All" },
             TableTab { name: "active", label: "Active", column: "status", value: "Active", symbol: "bolt" },
@@ -56,6 +57,7 @@ priv fn project_resource() -> Resource {
             column("due_date", "Due date").sortable().date("%d %b %Y").date_filter().group_by_day(),
             column("featured", "Featured").boolean().ternary_filter().editable(),
             column("labels", "Tags").tags().searchable().toggleable().multi_filter(),
+            column("updated_at", "Last changed").since().sortable().toggleable(true),
         ],
         actions: [
             action("activate", "Set active").icon("bolt").hidden_when("status", "Completed").set("status", "Active").bulk(),
@@ -90,7 +92,7 @@ priv fn client_resource() -> Resource {
             column("country", "Country").filterable().groupable(),
             column("email", "Email").searchable().individually_searchable().sortable(),
             column("phone", "Phone").searchable().placeholder("No phone"),
-            column("website", "Website").limit(42).toggleable(),
+            column("website", "Website").url("{website}").open_url_in_new_tab().limit(42).toggleable(),
             column("color", "Brand").swatch(),
             column("import_id", "CRM number").prefix("#").toggleable(),
         ],
@@ -144,7 +146,7 @@ priv fn invoice_resource() -> Resource {
     parents.insert("client_id", "clients")
     parents.insert("project_id", "projects")
     Resource {
-        slug: "invoices", icon: "o-banknotes", singular: "invoice", plural: "Invoices", title: "number", parents, soft_delete: true,
+        slug: "invoices", icon: "o-banknotes", singular: "invoice", plural: "Invoices", title: "number", parents, soft_delete: true, timestamps: true, search_details: ["client_id", "total"],
         fields: [
             field("number", "Number", "text").step("Details", "Who and when").required().unique().copyable()
                 .matching("INV-[0-9]{4}").message("Use INV- and four digits, such as INV-0042."),
@@ -172,11 +174,15 @@ priv fn invoice_resource() -> Resource {
             field("notes", "Notes", "textarea").section("Internal").description("Not shown to the client.").aside().limit(1000),
         ],
         columns: [
-            column("number", "Number").searchable().sortable(),
+            column("number", "Number").searchable().sortable().copyable(),
             column("client_id", "Client").sortable().filterable(),
             column("status", "Status").badge().tone("Paid", "success").tone("Draft", "gray").filterable(),
             column("total", "Total").money("RM").sortable().summable(),
             column("due_on", "Due on").sortable().date("%d %b %Y"),
+        ],
+        export_columns: [
+            column("number", "Number"), column("client_id", "Client"), column("status", "Status"), column("issued_on", "Issued on"), column("due_on", "Due on"),
+            column("total", "Total").numeric(), column("paid_on", "Paid on"), column("reference", "Bank reference"),
         ],
     }
 }

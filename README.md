@@ -220,16 +220,19 @@ The panel uses the driver of the plain Marrow column, which needs no C code. It 
 ## What works
 
 - **Tables:** search, sort, filters, list tabs, groups that collapse, totals, inline editing, reordering, column types, paging, and CSV or Excel export with the columns you choose
+  - Columns that link to an address, show how long ago something was, have a copy button or start hidden
+  - Rows that stack into cards on phones, a default group, and your own words for an empty table
+  - Deleted records in the list, for those who may restore or purge them, and export columns of their own
 - **Forms:** step-by-step forms, tabs, sections, column layouts, repeaters, tags, multi-selects, markdown, a rich text editor, file and image uploads, and validation on the server
 - **Linked records:** options that follow another field, search on the server for long lists, and a dialog to create a missing one
 - **Many-to-many links:** pick several records in one field, filter by them, show them as badges or a count, and keep details on each link
-- **Detail pages:** badges, icons, colors, images, copy buttons and repeated rows, in the same layout as the form
+- **Detail pages:** badges, icons, colors, images, copy buttons and repeated rows, in the same layout as the form, with links and the times of creation and last change
 - **Actions:** custom actions that ask for input, row menus, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
 - **Resources:** relation tables in tabs with attach and detach, trash and restore, and a policy per role and record
 - **Dashboard:** stats, line, bar and doughnut charts, table widgets, a filter and custom pages
 - **Accounts:** sign-in with a password and an authenticator app, password reset by email, roles in code and roles made in the panel, teams with their own records and a switcher, a users page, a profile page and a list of open sessions
 - **Assistant:** answers questions about your records and proposes changes that you confirm, with your own AI key. A sentence above a list becomes its filters
-- **Panel:** notifications, navigation groups and badges, accent color (any hex, or `"blood"` for the reds of the logo), light and dark themes, and search across all resources
+- **Panel:** notifications, navigation groups and badges, accent color (any hex, or `"blood"` for the reds of the logo), light and dark themes, and search across all resources, with details under each result
 - **Live updates:** a change shows on every other open page that lists it, usually within half a second, and links swap the page in place. A page with unsaved input, an open menu or a selection shows a notice instead. Each session gets four live pages at a time
 - **Safety:** CSRF checks, stale edit detection, and a change history with undo
 

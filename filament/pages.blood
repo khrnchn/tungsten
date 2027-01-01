@@ -36,7 +36,7 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
     // Without a term or a column to look in, a list would show every record.
     if !table_terms(q).is_empty() {
         for r in app.panel.resources {
-            if !r.offers(s, .List) || !r.columns.any({ c => c.can_search }) { continue }
+            if !r.globally_searchable || !r.offers(s, .List) || !r.columns.any({ c => c.can_search }) { continue }
             let input: Map<str,str> = []
             input.insert("q", q.clone())
             let matches = select_table(visible(app, r, s), r.columns, schema(app, r, s)?, input)?
@@ -44,7 +44,15 @@ priv fn search_page(app: Application, s: Session, params: Map<str,str>)
             groups.push("<li class=\"fi-global-search-result-group\"><h3 class=\"fi-global-search-result-group-header\">${esc(r.plural)}</h3><ul class=\"fi-global-search-result-group-results\">")
             for row in matches.rows {
                 let (open, close) = if r.offers(s, .View) { ("<a href=\"${r.base(s)}/${row.id}\" class=\"fi-global-search-result-link\">", "</a>") } else { ("<div class=\"fi-global-search-result-link\">", "</div>") }
-                groups.push("<li class=\"fi-global-search-result\">$open<h4 class=\"fi-global-search-result-heading\">${esc(record_title(r,row))}</h4>$close</li>")
+                let details = ""
+                for name in r.search_details {
+                    for c in r.columns {
+                        let value = if c.name == name { table_display(c, table_text(c, row)) } else { "" }
+                        if !value.is_empty() { details.push("<div class=\"fi-global-search-result-detail\"><dt class=\"fi-global-search-result-detail-label\">${esc(c.label)}:</dt> <dd class=\"fi-global-search-result-detail-value\">${esc(value)}</dd></div>") }
+                    }
+                }
+                if !details.is_empty() { details = "<dl class=\"fi-global-search-result-details\">$details</dl>" }
+                groups.push("<li class=\"fi-global-search-result\">$open<h4 class=\"fi-global-search-result-heading\">${esc(record_title(r,row))}</h4>$details$close</li>")
             }
             if matches.total > matches.rows.len() {
                 let url = "${r.base(s)}?"
@@ -66,9 +74,11 @@ priv fn list_page(mut app: Application, r: Resource, s: Session, params: Map<str
         context: .Some((r.clone(),s.clone())), writable: r.offers(s, .Edit), deletable: r.offers(s, .Delete), exportable: r.offers(s, .Export), bulk: bulk_buttons(r, s), across_pages: true,
         sentence: s.assistant && r.columns.any({ c => c.can_filter || c.can_search }),
         singular: r.singular.clone(), plural: r.plural.clone(),
+        trashable: r.trashed_filter && (r.offers(s, .Restore) || r.offers(s, .Purge)),
     }
     let fields = schema(app,r,s)?
     let data = table_params(r,params)
+    if !access.trashable { let _ = data.remove("trashed") }
     if r.remember_table {
         let views = app.table_views.remove(s.id) ?? []
         // The database may give the number of an ended session to a new one, but never its token.
@@ -82,7 +92,14 @@ priv fn list_page(mut app: Application, r: Resource, s: Session, params: Map<str
         if !s.unseen { views.insert(key,saved[1..].clone()) }
         app.table_views.insert(s.id,views)
     }
-    let content = render_table(visible(app, r, s), r.columns, data, r.base(s), s.csrf, access, fields)?
+    let records = visible(app, r, s)
+    let deleted = data.get("trashed") ?? ""
+    if deleted == "with" { records = records.with_trashed() }
+    if deleted == "only" {
+        records = records.trashed()
+        access = TableAccess { bulk: "", deletable: false, exportable: false, ..access }
+    }
+    let content = render_table(records, r.columns, data, r.base(s), s.csrf, access, fields)?
     let tools = trash_link(app, r, s)?
     if r.importable && r.offers(s, .Create) { tools.push("<a class=\"${btn("gray")}\" href=\"${r.base(s)}/import\">Import</a>") }
     tools.push(create_link(r, s, ""))
@@ -110,7 +127,19 @@ priv fn detail(app: Application, r: Resource, s: Session, row: marrow.Record, pa
         let .Some(parent) = app.panel.resource(slug) else { continue }
         if parent.offers(s, .View) { f.related_path = parent.base(s) }
     }
+    let addresses = fields.map { f => column_address(r, s, fields, f.display, row, true) }
+    for i in 0..fields.len() { fields[i].display.href = addresses[i].clone() }
     let body = infolist(fields, row.values)
+    if r.timestamps {
+        let times = ""
+        for (name, label) in [("created_at", "Created"), ("updated_at", "Last changed")] {
+            let value = row.values.get(name) ?? ""
+            let text = if value.is_empty() { "<p class=\"fi-in-placeholder\">-</p>" }
+                else { "<div class=\"fi-in-text fi-in-text-item fi-size-sm\"><time datetime=\"${esc(value)}\">${esc(table_date(value, "%d %b %Y %H:%M UTC"))}</time></div>" }
+            times.push(grid_cell(entry(label, text), false, ""))
+        }
+        body.push("<div ${grid()}>$times</div>")
+    }
     body.push(related(app, r, s, row, params)?)
     page(200, shell(app.panel, s, r.slug, "View ${record_title(r,row)}", tools, body, [(record_title(r,row), path.clone()), ("View", "")]))
 }

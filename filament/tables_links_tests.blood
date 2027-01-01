@@ -1,0 +1,133 @@
+namespace filament
+
+// Item 1 belongs to an owner that only administrators see. Items 2 and 3 do not.
+priv fn link_fixture(columns: Vec<Column>) -> Application
+    needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    let rules = policy().allow_all("Administrator").allow_all("Editor").allow("Viewer", [.List])
+    let owners = Resource {
+        slug: "owners", title: "name", singular: "Owner", plural: "Owners",
+        fields: [field("name", "Name", "text"), field("team", "Team", "text")], columns: [column("name", "Name")],
+        scope_key: "team", scope_value: "Open",
+    }
+    let items = Resource {
+        slug: "items", title: "name", singular: "Item", plural: "Items", parents: panel_values("owner=owners"), policy: .Some(rules),
+        fields: [
+            field("name", "Name", "text"), field("site", "Site", "text"), field("owner", "Owner", "select"),
+            field("note", "Note", "text"), field("secret", "Secret", "password"), field("extra", "Extra", "text").visible_when("name", "Shown"),
+        ],
+        columns: columns.clone(),
+    }
+    seeded_app(Panel { brand: "Links", resources: [owners, items] }, [
+        marrow.Write { table: "owners", values: panel_values("name=Hidden&team=Private") },
+        marrow.Write { table: "owners", values: panel_values("name=Ana&team=Open") },
+        marrow.Write { table: "items", values: panel_values("name=a%2Fb%3Fc%26d&site=https%3A%2F%2Fa.example%2F%3Fq%3D1%26r%3D2&owner=1&note=private+note&extra=old") },
+        marrow.Write { table: "items", values: panel_values("name=Two&site=javascript%3Aalert%281%29&owner=2&note=n2") },
+        marrow.Write { table: "items", values: panel_values("name=Three") },
+    ])?
+}
+
+test "a link may lead to websites, email, phones and this panel only" {
+    for url in ["https://a.example/x?y=1", "http://a.example", "mailto:a@b.example", "tel:+60123", "/admin", "/admin/items/1?x=..", "/admin/items#a"] { assert safe_address(url) }
+    for url in ["", "javascript:alert(1)", "JavaScript:alert(1)", " javascript:alert(1)", "java\tscript:alert(1)", "data:text/html,x", "vbscript:x", "file:///etc/passwd",
+        "//evil.example", "/\\evil.example", "/admin\\..\\x", "/admin/../logout", "/admin/%2e%2E/logout", "/admin/./x", "/administrator", "/logout", "mailto:", "tel:",
+        "https://", "https:a", "https://a.example/\nx", "items/1"] { assert !safe_address(url) }
+}
+
+test "a column opens the address in its field and falls back to the record" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = link_fixture([column("name", "Name"), column("site", "Site").url("{site}").open_url_in_new_tab()])?
+        let html = panel_body(served(mut app, panel_actor("Administrator"), "/admin/items", false, []))
+        assert html.contains("<a class=\"fi-ta-col fi-ta-col-has-column-url\" href=\"https://a.example/?q=1&amp;r=2\" target=\"_blank\" rel=\"noopener noreferrer\">")
+        assert html.contains("(opens in a new tab)")
+        assert !html.contains("href=\"javascript") && html.contains("<a class=\"fi-ta-col\" href=\"/admin/items/2\"><div class=\"fi-ta-text fi-ta-text-item fi-size-sm\">javascript:alert(1)")
+        // Someone who cannot open records still gets the address, because the table shows it.
+        let listed = panel_body(served(mut app, panel_actor("Viewer"), "/admin/items", false, []))
+        assert listed.contains("href=\"https://a.example/?q=1&amp;r=2\"") && !listed.contains("href=\"/admin/items/1\"")
+    }
+}
+
+test "values in a pattern are escaped for their kind of address" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = link_fixture([column("name", "Name")])?
+        let r = app.panel.resources[1]
+        let s = panel_actor("Administrator")
+        let row = marrow.Record { id: 7, revision: 2, values: [] }
+        for (pattern, value, expected) in [
+            ("https://a.example/{name}?i={id}", "a/b?c&d=\"<", "https://a.example/a%2Fb%3Fc%26d%3D%22%3C?i=7"),
+            ("https://{name}/x", "evil.example/y", ""),
+            ("mailto:{name}", "a+b@c.example?bcc=d", "mailto:a%2Bb@c.example%3Fbcc%3Dd"),
+            ("tel:{name}", "+60 12-345", "tel:+6012-345"),
+            ("tel:{name}", "1;ext=2", ""),
+            ("/admin/items/{name}/edit", "..", ""),
+            ("/admin/items/{name}", "%2e%2e", "/admin/items/%252e%252e"),
+            ("{name}", "/admin/items/1", "/admin/items/1"),
+            ("{name}", "//evil.example", ""),
+            ("{name}", "  ", ""),
+        ] {
+            row.values.insert("name", value.clone())
+            let found = column_address(r, s, r.fields, column("name", "Name").url(pattern), row, true)
+            if expected.is_empty() && pattern == "https://{name}/x" { assert !found.contains("example/y") } else { assert found == expected }
+        }
+        assert column_address(r, Session { team: 2, ..s }, r.fields, column("name", "Name").url("/admin/items/{id}"), row, true) == "/admin/2/items/7"
+    }
+}
+
+test "a placeholder brings out nothing that this person may not see" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = link_fixture([
+            column("name", "Name").url("https://a.example/note/{note}"), column("site", "Site").url("https://a.example/extra/{extra}"),
+            column("owner", "Owner").url("/admin/owners/{owner}"),
+        ])?
+        let admin = panel_body(served(mut app, panel_actor("Administrator"), "/admin/items", false, []))
+        assert admin.contains("/note/private%20note") && admin.contains("href=\"/admin/owners/1\"") && admin.contains("href=\"/admin/owners/2\"")
+        // The record page leaves out a field that does not apply, and so does a link.
+        assert !admin.contains("/extra/old")
+        let editor = panel_body(served(mut app, panel_actor("Editor"), "/admin/items", false, []))
+        assert editor.contains("/note/private%20note") && !editor.contains("/admin/owners/1") && editor.contains("href=\"/admin/owners/2\"")
+        let viewer = panel_body(served(mut app, panel_actor("Viewer"), "/admin/items", false, []))
+        assert viewer.contains("a/b?c&amp;d") && !viewer.contains("/note/") && !viewer.contains("private")
+        // A role made in the panel gets the same answer, by its rights and by the limits of its base.
+        let lister = custom(StoredRole { name: "Lister", base: "Viewer", rights: rights("items", ["list"]) })
+        let own = panel_body(served(mut app, lister, "/admin/items", false, []))
+        assert own.contains("a/b?c&amp;d") && !own.contains("/note/") && !own.contains("/admin/owners/1")
+    }
+}
+
+test "an entry on the view page opens the same addresses" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = link_fixture([column("name", "Name")])?
+        app.panel.resources[1].fields[0].display = column("name", "Name").url("https://a.example/{name}").open_url_in_new_tab()
+        app.panel.resources[1].fields[1].display = column("site", "Site").url("{site}")
+        app.panel.resources[1].fields[3].display = column("note", "Note").url("/admin/owners/{owner}")
+        assert app.panel.valid()
+        let editor = panel_actor("Editor")
+        let html = panel_body(served(mut app, editor, "/admin/items/1", false, []))
+        assert html.contains("href=\"https://a.example/a%2Fb%3Fc%26d\" target=\"_blank\" rel=\"noopener noreferrer\">a/b?c&amp;d")
+        assert html.contains("<a href=\"https://a.example/?q=1&amp;r=2\" rel=\"noreferrer\">") && !html.contains("/admin/owners/1")
+        let second = panel_body(served(mut app, editor, "/admin/items/2", false, []))
+        assert !second.contains("href=\"javascript") && second.contains("javascript:alert(1)") && second.contains("<a href=\"/admin/owners/2\">n2</a>")
+    }
+}
+
+test "the panel refuses links that cannot work or would name a secret" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = link_fixture([column("name", "Name")])?
+        for pattern in ["{site}", "https://a.example/{id}", "mailto:{site}", "tel:{site}", "/admin/owners/{owner}", "https://a.example"] {
+            app.panel.resources[1].columns = [column("name", "Name").url(pattern)]
+            assert app.panel.valid()
+        }
+        for pattern in ["{secret}", "https://a.example/{secret}", "https://a.example/{missing}", "https://a.example/{name", "https://a.example/name}", "{name}{site}",
+            "javascript:{name}", "//a.example/{name}", "/logout/{name}", "javascript:alert(1)", "{}", "{{name}}"] {
+            app.panel.resources[1].columns = [column("name", "Name").url(pattern)]
+            assert !app.panel.valid()
+            app.panel.resources[1].columns = [column("name", "Name")]
+            app.panel.resources[1].fields[0].display = column("name", "Name").url(pattern)
+            assert !app.panel.valid()
+            app.panel.resources[1].fields[0].display = column("", "")
+        }
+        for c in [column("name", "Name").open_url_in_new_tab(), column("name", "Name").url("{site}").editable()] {
+            app.panel.resources[1].columns = [c.clone()]
+            assert !app.panel.valid()
+        }
+    }
+}

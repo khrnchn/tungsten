@@ -96,8 +96,9 @@ priv fn entry_text(f: Field, value: str) -> str {
         if !f.before_text.is_empty() && c.currency.is_empty() { text = "${esc(f.before_text)} $text" }
         if !f.after_text.is_empty() { text.push(" ${esc(f.after_text)}") }
     }
-    if known && !f.related_path.is_empty() { text = "<a href=\"${esc(f.related_path)}/${esc(value)}\">$text</a>" }
-    if f.kind == "url" && web_address(value) { text = "<a rel=\"noreferrer\" href=\"${esc(value)}\">$text</a>" }
+    if !c.href.is_empty() { text = link_to(c.href, c.new_tab, "", text) }
+    else if known && !f.related_path.is_empty() { text = "<a href=\"${esc(f.related_path)}/${esc(value)}\">$text</a>" }
+    else if f.kind == "url" && web_address(value) { text = "<a rel=\"noreferrer\" href=\"${esc(value)}\">$text</a>" }
     if f.copy_text {
         text.push(" <button type=\"button\" hidden class=\"fi-copyable fi-link fi-size-sm\" data-copy=\"${esc(display)}\" aria-label=\"Copy ${esc(f.label)}\"><span class=\"fi-link-label\" aria-live=\"polite\">Copy</span></button>")
     }

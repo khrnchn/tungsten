@@ -15,6 +15,23 @@ pub struct Resource {
     pub tabs: Vec<TableTab> = []
     /// A dedicated, read-only number field for manual order.
     pub order_column: str = ""
+    /// Show each row as a card with the names of its columns on phones.
+    pub stacked_on_mobile: bool = false
+    pub default_group: str = ""
+    /// What an empty table says, and a button to create the first record.
+    pub empty_state_heading: str = ""
+    pub empty_state_description: str = ""
+    pub empty_state_icon: str = ""
+    pub empty_state_create: bool = false
+    /// Show records from the trash in the list, to those who may restore or purge them.
+    pub trashed_filter: bool = false
+    /// The columns of a download, instead of those of the table.
+    pub export_columns: Vec<Column> = []
+    pub globally_searchable: bool = true
+    /// Columns to show under the title of a global search result.
+    pub search_details: Vec<str> = []
+    /// Show on the view page when a record was created and last changed.
+    pub timestamps: bool = false
     pub remember_table: bool = false
     pub default_sort: str = ""
     pub default_descending: bool = false
@@ -229,7 +246,9 @@ pub fn Panel.valid(panel: Panel) -> bool {
             if f.creatable && target.is_none() { return false }
             if target is .Some(parent) && !f.depends.is_empty() && !parent.fields.any({ other => other.name == f.depends && other.saved }) { return false }
         }
-        for c in r.columns {
+        let listed = r.columns.clone()
+        for c in r.export_columns { listed.push(c.clone()) }
+        for c in listed {
             if c.as_count && !r.fields.any({ f => f.name == c.name && f.relation.is_some() }) { return false }
             let ranged = c.filter_kind == .Number && !r.fields.any({ f => f.name == c.name && (f.kind == "number" || f.kind == "range") })
             for value in c.icons.keys_view() {
@@ -241,6 +260,7 @@ pub fn Panel.valid(panel: Panel) -> bool {
             if !r.fields.any({ f => f.name == r.order_column && f.kind == "number" && f.saved && f.locked && !f.distinct && f.lower.is_none() && f.upper.is_none() }) { return false }
             if !r.columns.any({ c => c.name == r.order_column && c.can_sort }) { return false }
         }
+        if !table_options_valid(r) { return false }
         if !r.default_sort.is_empty() && !r.columns.any({ c => c.name == r.default_sort && c.can_sort }) { return false }
         for key in r.default_filters.keys_view() {
             if !r.columns.any({ c => c.can_filter && c.name == key.split(".")[0] }) { return false }
@@ -292,7 +312,7 @@ priv fn password_misuse(panel: Panel) -> str {
             let acted = r.actions.any { a => a.changes().contains(key) || a.when_key == key || a.inputs.any({ i => i.name == key && i.kind != "password" }) }
             let listed = shown.any { w => w.slug == r.slug && (w.key == key || w.detail == key || w.amount == key || w.trend_key == key || w.filter_key == key
                 || w.filter_date == key || w.filter_select == key || w.columns.any({ c => c.name == key || c.detail_key == key })) }
-            let problem = if r.columns.any({ c => c.name == key || c.detail_key == key }) { "be a column or its description. Remove it from the columns" }
+            let problem = if r.columns.any({ c => c.name == key || c.detail_key == key }) || r.export_columns.any({ c => c.name == key }) { "be a column or its description. Remove it from the columns" }
                 else if r.title == key { "name its records. Choose another title" }
                 else if r.parents.contains(key) { "link to another resource. Use a select" }
                 else if f.distinct { "be unique, because equal passwords have different hashes. Remove unique()" }

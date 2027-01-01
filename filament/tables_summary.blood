@@ -58,7 +58,7 @@ priv fn table_summary_html(c: Column, amounts: Vec<str>) -> str {
 }
 
 // The rows after the records: this page and all matches, or one row when they are the same.
-priv fn table_sums(cols: Vec<Column>, page: TableSelection, selectable: bool, plural: str, title: str = "Summary") -> str {
+priv fn table_sums(cols: Vec<Column>, page: TableSelection, selectable: bool, plural: str, title: str = "Summary", stacked: bool = false) -> str {
     if !cols.any({ c => c.has_sum }) { return "" }
     let paged = page.pages > 1
     let start = if selectable { "<td></td>" } else { "" }
@@ -90,6 +90,7 @@ priv fn table_sums(cols: Vec<Column>, page: TableSelection, selectable: bool, pl
                     for row in page.rows { shown.push(row.values.get(cols[i].name) ?? "") }
                 }
                 content = table_summary_html(cols[i], shown)
+                if stacked { content = "<div class=\"fi-ta-cell-label\">${esc(cols[i].label)}</div>$content" }
             }
             // A total in the first column shares the cell of the heading.
             if i == 0 { html.push("$content</th>") }

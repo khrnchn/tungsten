@@ -148,8 +148,12 @@ priv fn table_filter_field(id: str, label: str, control: str) -> str {
     "<div class=\"fi-grid-col\" style=\"--col-span-default:span 1 / span 1\"><div class=\"fi-sc-component\"><div class=\"fi-fo-field\"><div class=\"fi-fo-field-label-col\"><div class=\"fi-fo-field-label-ctn\"><label for=\"$id\" class=\"fi-fo-field-label\"><span class=\"fi-fo-field-label-content\">${esc(label)}</span></label></div></div><div class=\"fi-fo-field-content-col\"><div class=\"fi-input-wrp\"><div class=\"fi-input-wrp-content-ctn\">$control</div></div></div></div></div></div>"
 }
 
-priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection, base: str) -> str {
+priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection, base: str, trashable: bool) -> str {
     let body = ""
+    if trashable {
+        let options = "${table_option("", "Without deleted records", page.trashed.is_empty())}${table_option("with", "With deleted records", page.trashed == "with")}${table_option("only", "Only deleted records", page.trashed == "only")}"
+        body.push(table_filter_field("table-form-trashed", "Deleted records", "<select id=\"table-form-trashed\" class=\"fi-select-input\" form=\"table-form\" name=\"trashed\">$options</select>"))
+    }
     for c in cols {
         if !c.can_filter { continue }
         let active = table_filter_active(page, c)
@@ -187,7 +191,9 @@ priv fn table_filter_panel(cols: Vec<Column>, page: TableSelection, base: str) -
     if body.is_empty() { return "" }
     let plain = page.clone()
     plain.filters = []
-    let count = if page.filters.is_empty() { "" } else { "<span class=\"${table_colors("primary", "badge")}fi-badge fi-size-xs\">${page.filters.len()}<span class=\"fi-sr-only\"> active</span></span>" }
+    plain.trashed = ""
+    let used = page.filters.len() + (if page.trashed.is_empty() { 0 } else { 1 })
+    let count = if used == 0 { "" } else { "<span class=\"${table_colors("primary", "badge")}fi-badge fi-size-xs\">$used<span class=\"fi-sr-only\"> active</span></span>" }
     let html = "<details class=\"fi-dropdown fi-ta-filters-dropdown\" data-menu><summary class=\"fi-dropdown-trigger fi-icon-btn fi-size-md\" title=\"Filter\"><span class=\"fi-sr-only\">Filter</span>${icon("m-funnel")}<span class=\"fi-icon-btn-badge-ctn\" data-sync=\"used\">$count</span></summary>"
     html.push("<div class=\"fi-dropdown-panel fi-width-xs\"><div class=\"fi-ta-filters\"><div class=\"fi-ta-filters-header\"><h2 class=\"fi-ta-filters-heading\">Filters</h2><div><a class=\"${table_colors("danger", "link")}fi-link fi-size-md\" data-sync=\"filters\" href=\"${table_query(base, plain, 1, page.sort, page.descending)}\">Reset</a></div></div>")
     html.push("<div class=\"fi-sc fi-sc-has-gap fi-grid\" style=\"--cols-default:repeat(1, minmax(0, 1fr))\">$body</div><div class=\"fi-ta-filters-actions-ctn\" data-apply><button class=\"${btn("primary")}\" form=\"table-form\">Apply filters</button></div></div></div></details>")
@@ -210,6 +216,11 @@ priv fn table_indicators(cols: Vec<Column>, page: TableSelection, base: str) -> 
         let without = page.clone()
         let _ = without.targeted.remove(c.name)
         html.push(table_indicator("${c.label}: $text", table_query(base, without, 1, page.sort, page.descending)))
+    }
+    if !page.trashed.is_empty() {
+        let without = page.clone()
+        without.trashed = ""
+        html.push(table_indicator(if page.trashed == "with" { "With deleted records" } else { "Only deleted records" }, table_query(base, without, 1, page.sort, page.descending)))
     }
     for i in 0..page.filters.len() {
         let c = page.filters[i].column
@@ -239,5 +250,6 @@ priv fn table_indicators(cols: Vec<Column>, page: TableSelection, base: str) -> 
     plain.search = ""
     plain.targeted = []
     plain.filters = []
+    plain.trashed = ""
     "<div class=\"fi-ta-filter-indicators\"><div><span class=\"fi-ta-filter-indicators-label\">Active filters</span><div class=\"fi-ta-filter-indicators-badges-ctn\" role=\"list\" aria-label=\"Active filters\">$html</div></div><a class=\"fi-icon-btn fi-size-sm\" title=\"Remove all filters\" aria-label=\"Remove all filters\" href=\"${table_query(base, plain, 1, page.sort, page.descending)}\">${icon("m-x-mark")}</a></div>"
 }

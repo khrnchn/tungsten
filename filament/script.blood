@@ -1654,7 +1654,8 @@ function countRows(table) {
     const clear = button({ class: 'fi-color fi-color-danger fi-text-color-600 dark:fi-text-color-300 fi-link fi-size-md', click: () => {
       if (across) across.checked = false;
       all(table, '[data-row]').forEach(box => { box.checked = false; });
-      (table.querySelector('.fi-ta-page-checkbox') || table).focus();
+      // Stacked rows have a second one, and only one of the two is visible.
+      (all(table, '.fi-ta-page-checkbox').find(box => box.checkVisibility()) || table).focus();
       countRows(table);
     } }, 'Deselect all');
     bar = make('div', { role: 'status', class: 'fi-ta-selection-indicator' }, make('div', null, make('span')),
@@ -2314,6 +2315,7 @@ function upgrade(scope) {
   fresh('textarea[data-rich]').forEach(upgradeRich);
   fresh('[data-upload]').forEach(upgradeUpload);
   // The server stores which columns to hide. People expect to pick the ones to show.
+  fresh('[data-show] > input').forEach(input => { input.nextElementSibling.textContent = input.parentElement.dataset.show; });
   fresh('[data-column] > input[name]').forEach(input => {
     const label = input.parentElement;
     const shown = make('input', { type: 'checkbox', class: 'fi-checkbox-input fi-valid', change: () => { input.checked = !shown.checked; fire(input, 'change'); } });

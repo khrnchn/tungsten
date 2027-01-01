@@ -38,8 +38,8 @@ priv fn csv_rows(cols: Vec<Column>, rows: Vec<marrow.Record>) -> str {
     out.to_str() ?? ""
 }
 
-/// Export every matching record in the same order as the table, with all configured
-/// columns. The caller controls export access.
+/// Export every matching record in the same order as the table, with the columns
+/// of a download. The caller controls export access.
 priv fn table_download(app: Application, r: Resource, s: Session, params: Map<str,str>, selected: Vec<marrow.Record> = [], format: str = "csv")
     -> http.Response needs { sql.Db } fails { marrow.Error } {
     let query = visible(app, r, s)
@@ -52,7 +52,7 @@ priv fn table_download(app: Application, r: Resource, s: Session, params: Map<st
     let tabs: Vec<TableTab> = if selected.is_empty() { r.tabs.clone() } else { [] }
     let fields = schema(app, r, s)?
     let rows = table_matches(query, r.columns, fields, table_state(r.columns, fields, data, tabs)).get()?
-    export_file(app, r, s, r.columns, fields, labelled(query, fields, rows), format)
+    export_file(app, r, s, if r.export_columns.is_empty() { r.columns } else { r.export_columns }, fields, labelled(query, fields, rows), format)
 }
 
 // Keep only the order of the submitting page. Its filters could drop a record

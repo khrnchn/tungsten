@@ -67,6 +67,11 @@ priv fn project_resource() -> Resource {
                 .confirm("Work stops until someone sets the project active again.").modal_width("md").slide_over()
                 .ask(field("hold_reason", "Reason for hold", "text").required().limit(200).full()),
             action("reopen", "Reopen").icon("archive").set("status", "Active").only_when("status", "Completed").admin_only(),
+            action("check", "Check health").icon("o-clipboard-document-check").code().hidden_when("status", "Completed")
+                .confirm("This sets the health of the project from its overdue tasks."),
+            action("bill", "Create invoice").icon("o-banknotes").code().modal_width("md")
+                .confirm("This makes a draft for the whole budget and opens it.")
+                .ask(field("days", "Days to pay", "number").range(1, 90).default_value("30").required().full()),
         ],
     }
 }
@@ -186,6 +191,38 @@ priv fn invoice_resource() -> Resource {
             column("number", "Number"), column("client_id", "Client"), column("status", "Status"), column("issued_on", "Issued on"), column("due_on", "Due on"),
             column("total", "Total").numeric(), column("paid_on", "Paid on"), column("reference", "Bank reference"),
         ],
+    }
+}
+
+/// What the buttons of the example do that are marked with code().
+pub layer DemoCode: ActionCode needs { sql.Db } {
+    fn run(call: ActionCall) -> ActionResult fails { marrow.Error } {
+        let project = call.records[0]
+        if call.action == "check" {
+            let open = call.query("tasks").filter("project_id", "${project.id}").get()?
+            open.retain { task => (task.values.get("status") ?? "") != "Done" }
+            let overdue = open.filter({ task => (task.values.get("due_date") ?? "") != "" && (task.values.get("due_date") ?? "") < call.at[0..10] }).len()
+            let result = ActionResult.done("Health checked.").text("$overdue of ${open.len()} open tasks are overdue.")
+            return if overdue == 0 { result.set("health", "ok") } else { result.set("health", if overdue == 1 { "risk" } else { "late" }).warning() }
+        }
+        let budget = project.values.get("budget") ?? ""
+        if budget is "" | "0" { return .refused("This project has no budget to bill.") }
+        let today = std.time.parse_date(call.at[0..10]) ?? { fail .Invalid }
+        let days = std.num.parse_i64(call.input.get("days") ?? "") ?? 30
+        // Another invoice may take the number first, as others bill at the same time.
+        for _ in 0..5 {
+            let last = call.query("invoices").with_trashed().sort("number", true).first()?
+            let digits = "0000${(std.num.parse_u64((if last is .Some(row) { row.values.get("number") ?? "" } else { "INV-0000" })[4..]) ?? 0) + 1}"
+            let number = "INV-${digits[digits.len() - 4..]}"
+            let saved = try call.save("invoices", 0, 0, marrow.values([
+                ("number", number.clone()), ("client_id", project.values.get("client_id") ?? ""), ("project_id", "${project.id}"),
+                ("issued_on", std.time.format_date(today)), ("due_on", std.time.format_date(std.time.add_days(today, days))),
+                ("lines", "[{\"description\":${std.json.encode(project.values.get("name") ?? "")},\"quantity\":\"1\",\"price\":\"$budget\"}]"), ("total", budget.clone()), ("status", "Draft"),
+            ]))
+            if saved is .Err(.Taken) { continue }
+            return ActionResult.done("Draft $number created.").touched("invoices").open(call.address("invoices", saved?.id))
+        }
+        fail .Taken
     }
 }
 

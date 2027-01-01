@@ -194,6 +194,38 @@ Resource {
 
 That gives you list, create, edit, view and delete pages. The full example is in [`filament/demo.blood`](filament/demo.blood).
 
+### Buttons that run your code
+
+Mark an action with `code()`, and say what it does in a layer of `ActionCode`:
+
+```blood
+action("remind", "Send reminder").code().ask(field("words", "Message", "textarea").required())
+
+pub layer MyCode: ActionCode needs { sql.Db, http.Client } {
+    fn run(call: ActionCall) -> ActionResult fails { marrow.Error } {
+        let invoice = call.records[0]
+        if (invoice.values.get("status") ?? "") == "Paid" { return .refused("This invoice is already paid.") }
+        // Call a mail service with call.input, save other records with call.save().
+        ActionResult.done("Reminder sent.").set("reminded_on", call.at[0..10])
+    }
+}
+
+provide { MyCode } { serve(move app, key, 8080)? }
+```
+
+| | |
+| --- | --- |
+| Before your code | The panel checks the person's rights, the version of the record and the answers from the dialog. |
+| While it runs | Nobody else waits. Up to four run at once, and only one on the same record. |
+| `refused()` or a failure | The dialog stays open with the reason and the answers. |
+| `set()` | Saved afterwards. If someone else changed the same field meanwhile, their value stays and the message says so. |
+| Twice | A double click or a resent form does not run code twice. The panel forgets this when it restarts. |
+| Selections | With `bulk()`, `call.records` holds all selected records. |
+| Teams | `call.query()` and `call.save()` stay in the team. `call.schema` does not. |
+| Limits | The assistant cannot press buttons. Stopping the panel stops your code halfway. |
+
+`match call.action` tells several buttons apart. The example has two: "Create invoice" and "Check health" on a project.
+
 ## The database
 
 Records live in SQLite, with one table per resource and one column per field. New fields get their columns on the next start. The ORM is its own package, [Marrow](marrow/README.md):
@@ -230,7 +262,7 @@ The panel uses the driver of the plain Marrow column, which needs no C code. It 
 - **Linked records:** options that follow another field, search on the server for long lists, and a dialog to create a missing one
 - **Many-to-many links:** pick several records in one field, filter by them, show them as badges or a count, and keep details on each link
 - **Detail pages:** badges, icons, colors, images, copy buttons and repeated rows, in the same layout as the form, with links and the times of creation and last change
-- **Actions:** custom actions that ask for input in a dialog or a slide-over of any width, actions that open a link, row menus, action groups of your own, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
+- **Actions:** custom actions that run your own code, ask for input in a dialog or a slide-over of any width, actions that open a link, row menus, action groups of your own, bulk actions on one page or on every match, replicate, and import from CSV or Excel with a preview
 - **Resources:** relation tables in tabs with attach and detach, where records are made and edited in a dialog, or read only and only on the page you choose, your own message and next page after a save, trash and restore, and a policy per role and record
 - **Dashboard:** stats with an icon, color and link, line, bar and doughnut charts with a filter of their own, table widgets, a filter and custom pages with a subheading and buttons
 - **Accounts:** sign-in with a password and an authenticator app, password reset by email, roles in code and roles made in the panel, teams with their own records and a switcher, a users page, a profile page and a list of open sessions

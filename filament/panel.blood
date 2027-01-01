@@ -139,6 +139,11 @@ pub struct Application {
     priv outbox: Vec<Notification> = []
     // Resources that the current request wrote to. The server empties this too.
     priv changed: Vec<str> = []
+    // Your code that the current request waits for, and the records of all code that is at work.
+    priv call: Option<ActionCall> = .None
+    priv running: Vec<Vec<str>> = []
+    // The latest forms whose code is done, and where each one led.
+    priv answered: Vec<(str, str)> = []
     priv live: Live = Live {}
 }
 

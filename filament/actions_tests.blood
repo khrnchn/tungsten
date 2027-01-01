@@ -307,6 +307,9 @@ test "panel validation rejects actions that cannot work" {
     assert !valid_action(action("a", "A").ask(field("extra", "Extra", "text")), names)
     assert valid_action(action("a", "A").ask(field("extra", "Extra", "text").unsaved()), names)
     assert !valid_action(action("a", "A").ask(field("row_1", "Row", "text").unsaved()), names)
+    // The answers of code belong to no field of the resource.
+    assert valid_action(action("a", "A").code().ask(field("extra", "Extra", "text")), names)
+    assert !valid_action(action("a", "A").code().url("https://example.com"), names)
 }
 
 test "actions ask for structured input" {

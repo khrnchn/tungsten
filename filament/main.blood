@@ -33,7 +33,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, marrow.Error, sql.Err
             }
             let key = setup_key(app)?
             std.sys.Stdio.write_out("Tungsten · http://127.0.0.1:$number/admin\n")?
-            serve(move app, key, number.to_u16()) catch {
+            provide { DemoCode } { serve(move app, key, number.to_u16())? } catch {
                 std.sys.IoError { kind: .Other { code }, .. } if code == std.os.EADDRINUSE => {
                     std.sys.Stdio.eprintln("Port $number is already in use. Stop the other program, or set FILAMENT_PORT to a free port.")
                     return 1

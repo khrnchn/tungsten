@@ -32,6 +32,10 @@ priv struct Session {
     unseen: bool = false
     // Finished hashes for the password fields of this request.
     hashes: Vec<PasswordHash> = []
+    // Your code for this request, once it is done.
+    ran: Option<ActionRun> = .None
+    // Stands for this very form, so that a second click does not run your code again.
+    once: str = ""
     // The team in the address, which this person is in. 0 in a panel without teams.
     team: u64 = 0
     // All teams of this person, by name.
@@ -167,7 +171,7 @@ priv fn profile(gate: Gate, app: Application, who: SignedIn, s: Session, path: s
     page(if result.errors.is_empty() { 200 } else { 422 }, document("Profile - ${app.panel.brand}", "", content, s.theme, app.panel))
 }
 
-priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn: http.ConnId, done: Vec<PasswordHash>) -> http.Response
+priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn: http.ConnId, done: Vec<PasswordHash>, ran: Option<ActionRun>) -> http.Response
     needs { std.sys.Fs, std.sys.Random, std.sys.Clock, sql.Db, http.SseHub } fails { marrow.Error, HashNeeded } {
     if http.unmatched_response(req) is .Some(res) { return res }
     let host = req.header("Host") ?? ""
@@ -305,7 +309,7 @@ priv fn handle_request(gate: Gate, mut app: Application, req: http.Request, conn
         id: who.id, account: who.account.clone(), own_role: own, csrf: who.csrf.clone(), theme: theme_name.clone(), assistant: app.assistant.config.ready(),
         now: std.time.format_rfc3339(std.time.Timestamp { ns: now * 1000000000 }), flash: if unseen { [] } else { app.accounts.flash(who, team)? },
         // What a POST shows cannot be asked for again, and neither can the answer to a sentence.
-        version: if post || path.ends_with("/ask") { 0 } else { app.live.version }, hashes: done.clone(), unseen, team, teams, sidebar_collapsed: http.Cookie.get(cookie, "filament_sidebar") == .Some("collapsed"),
+        version: if post || path.ends_with("/ask") { 0 } else { app.live.version }, hashes: done.clone(), ran: ran.clone(), unseen, team, teams, sidebar_collapsed: http.Cookie.get(cookie, "filament_sidebar") == .Some("collapsed"),
     }
     if path == "/live" { return open_stream(mut app, session, conn) }
     if post && path == "/admin/theme" {
@@ -371,12 +375,19 @@ priv struct Runtime {
 }
 
 priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request, conn: http.ConnId) -> http.Response
-    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, http.SseHub } fails { marrow.Error } {
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, http.SseHub, ActionCode } fails { marrow.Error } {
     let done: Vec<PasswordHash> = []
+    let ran: Option<ActionRun> = .None
+    let fresh = false
     loop {
+        // Only once: a later pass for a hash could free the records for someone else's code.
+        let ended = std.mem.replace(mut fresh, false)
         let needed = try {
-            let (response, news) = state.with { mut run =>
-                let response = handle_request(run.gate, mut run.app, req, conn, done)?
+            let (response, news, call) = state.with { mut run =>
+                if ended && ran is .Some(r) { run.app.running.retain({ held => held != held_by(r.call) }) }
+                // A request that failed may have left its call, which is not for this person.
+                run.app.call = .None
+                let response = handle_request(run.gate, mut run.app, req, conn, done, ran)?
                 // A cookie from the public address must never travel without HTTPS.
                 let public = run.app.accounts.mail.url
                 if public.starts_with("https://") && public.ends_with("://${req.header("Host") ?? ""}") {
@@ -386,10 +397,15 @@ priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request, conn: http.Con
                 if req.method() == .Post { forget_ended(mut run.app)? }
                 let news = take_news(mut run.app, req.method() == .Post)?
                 if response.content_type == "text/event-stream" { news.opened = .Some(conn) }
-                (response, news)
+                let call = std.mem.replace(mut run.app.call, .None)
+                if call is .Some(c) { run.app.running.push(held_by(c)) }
+                (response, news, call)
             }
             tell(news)
-            return response
+            let .Some(c) = call else { return response }
+            ran = .Some(run_code(c.clone()))
+            fresh = true
+            continue
         } catch {
             HashNeeded { password, against } => HashNeeded { password, against },
             e => fail e,
@@ -399,7 +415,7 @@ priv fn answer(state: std.sync.Mutex<Runtime>, req: http.Request, conn: http.Con
     }
 }
 
-priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>): http.Exchange needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, http.SseHub } {
+priv layer PanelServer(state: std.sync.Mutex<Runtime>, questions: std.sync.Channel<AssistantJob>): http.Exchange needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, http.SseHub, ActionCode } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let id: u32 = 1
         for path in ["/", "/panel.js", "/filament.css", "/inter.woff2", "/theme.css", "/logo", "/logo-dark", "/admin", "/forgot-password"] {
@@ -479,7 +495,17 @@ priv layer HandOver(jobs: std.sync.Sink<Job>): http.WorkerHandler {
     }
 }
 
-priv fn take_jobs(jobs: std.sync.Channel<Job>, state: std.sync.Mutex<Runtime>) needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, http.SseHub } {
+// Answer requests here and on as many other threads as `others` says.
+priv fn take_jobs(jobs: std.sync.Channel<Job>, state: std.sync.Mutex<Runtime>, others: u64)
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.tasks.Tasks, http.SseHub, ActionCode } {
+    if others > 0 {
+        scope {
+            let next = fork { take_jobs(jobs, state, others - 1) }
+            take_jobs(jobs, state, 0)
+            next.join_ok()
+        }
+        return
+    }
     loop {
         let Job { req, reply } = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
         // No worker route opens a stream, so the connection does not matter.
@@ -509,7 +535,7 @@ priv fn send_resets(state: std.sync.Mutex<Runtime>, ended: std.sync.Channel<bool
 
 /// Run the panel on the database in scope. This also prepares its tables.
 pub fn serve(move app: Application, setup_key: str, port: u16)
-    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks, tls.Tls, http.Client }
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks, tls.Tls, http.Client, ActionCode }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     if app.panel.require_two_factor && app.accounts.key.is_empty() { fail std.sys.io(.Invalid, "require_two_factor needs a key. Call Accounts.open_key first.") }
     // Still higher than any page from before a restart.
@@ -521,9 +547,9 @@ pub fn serve(move app: Application, setup_key: str, port: u16)
 }
 
 priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
-    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks, tls.Tls, http.Client, http.SseHub }
+    needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks, tls.Tls, http.Client, http.SseHub, ActionCode }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
-    let pool = http.WorkerPool.new(http.WorkerConfig { workers: 2, offload: http.OffloadOptions { max_in_flight: 16 } })?
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers: MOST_RUNNING + 2, offload: http.OffloadOptions { max_in_flight: 16 } })?
     defer pool.release()
     let jobs = std.sync.Channel.new<Job>(16)
     defer jobs.close_drain({ move job => drop_job(job) })
@@ -534,8 +560,8 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
     defer questions.release()
     provide { HandOver(sink), StreamCheck(state), http.PipeLane.None } {
         scope {
-            let one = fork { take_jobs(jobs, state) }
-            let two = fork { take_jobs(jobs, state) }
+            // Two stay free while your own code is at work in all the others.
+            let answering = fork { take_jobs(jobs, state, MOST_RUNNING + 1) }
             let workers = fork { pool.run() }
             // Questions wait for the AI provider here, with no lock held.
             let asking = fork {
@@ -558,8 +584,7 @@ priv fn run_panel(state: std.sync.Mutex<Runtime>, port: u16)
                 pool.close()
                 workers.join_ok()
                 jobs.close()
-                one.join_ok()
-                two.join_ok()
+                answering.join_ok()
             }
             provide { http.WorkerLane.FromPool(pool), PanelServer(state, questions) } {
                 http.serve_exchange(port, http.ServeOptions { addr: http.LOOPBACK, max_conns: 64 + STREAMS, tick_ms: .Some(STREAM_CHECK_MS), config: http.Config { max_body: FORM_BYTES } })?

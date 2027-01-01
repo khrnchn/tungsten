@@ -1,0 +1,163 @@
+namespace filament
+
+/// The code behind the actions that are marked with code(). Write a layer and provide it around
+/// serve(). It may use the database and the network, and take its time: nobody else has to wait.
+pub service ActionCode default ActionCode.None {
+    fn run(call: ActionCall) -> ActionResult fails { marrow.Error }
+}
+
+pub layer ActionCode.None: ActionCode {
+    fn run(call: ActionCall) -> ActionResult { .refused("No code runs for “${call.action}” yet.") }
+}
+
+/// Who asked for what. The panel has checked their rights and answers before your code runs.
+pub struct ActionCall {
+    pub resource: str
+    pub action: str
+    /// As they are now, with every field, also those that this person may not see.
+    pub records: Vec<marrow.Record>
+    /// The answers from the dialog.
+    pub input: Map<str, str> = []
+    pub account: Account
+    /// 0 in a panel without teams.
+    pub team: u64 = 0
+    /// The time of the request in UTC, such as 2027-01-31T08:00:00Z.
+    pub at: str
+    /// The whole database, without any limits. In a panel with teams, use query() and save() instead.
+    pub schema: marrow.Schema
+    // The column that holds the team, by table.
+    priv owners: Map<str, str> = []
+    priv once: str = ""
+}
+
+/// The records of a table in the team of this call.
+pub fn ActionCall.query(c: ActionCall, table: str) -> marrow.Query {
+    let q = c.schema.query(table)
+    if c.owners.lookup(table) is .Some(column) { q.guard(table, .Only { column, value: "${c.team}" }) } else { q }
+}
+
+/// Save a record in the team of this call, or create one if `id` is 0. Fields that `values` does not
+/// name stay as they are. The history names this person, and nothing checks the values.
+/// Name the table in touched(), so that open pages show the change.
+pub fn ActionCall.save(c: ActionCall, table: str, id: u64, revision: u64, values: Map<str, str>) -> marrow.Record needs { sql.Db } fails { marrow.Error } {
+    let all: Map<str, str> = []
+    if id != 0 { all = (c.query(table).find(id)? ?? { fail .Conflict }).values.clone() }
+    for key in values.keys_view() { all.insert(key.clone(), values.get(key) ?? "") }
+    if c.owners.lookup(table) is .Some(column) { all.insert(column, "${c.team}") }
+    c.schema.save(table, id, revision, all, c.account.email, c.at)?
+}
+
+/// The page of a record in this panel.
+pub fn ActionCall.address(c: ActionCall, table: str, id: u64) -> str {
+    if c.team == 0 { "/admin/$table/$id" } else { "/admin/${c.team}/$table/$id" }
+}
+
+/// What the person sees after your code, and what it changes on the records of the call.
+pub struct ActionResult {
+    priv title: str = ""
+    priv body: str = ""
+    priv tone: Tone = .Success
+    priv sets: Map<str, str> = []
+    priv page: str = ""
+    priv tables: Vec<str> = []
+    priv refusal: str = ""
+}
+
+pub fn ActionResult.done(title: str) -> ActionResult { ActionResult { title: title.clone() } }
+/// Nothing was done. The dialog stays open with the reason and the answers.
+pub fn ActionResult.refused(reason: str) -> ActionResult { ActionResult { refusal: reason.clone() } }
+/// A second line for the message.
+pub fn ActionResult.text(move a: ActionResult, body: str) -> ActionResult { ActionResult { body: body.clone(), ..a } }
+/// It worked, but the person should read the message.
+pub fn ActionResult.warning(move a: ActionResult) -> ActionResult { ActionResult { tone: .Warning, ..a } }
+/// Set a field on every record of the call. The panel checks and saves it, unless someone else changed the same field meanwhile.
+pub fn ActionResult.set(move a: ActionResult, key: str, value: str) -> ActionResult {
+    a.sets.insert(key.clone(), value.clone())
+    a
+}
+/// Go on to this page of the panel. ActionCall.address() makes the address of a record.
+pub fn ActionResult.open(move a: ActionResult, page: str) -> ActionResult { ActionResult { page: page.clone(), ..a } }
+/// Another table that your code changed.
+pub fn ActionResult.touched(move a: ActionResult, table: str) -> ActionResult {
+    a.tables.push(table.clone())
+    a
+}
+
+priv struct ActionRun {
+    call: ActionCall
+    result: ActionResult
+}
+
+// As many as may run at once. The other threads stay free for signing in and saving.
+priv const MOST_RUNNING: u64 = 4
+
+/// Leave a call for the server, which runs it once the panel is free for others and then sends the
+/// same request again with the result. Until then no other code may start on these records.
+priv fn start_code(mut app: Application, r: Resource, s: Session, a: Action, rows: Vec<marrow.Record>, input: Map<str, str>) -> http.Response {
+    for row in rows {
+        if app.running.any({ held => held.contains("${r.slug}/${row.id}") }) {
+            return problem(app.panel, s, 409, "An action is still at work on ${record_title(r, row)}. Wait a moment, then look at the record before you try again.")
+        }
+    }
+    if app.running.len() >= MOST_RUNNING { return problem(app.panel, s, 503, "Too many actions are at work. Nothing was done. Try again in a moment.") }
+    let owners: Map<str, str> = []
+    for other in all_resources(app.panel) { if !other.owned_by.is_empty() { owners.insert(other.slug.clone(), other.owned_by.clone()) } }
+    app.call = .Some(ActionCall {
+        resource: r.slug.clone(), action: a.name.clone(), records: rows.clone(), input: input.clone(), account: s.account.clone(),
+        team: s.team, at: s.now.clone(), schema: app.schema.clone(), owners, once: s.once.clone(),
+    })
+    http.Response.status(202)
+}
+
+priv fn held_by(call: ActionCall) -> Vec<str> { call.records.map { row => "${call.resource}/${row.id}" } }
+
+priv fn run_code(move call: ActionCall) -> ActionRun needs { ActionCode } {
+    let result = ActionCode.run(call) catch { e => ActionResult.refused(write_problem(e).1) }
+    ActionRun { call: move call, result }
+}
+
+/// Save what the code asked for and tell the person. The code cannot be undone, so a change that no
+/// longer fits is left out with a word about it. This reads the whole panel: code may set any field.
+priv fn finish_code(mut app: Application, s: Session, run: ActionRun) -> http.Response needs { sql.Db } fails { marrow.Error, HashNeeded } {
+    let call = run.call
+    let .Some(r) = app.panel.resource(call.resource) else { return http.Response.status(404) }
+    let .Some(index) = r.actions.find_index({ a => a.name == call.action }) else { return http.Response.status(404) }
+    let a = r.actions[index]
+    let changes = a.changes()
+    for key in run.result.sets.keys_view() { changes.insert(key.clone(), run.result.sets.get(key) ?? "") }
+    let lost = ""
+    if !changes.is_empty() {
+        let seen: Map<u64, marrow.Record> = []
+        let current: Map<str, str> = []
+        for row in call.records {
+            seen.insert(row.id, row.clone())
+            current.insert("row_${row.id}", if visible(app, r, s).find(row.id)? is .Some(latest) { "${latest.revision}" } else { "" })
+        }
+        let batch = plan_batch(app, r, s, current, changes, [], .Run(a.name.clone()), { row =>
+            let before = seen.get(row.id) ?? row.clone()
+            let taken = changes.keys_view().any({ key =>
+                let value = row.values.get(key) ?? ""
+                value != (before.values.get(key) ?? "") && value != (changes.get(key) ?? "")
+            })
+            if taken { "Someone else changed it meanwhile." } else { "" }
+        })?
+        if !batch.refused.is_empty() { lost = "${batch.refused[0].label}: ${batch.refused[0].reason}" }
+        else if (try save(app, r, s, batch.writes)) is .Err(e) { lost = write_problem(e).1 }
+    }
+    app.changed.push(r.topic(s))
+    for table in run.result.tables { if app.panel.resource(table) is .Some(other) { app.changed.push(other.topic(s)) } }
+    let back = r.base(s)
+    if call.records.len() == 1 && visible(app, r, s).find(call.records[0].id)? is .Some(row) && r.can(s, .View, row) { back = "$back/${row.id}" }
+    let page = run.result.page
+    let inside = safe_address(page) && page.starts_with("/")
+    let target = if inside { page.clone() } else { back }
+    let title = if run.result.title.is_empty() { "Action completed." } else { run.result.title.clone() }
+    let body = run.result.body.clone()
+    if !lost.is_empty() { body = "${if body.is_empty() { "" } else { "$body " }}The change to the ${if call.records.len() == 1 { r.singular } else { r.plural }} was not saved. $lost" }
+    app.outbox.push(Notification { title, body, tone: if lost.is_empty() { run.result.tone } else { .Warning }, url: target.clone() })
+    if !call.once.is_empty() {
+        app.answered.push((call.once.clone(), target.clone()))
+        if app.answered.len() > 200 { app.answered = app.answered[1..].to_vec() }
+    }
+    redirect(target)
+}

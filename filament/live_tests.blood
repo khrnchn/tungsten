@@ -9,7 +9,7 @@ priv fn live_call(state: std.sync.Mutex<Runtime>, target: str, cookie: str, form
     if unseen { req = req.header("X-Background", "1") }
     let questions = std.sync.Channel.new<AssistantJob>(0)
     defer questions.release()
-    provide { PanelServer(state, questions) } { http.call_exchange(req.host(host).header("Cookie", cookie)) }
+    provide { ActionCode.None, PanelServer(state, questions) } { http.call_exchange(req.host(host).header("Cookie", cookie)) }
 }
 
 priv fn live_sign_in(state: std.sync.Mutex<Runtime>, role: str) -> str needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs, http.SseHub } {

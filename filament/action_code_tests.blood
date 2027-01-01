@@ -1,0 +1,270 @@
+namespace filament
+
+// Counts its runs in the log and does what the name of the action says.
+// "busy" and "raced" use the panel meanwhile, as other people would.
+priv layer TestCode(state: std.sync.Mutex<Runtime>, other: str): ActionCode needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
+    fn run(call: ActionCall) -> ActionResult fails { marrow.Error } {
+        let row = call.records[0]
+        let _ = call.save("log", 0, 0, marrow.values([("name", "${call.action} ${call.records.len()} ${call.account.email} ${call.input.get("words") ?? ""}")]))?
+        match call.action {
+            "send" => ActionResult.done("Sent to ${row.values.get("title") ?? ""}.").text("It should arrive soon.").set("owner", "Code <b>").touched("log").open("/admin/log"),
+            "away" => ActionResult.done("Done.").open("https://evil.example"),
+            "refuse" => .refused("The mail server said <no>."),
+            "broken" => fail .Io,
+            "wrong" => ActionResult.done("Ran.").set("state", "Lost"),
+            "busy" => {
+                let again = press(state, other, "/admin/posts/${row.id}/action/busy", "revision=${row.revision}")
+                let same = press(state, other, "/admin/posts/${row.id}/action/send", "revision=${row.revision}&words=Hi")
+                ActionResult.done("${again.status} ${same.status}")
+            },
+            "raced" => {
+                let _ = call.save("posts", row.id, row.revision, marrow.values([("title", "Theirs"), ("note", "Kept")]))?
+                ActionResult.done("Ran.").set("title", "Mine")
+            },
+            "merged" => {
+                let _ = call.save("posts", row.id, row.revision, marrow.values([("title", "Theirs")]))?
+                ActionResult.done("Ran.").set("owner", "Mine")
+            },
+            _ => .refused("Unknown"),
+        }
+    }
+}
+
+priv fn press(state: std.sync.Mutex<Runtime>, cookie: str, target: str, form: str) -> Reply needs { std.sys.Clock, sql.Db, std.sys.Random, std.sys.Fs } {
+    let csrf = csrf_of(exchange(state, "GET", "/admin/posts", cookie, "").body)
+    let questions = std.sync.Channel.new<AssistantJob>(0)
+    defer questions.release()
+    let req = http.TestReq.post(target).header("Content-Type", "application/x-www-form-urlencoded").body_text("csrf=$csrf&$form").host("127.0.0.1:9000").header("Cookie", cookie)
+    let res = provide { TestCode(state, cookie) } { provide { http.SseHub.None, PanelServer(state, questions) } { http.call_exchange(req) } }
+    let location = if res.header("Location") is .Some(v) { v.to_owned() } else { "" }
+    Reply { status: res.status, body: res.body_text() ?? "", location, cookies: [] }
+}
+
+priv fn code_server() -> std.sync.Mutex<Runtime> needs { sql.Db } fails { marrow.Error, std.sys.IoError } {
+    let state = server_fixture()?
+    state.with { mut run =>
+        for r in mut run.app.panel.resources {
+            if r.slug != "posts" { continue }
+            r.actions = [
+                action("send", "Send").code().bulk().set("state", "Published").ask(field("words", "Words", "text").required().limit(20)),
+                action("refuse", "Refuse").code().ask(field("words", "Words", "text")), action("broken", "Broken").code(), action("away", "Away").code(),
+                action("wrong", "Wrong").code(), action("busy", "Busy").code(), action("raced", "Raced").code(), action("merged", "Merged").code(),
+            ]
+        }
+        assert run.app.panel.valid()
+    }
+    state
+}
+
+priv fn code_log(state: std.sync.Mutex<Runtime>) -> Vec<str> needs { sql.Db } fails { marrow.Error } {
+    let out: Vec<str> = []
+    for row in state.with({ mut run => run.app.schema.query("log").sort("id").get()? }) {
+        let entry = row.values.get("name") ?? ""
+        if entry.contains("@example.com") { out.push(entry) }
+    }
+    out
+}
+
+priv fn post_of(state: std.sync.Mutex<Runtime>, id: u64) -> marrow.Record needs { sql.Db } fails { marrow.Error } {
+    state.with({ mut run => run.app.schema.query("posts").with_trashed().find(id)? }) ?? { fail .Conflict }
+}
+
+test "your code runs once with the record and the answers, and says what to save and show" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = code_server()?
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        let before = post_of(state, 1)?
+        let asked = exchange(state, "GET", "/admin/posts/1/action/send", me, "")
+        assert asked.status == 200 && asked.body.contains("name=\"words\"") && asked.body.contains("Set State to <strong>Published</strong>")
+        assert exchange(state, "GET", "/admin/posts/1/action/away", me, "").body.contains("Are you sure you want to do this?")
+        assert code_log(state)?.is_empty()
+        let sent = press(state, me, "/admin/posts/1/action/send", "revision=${before.revision}&words=Hello")
+        assert sent.status == 303 && sent.location == "/admin/log"
+        assert code_log(state)? == ["send 1 editor@example.com Hello"]
+        let after = post_of(state, 1)?
+        // A fixed value of the action, and one from the code for a field that forms lock.
+        assert after.values.get("state")? == "Published" && after.values.get("owner")? == "Code <b>" && after.revision == before.revision + 1
+        let page = exchange(state, "GET", "/admin/posts/1", me, "").body
+        assert page.contains("Sent to ${before.values.get("title")?}.") && page.contains("It should arrive soon.") && page.contains("Code &lt;b&gt;")
+        // Only a page of the panel can follow.
+        assert press(state, me, "/admin/posts/1/action/away", "revision=${after.revision}").location == "/admin/posts/1"
+        assert state.with({ mut run => run.app.running.is_empty() && run.app.call.is_none() })
+    }
+}
+
+test "code never starts without the right, the latest version and valid answers" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = code_server()?
+        defer { let _ = state.into_inner() }
+        let editor = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        let viewer = cookie_pair(exchange(state, "POST", "/login", "", "email=viewer%40example.com&password=correct+horse+battery"), "filament_9000")
+        let now = post_of(state, 1)?.revision
+        assert press(state, viewer, "/admin/posts/1/action/send", "revision=$now&words=Hi").status == 403
+        assert press(state, editor, "/admin/posts/1/action/send", "revision=${now + 1}&words=Hi").status == 409
+        assert press(state, editor, "/admin/posts/1/action/send", "revision=$now&words=").status == 422
+        assert press(state, editor, "/admin/posts/1/action/send", "revision=$now&words=${"x".repeat(21)}").status == 422
+        assert press(state, editor, "/admin/posts/99/action/send", "revision=1&words=Hi").status == 404
+        assert press(state, editor, "/admin/posts/1/action/ghost", "revision=$now").status is 403 | 404
+        assert press(state, viewer, "/admin/posts/bulk/action/send", "row_1=$now&words=Hi").status == 403
+        assert press(state, editor, "/admin/posts/bulk/action/send", "row_1=${now + 1}&words=Hi").status == 409
+        // This one cannot be used on a selection.
+        assert press(state, editor, "/admin/posts/bulk/action/away", "row_1=$now").status == 404
+        assert code_log(state)?.is_empty() && post_of(state, 1)?.revision == now
+    }
+}
+
+test "code that refuses or fails keeps the dialog with the reason and the answers" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = code_server()?
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        let now = post_of(state, 1)?.revision
+        let refused = press(state, me, "/admin/posts/1/action/refuse", "revision=$now&words=My+long+letter")
+        assert refused.status == 422 && refused.body.split("The mail server said &lt;no&gt;.").len() == 2 && refused.body.contains("value=\"My long letter\"")
+        let broken = press(state, me, "/admin/posts/1/action/broken", "revision=$now")
+        assert broken.status == 422 && broken.body.contains("The database is unavailable.")
+        // It ran, but what it asked for is no valid state.
+        assert press(state, me, "/admin/posts/1/action/wrong", "revision=$now").status == 303
+        let page = exchange(state, "GET", "/admin/posts/1", me, "").body
+        assert page.contains("Ran.") && page.contains("The change to the Post was not saved.") && page.contains("fi-status-warning")
+        assert post_of(state, 1)?.revision == now && code_log(state)?.len() == 3
+        now = state.with({ mut run => run.app.schema.save("posts", 1, now, marrow.values([("title", "Bare"), ("board", "1"), ("team", "Open"), ("state", "Published")]))? }).revision
+        // Code may run on a record that no form would accept, as long as it changes nothing there.
+        state.with { mut run => for r in mut run.app.panel.resources { for f in mut r.fields { if r.slug == "posts" && f.name == "note" { f = f.clone().required() } } } }
+        assert press(state, me, "/admin/posts/1/action/refuse", "revision=$now").body.contains("The mail server said")
+        state.with { mut run => for r in mut run.app.panel.resources { if r.slug == "posts" { for a in mut r.actions { a.for_selection = true } } } }
+        assert press(state, me, "/admin/posts/bulk/action/refuse", "row_1=$now").body.contains("The mail server said")
+        assert code_log(state)?.len() == 5
+        // With a value to save, the whole record has to fit first.
+        let blocked = press(state, me, "/admin/posts/1/action/send", "revision=$now&words=Hi")
+        assert blocked.status == 422 && blocked.body.contains("Notes is required.") && code_log(state)?.len() == 5
+        // Nothing stays reserved after any of these.
+        assert state.with({ mut run => run.app.running.is_empty() })
+    }
+}
+
+test "while code runs, no other code starts on the record and nobody's change is lost" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = code_server()?
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        assert press(state, me, "/admin/posts/1/action/busy", "revision=${post_of(state, 1)?.revision}").status == 303
+        assert exchange(state, "GET", "/admin/posts/1", me, "").body.contains("409 409") && code_log(state)?.len() == 1
+        // Someone else changed the same field.
+        assert press(state, me, "/admin/posts/1/action/raced", "revision=${post_of(state, 1)?.revision}").status == 303
+        assert exchange(state, "GET", "/admin/posts/1", me, "").body.contains("Someone else changed it meanwhile.")
+        let theirs = post_of(state, 1)?
+        assert theirs.values.get("title")? == "Theirs" && theirs.values.get("note")? == "Kept" && !theirs.values.get("board")?.is_empty()
+        // And now another field, so both changes fit.
+        assert press(state, me, "/admin/posts/1/action/merged", "revision=${post_of(state, 1)?.revision}").status == 303
+        let row = post_of(state, 1)?
+        assert row.values.get("title")? == "Theirs" && row.values.get("owner")? == "Mine"
+        // The panel refuses more than a few at once.
+        state.with { mut run => for i in 0..MOST_RUNNING { run.app.running.push(["posts/90$i"]) } }
+        assert press(state, me, "/admin/posts/1/action/away", "revision=${row.revision}").status == 503 && code_log(state)?.len() == 3
+    }
+}
+
+test "the same form never runs code twice, and a new one does" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = code_server()?
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        assert exchange(state, "GET", "/admin/posts/1/action/send", me, "").body.contains("name=\"@asked\"")
+        let form = "revision=${post_of(state, 1)?.revision}&words=Hi&%40asked=2027-01-31T08%3A00%3A00Z"
+        // The second answer leads to the same page, although the record has another version by now.
+        for _ in 0..2 {
+            let reply = press(state, me, "/admin/posts/1/action/send", form)
+            assert reply.status == 303 && reply.location == "/admin/log"
+        }
+        assert code_log(state)?.len() == 1
+        // A call that a failed request left behind never runs for the next one.
+        state.with { mut run =>
+            let row = run.app.schema.query("posts").find(1)? ?? { fail marrow.Error.Conflict }
+            run.app.call = .Some(ActionCall { resource: "posts", action: "send", records: [row], account: panel_actor("Editor").account, at: "2027-01-31T08:00:00Z", schema: run.app.schema.clone() })
+        }
+        assert press(state, me, "/admin/posts/1/action/ghost", "revision=1").status is 403 | 404
+        assert code_log(state)?.len() == 1 && state.with({ mut run => run.app.call.is_none() && run.app.running.is_empty() })
+        // Another person cannot ride on it.
+        let viewer = cookie_pair(exchange(state, "POST", "/login", "", "email=viewer%40example.com&password=correct+horse+battery"), "filament_9000")
+        assert press(state, viewer, "/admin/posts/1/action/send", form).status == 403
+        let later = "revision=${post_of(state, 1)?.revision}&%40asked=2027-01-31T08%3A00%3A09Z"
+        assert press(state, me, "/admin/posts/1/action/away", later).status == 303 && code_log(state)?.len() == 2
+        // A refusal is no result, so the same form may try again.
+        for _ in 0..2 { assert press(state, me, "/admin/posts/1/action/refuse", later).status == 422 }
+        assert code_log(state)?.len() == 4
+    }
+}
+
+test "code gets a whole selection at once and its changes reach every record or none" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = code_server()?
+        defer { let _ = state.into_inner() }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        let first = post_of(state, 1)?
+        let made = state.with { mut run => run.app.schema.save("posts", 0, 0, marrow.values([("title", "Another"), ("board", "1"), ("team", "Open"), ("state", "Draft")]))? }
+        let sent = press(state, me, "/admin/posts/bulk/action/send", "row_1=${first.revision}&row_${made.id}=${made.revision}&words=All")
+        assert sent.status == 303 && code_log(state)? == ["send 2 editor@example.com All"]
+        for id in [1u64, made.id] { assert post_of(state, id)?.values.get("owner")? == "Code <b>" && post_of(state, id)?.values.get("state")? == "Published" }
+    }
+}
+
+test "code may set a field that the person cannot see" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.MemFs, sql.sqlite.Memory } {
+        let state = code_server()?
+        defer { let _ = state.into_inner() }
+        state.with { mut run => for r in mut run.app.panel.resources { for f in mut r.fields { if r.slug == "posts" && f.name == "owner" { f.seen_by = ["Administrator"] } } } }
+        let me = cookie_pair(exchange(state, "POST", "/login", "", "email=editor%40example.com&password=correct+horse+battery"), "filament_9000")
+        assert press(state, me, "/admin/posts/1/action/send", "revision=${post_of(state, 1)?.revision}&words=Hi").status == 303
+        assert post_of(state, 1)?.values.get("owner")? == "Code <b>"
+        let page = exchange(state, "GET", "/admin/posts/1", me, "").body
+        assert !page.contains("Code &lt;b&gt;") && !page.contains("was not saved")
+    }
+}
+
+test "code in a team reads and writes the records of that team" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = twins()?
+        let s = member(1)
+        let .Some(r) = app.panel.resource("clients") else { fail marrow.Error.Conflict }
+        r.actions = [action("look", "Look").code()]
+        let _ = start_code(mut app, r, s, r.actions[0], [found(app, "clients", 1)?], [])
+        let .Some(call) = app.call.clone() else { fail marrow.Error.Conflict }
+        let all = call.query("clients").count()?
+        assert all > 0 && all == app.schema.query("clients").filter("team_id", "1").count()? && all < app.schema.query("clients").count()?
+        let made = call.save("clients", 0, 0, marrow.values([("name", "New one"), ("team_id", "2")]))?
+        assert found(app, "clients", made.id)?.values.get("team_id")? == "1" && call.address("clients", made.id) == "/admin/1/clients/${made.id}"
+        let foreign = app.schema.query("clients").filter("team_id", "2").first()? ?? { fail marrow.Error.Conflict }
+        assert (try call.save("clients", foreign.id, foreign.revision, marrow.values([("name", "Taken")]))).is_err()
+        assert found(app, "clients", foreign.id)?.values.get("name")? == foreign.values.get("name")?
+    }
+}
+
+test "the example bills a project with a budget and reads its health from its tasks" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        let app = demo_panel().start()?
+        let _ = app.schema.save_all(demo_data())?
+        let project = found(app, "projects", 15)?
+        let call = ActionCall {
+            resource: "projects", action: "bill", records: [project.clone()], input: marrow.values([("days", "14")]),
+            account: Account { id: 1, name: "A", email: "a@example.com", role: "Editor" }, at: "2027-01-31T08:00:00Z", schema: app.schema.clone(),
+        }
+        provide { DemoCode } {
+            let result = ActionCode.run(call)?
+            let invoice = app.schema.query("invoices").sort("id", true).first()? ?? { fail marrow.Error.Conflict }
+            assert result.page == "/admin/invoices/${invoice.id}" && result.title == "Draft INV-0005 created."
+            assert invoice.values.get("number")? == "INV-0005" && invoice.values.get("due_on")? == "2027-02-14" && invoice.values.get("total")? == project.values.get("budget")?
+            call.records[0].values.insert("budget", "0")
+            assert ActionCode.run(call)?.refusal == "This project has no budget to bill."
+        }
+        call.action = "check"
+        call.records = [project.clone()]
+        for (at, health) in [("2020-01-01T00:00:00Z", "ok"), ("2040-01-01T00:00:00Z", "risk")] {
+            call.at = at.clone()
+            let result = provide { DemoCode } { ActionCode.run(call)? }
+            assert result.sets.get("health")? == health && result.body.ends_with(" open tasks are overdue.") && (result.tone == .Warning) == (health == "risk")
+        }
+        provide { ActionCode.None } { assert !ActionCode.run(call)?.refusal.is_empty() }
+    }
+}

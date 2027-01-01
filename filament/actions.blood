@@ -24,6 +24,7 @@ pub struct Action {
     pub new_tab: bool = false
     pub width: str = ""
     pub from_side: bool = false
+    pub coded: bool = false
 }
 
 /// A menu of its own for some actions, on the record page and on its row.
@@ -42,7 +43,10 @@ pub fn Action.set(move a: Action, key: str, value: str) -> Action {
     a
 }
 
-/// Ask for a value before running. It is saved to the resource field of the same name.
+/// Run your own code, which ActionCode provides. What set() changes is saved once the code is done.
+pub fn Action.code(move a: Action) -> Action { Action { coded: true, ..a } }
+
+/// Ask for a value before running. It is saved to the resource field of the same name, or handed to your code.
 pub fn Action.ask(move a: Action, move f: Field) -> Action {
     a.inputs.push(move f)
     a
@@ -94,7 +98,7 @@ pub fn Action.changes(a: Action) -> Map<str, str> {
 priv fn applies(a: Action, row: marrow.Record) -> bool {
     if a.hidden_if is .Some(rule) && (row.values.get(rule.0) ?? "") == rule.1 { return false }
     if !a.when_key.is_empty() && (row.values.get(a.when_key) ?? "") != a.when_value { return false }
-    if !a.inputs.is_empty() || !a.address.is_empty() { return true }
+    if !a.inputs.is_empty() || !a.address.is_empty() || a.coded { return true }
     let changes = a.changes()
     for key in changes.keys_view() {
         if (row.values.get(key) ?? "") != (changes.get(key) ?? "") { return true }
@@ -158,10 +162,10 @@ priv fn valid_action(a: Action, names: Set<str>) -> bool {
     if !a.when_key.is_empty() && !names.contains(a.when_key) { return false }
     if a.new_tab && a.address.is_empty() { return false }
     // A link has no dialog and changes nothing.
-    if !a.address.is_empty() { return changes.is_empty() && a.inputs.is_empty() && a.prompt.is_empty() && !a.for_selection && !a.danger && a.width.is_empty() && !a.from_side }
+    if !a.address.is_empty() { return !a.coded && changes.is_empty() && a.inputs.is_empty() && a.prompt.is_empty() && !a.for_selection && !a.danger && a.width.is_empty() && !a.from_side }
     if !a.width.is_empty() && !["xs", "sm", "md", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl", "screen"].to_vec().contains(a.width) { return false }
     if a.width == "screen" && a.from_side { return false }
-    if changes.is_empty() && a.inputs.is_empty() { return false }
+    if changes.is_empty() && a.inputs.is_empty() && !a.coded { return false }
     for key in changes.keys_view() {
         if !names.contains(key) { return false }
     }
@@ -171,7 +175,7 @@ priv fn valid_action(a: Action, names: Set<str>) -> bool {
         if f.upload() || !identifier(f.name) || !asked.insert(f.name.clone()) || changes.contains(f.name) { return false }
         // These names carry the token, revision and selection of the same form.
         if f.name == "csrf" || f.name == "revision" || f.name.starts_with("row_") { return false }
-        if f.saved && !names.contains(f.name) { return false }
+        if f.saved && !a.coded && !names.contains(f.name) { return false }
     }
     true
 }
@@ -185,12 +189,17 @@ priv fn denied(p: Panel, s: Session) -> http.Response {
 }
 
 priv fn failed_write(panel: Panel, s: Session, error: marrow.Error) -> http.Response {
+    let (status, text) = write_problem(error)
+    problem(panel, s, status, text)
+}
+
+priv fn write_problem(error: marrow.Error) -> (u16, str) {
     match error {
-        .Conflict => problem(panel, s, 409, "The record changed or was deleted. Open the latest version before trying again."),
-        .Invalid => problem(panel, s, 422, "Check the selected records and try again."),
-        .Linked => problem(panel, s, 409, "A linked record is missing, or other records still link to this one."),
-        .Taken => problem(panel, s, 409, "Another record already has a value that must be unique."),
-        .Io => problem(panel, s, 503, "The database is unavailable. Nothing was changed."),
+        .Conflict => (409, "The record changed or was deleted. Open the latest version before trying again."),
+        .Invalid => (422, "Check the selected records and try again."),
+        .Linked => (409, "A linked record is missing, or other records still link to this one."),
+        .Taken => (409, "Another record already has a value that must be unique."),
+        .Io => (503, "The database is unavailable. Nothing was changed."),
     }
 }
 
@@ -485,6 +494,7 @@ priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, sel
     let cancel = if bulk { r.base(s) } else { "${r.base(s)}/${selection[0].id}" }
     let target = if bulk { "$cancel/bulk/action/${a.name}" } else { "$cancel/action/${a.name}" }
     let inputs = hidden("csrf", s.csrf)
+    if a.coded { inputs.push(hidden("@asked", s.now)) }
     let description = esc(a.prompt)
     if a.prompt.is_empty() {
         let changes = a.changes()
@@ -493,6 +503,7 @@ priv fn confirm_action(app: Application, r: Resource, s: Session, a: Action, sel
             let shown = if value.is_empty() { "empty" } else { value }
             description.push("Set ${esc(f.label)} to <strong>${esc(shown)}</strong>. ")
         }
+        if description.is_empty() && a.inputs.is_empty() { description = "Are you sure you want to do this?" }
     }
     let content = ""
     if !scope.is_empty() {
@@ -558,7 +569,8 @@ priv fn run_action(mut app: Application, r: Resource, s: Session, row: marrow.Re
         if !errors.is_empty() { return confirm_action(app, r, s, a, [row.clone()], false, submitted, errors)? }
         let changes = a.changes()
         let answers = clean(inputs, submitted)
-        for name in answers.keys_view() { changes.insert(name.clone(), answers.get(name) ?? "") }
+        if !a.coded { for name in answers.keys_view() { changes.insert(name.clone(), answers.get(name) ?? "") } }
+        if a.coded && changes.is_empty() { return start_code(mut app, r, s, a, [row.clone()], answers) }
         let open = unlocked(r, changes)
         let input = row.values.clone()
         for name in changes.keys_view() { input.insert(name.clone(), changes.get(name) ?? "") }
@@ -566,6 +578,7 @@ priv fn run_action(mut app: Application, r: Resource, s: Session, row: marrow.Re
         fields.retain { f => f.saved }
         let conflicts = validate(fields, input, row.values)
         if !conflicts.is_empty() { return confirm_action(app, r, s, a, [row.clone()], false, submitted, conflicts)? }
+        if a.coded { return start_code(mut app, r, s, a, [row.clone()], answers) }
         return write_row(mut app, open, s, row, input, "action", .Run(key.clone()))?
     }
     http.Response.status(404)
@@ -591,6 +604,8 @@ priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str, s
     let fields = schema(app, unlocked(r, changes), s)?
     // Stored values never include unsaved fields, so they cannot be checked here.
     fields.retain { f => f.saved }
+    // Code that saves nothing on the record may run on one that no form would accept.
+    let untouched = changes.is_empty() && ability is .Run(name) && r.actions.any({ a => a.name == name && a.coded })
     for key in params.keys_view() {
         if !key.starts_with("row_") { continue }
         let id = std.num.parse_u64(key[4..]) ?? 0
@@ -608,7 +623,7 @@ priv fn plan_batch(app: Application, r: Resource, s: Session, params: Map<str, s
         if params.lookup(key) != .Some("${row.revision}") { reason = "It changed after you selected it." }
         let input = row.values.clone()
         for name in changes.keys_view() { input.insert(name.clone(), changes.get(name) ?? "") }
-        if reason.is_empty() {
+        if reason.is_empty() && !untouched {
             let errors = validate(fields, input, row.values)
             for name in errors.keys_view() {
                 // Errors inside a repeater are keyed as name.0.child.
@@ -671,9 +686,9 @@ priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, pa
     }
     // Adding or moving a row inside an input only redraws the page.
     let ready = confirmed && command.is_empty() && errors.is_empty()
+    let answers = clean(inputs, input)
     if ready {
-        let answers = clean(inputs, input)
-        for key in answers.keys_view() { changes.insert(key.clone(), answers.get(key) ?? "") }
+        if !a.coded { for key in answers.keys_view() { changes.insert(key.clone(), answers.get(key) ?? "") } }
     } else {
         for f in inputs { pending.push(f.name.clone()) }
     }
@@ -690,6 +705,7 @@ priv fn bulk_action(mut app: Application, r: Resource, s: Session, name: str, pa
     }
     if batch.records.is_empty() { return problem(app.panel, s, 422, "Select at least one record.") }
     if !ready { return confirm_action(app, r, s, a, batch.records, true, input, errors, selection_inputs(chosen))? }
+    if a.coded { return start_code(mut app, r, s, a, batch.records, answers) }
     let _ = save(app, r, s, batch.writes) catch { e => return failed_write(app.panel, s, e) }
     finish(mut app, r, s, "action", "${a.label}: ${batch.records.len()} from ${r.plural}", r.base(s))
 }
@@ -713,6 +729,7 @@ priv fn replica(app: Application, r: Resource, s: Session, row: marrow.Record) -
 /// Answer one request with the panel as this person may know it.
 priv fn dispatch(mut app: Application, session: Session, path: str, post: bool, params: Map<str, str>, files: Vec<FilePart> = [])
     -> http.Response needs { sql.Db, std.sys.Random, std.sys.Fs } fails { marrow.Error, HashNeeded } {
+    if session.ran is .Some(run) && run.result.refusal.is_empty() { return finish_code(mut app, session, run)? }
     let .Some(own) = panel_for(app.panel, session) else { return routed(mut app, session, path, post, params, files)? }
     let whole = std.mem.replace(mut app.panel, own)
     let response = routed(mut app, session, path, post, params, files) catch {
@@ -737,7 +754,9 @@ priv fn routed(mut app: Application, session: Session, path: str, post: bool, pa
             if !live.contains(id) { let _ = app.table_views.remove(id) }
         }
     }
-    let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id, session.team)?, ..session.clone() }
+    let s = Session { badges: nav_badges(app, session)?, unread: app.accounts.unread(session.account.id, session.team)?,
+        once: if post && params.contains("@asked") { digest("${session.account.id} $path ${std.json.encode(params)}") } else { "" }, ..session.clone() }
+    if !s.once.is_empty() && app.answered.find({ form => form.0 == s.once }) is .Some(form) { return redirect(form.1) }
     if path == "/admin" && !post { return dashboard(app, s, params)? }
     if path == "/admin/search" && !post { return search_page(app, s, params)? }
     let parts = path.split("/")
@@ -761,6 +780,11 @@ priv fn routed(mut app: Application, session: Session, path: str, post: bool, pa
     }
     let .Some(r) = app.panel.resource(parts[2]) else { return problem(app.panel, s, 404, "Unknown resource.") }
     if !r.offers(s, .List) { return denied(app.panel, s) }
+    if s.ran is .Some(run) && r.actions.find_index({ a => a.name == run.call.action }) is .Some(index) {
+        let why: Map<str, str> = []
+        why.insert("", run.result.refusal.clone())
+        return confirm_action(app, r, s, r.actions[index], run.call.records, parts[3] == "bulk", run.call.input, why, selection_inputs(params))?
+    }
     if parts.len() == 3 {
         if post { return http.Response.status(405) }
         return list_page(mut app, r, s, params)?

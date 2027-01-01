@@ -424,9 +424,24 @@ function upgradeChoices(native) {
       ? make('div', { class: 'fi-select-input-value-badges-ctn' }, ...on.map(index => badge(labels[index], boxes[index].disabled, () => { set(index, false); trigger.focus(); })))
       : make('span', { class: 'fi-select-input-placeholder' }, wanted));
   };
+  const search = native.closest('[data-search]')?.querySelector('input[type=search]');
+  if (search) search.closest('.fi-input-wrp').hidden = true;
   combobox(trigger, box, true,
     () => boxes.map((input, index) => ({ label: labels[index], on: input.checked })),
-    index => set(index, !boxes[index].checked));
+    index => set(index, !boxes[index].checked),
+    search && (async query => {
+      const key = search.name.slice('@find.'.length);
+      const fresh = await askAgain(search.form, key, { [search.name]: query });
+      // Keep stable indices for checked options and their remove buttons.
+      for (const input of all(fresh.doc, `[data-multi] input[name^="${CSS.escape(key)}."]`)) {
+        if (boxes.some(box => box.value === input.value)) continue;
+        labels.push(input.labels[0].textContent.trim());
+        input.name = `${key}.${boxes.length}`;
+        input.checked = false;
+        native.append(input);
+        boxes.push(input);
+      }
+    }));
   trigger.addEventListener('keydown', event => {
     const last = boxes.findLastIndex(input => input.checked);
     if (event.key === 'Backspace' && last >= 0) set(last, false);

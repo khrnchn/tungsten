@@ -2,7 +2,7 @@ namespace filament
 
 test "demo seed reloads with valid relationships and actions" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
-        assert demo_data().len() == 38
+        assert demo_data().len() == 41
         let app = seeded_app(demo_panel(), demo_data())?
         let session = panel_actor("Administrator")
         for r in app.panel.resources {
@@ -21,6 +21,8 @@ test "demo seed reloads with valid relationships and actions" {
                 }
             }
         }
+        assert app.schema.query("projects").filter("labels", "1").count()? == 3
+        assert app.schema.query("projects").link_counts("labels")?.get(15)? == 2
         let dashboard = widgets(app, session, app.panel.widgets, FilterValues {})?
         assert dashboard.contains("RM 212,000")
         assert dashboard.contains("Expedition planner")

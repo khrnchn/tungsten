@@ -1,0 +1,190 @@
+namespace filament
+
+pub struct ManyLink {
+    pub target: str
+    pub through: str
+    pub extra: Vec<Field> = []
+}
+
+/// A searchable multi-select and a relation table backed by one join table.
+/// Optional fields on the pair are edited from the relation table.
+pub fn Field.belongs_to_many(move f: Field, target: str, through: str, extra: Vec<Field> = []) -> Field {
+    let link = ManyLink { target: target.clone(), through: through.clone(), extra: extra.clone() }
+    Field { many: true, relation: .Some(link), ..f }
+}
+
+priv fn valid_many(panel: Panel, r: Resource, f: Field, link: ManyLink) -> bool {
+    if !f.multi() || !f.saved || f.kind != "select" || f.distinct || !f.choices.is_empty() || f.creatable { return false }
+    if !f.controller.is_empty() || !f.depends.is_empty() || !f.initial.is_empty() || r.parents.contains(f.name) { return false }
+    if reserved_slug(std.text.lower(link.through)) || link.target == r.slug || panel.resource(link.target).is_none() { return false }
+    if r.scope_key == f.name || r.rules().limits.any({ limit => limit.column == f.name }) { return false }
+    if r.actions.any({ a => a.changes().contains(f.name) || a.inputs.any({ input => input.name == f.name }) }) { return false }
+    for c in r.columns {
+        if c.name != f.name { continue }
+        if c.can_sort || c.can_group || c.has_sum || c.can_edit || !(c.filter_kind is .Select | .Multiple) { return false }
+    }
+    for item in link.extra {
+        if !item.saved || item.locked || item.mandatory || item.distinct || item.multi() || item.upload() || item.relation.is_some() { return false }
+        if item.kind is "password" | "hidden" | "tags" || !item.children.is_empty() || !item.initial.is_empty() { return false }
+        if item.name is "csrf" | "revision" || !item.controller.is_empty() || !item.depends.is_empty() { return false }
+    }
+    fields_valid(link.extra)
+}
+
+// Linking changes the owner, never the target, so seeing the target is enough.
+// Marrow checks visibility again inside the transaction and leaves every
+// pair outside the guard alone.
+priv fn linked_write(app: Application, r: Resource, s: Session, row: marrow.Record, values: Map<str,str>,
+    restored: Map<str,Vec<marrow.Pair>> = []) -> marrow.Write needs { sql.Db } fails { marrow.Error } {
+    let write = marrow.Write { table: r.slug.clone(), id: row.id, revision: row.revision, values: values.clone(), actor: s.account.email.clone(), at: s.now.clone() }
+    for f in r.fields {
+        let .Some(link) = f.relation else { continue }
+        let before = list_of(row.values.get(f.name) ?? "")
+        let after = list_of(values.get(f.name) ?? "")
+        if f.locked || (before == after && !restored.contains(f.name)) { continue }
+        let .Some(target) = app.panel.resource(link.target) else { fail .Invalid }
+        let check = before.filter { id => !after.contains(id) }
+        let pairs: Vec<marrow.Pair> = []
+        for id in after {
+            if !before.contains(id) || restored.contains(f.name) { check.push(id.clone()) }
+            pairs.push(marrow.Pair { id: std.num.parse_u64(id) ?? { fail .Invalid } })
+        }
+        if check.is_empty() { continue }
+        let found = visible(app, target, s).any_of("id", check).get()?
+        if found.len() != check.len() || !found.all({ item => target.can(s, .View, item) }) { fail .Invalid }
+        if restored.lookup(f.name) is .Some(previous) {
+            for pair in previous { if !validate(link.extra, pair.extra).is_empty() { fail .Invalid } }
+            pairs = previous
+        }
+        write.links.push(marrow.LinkEdit { name: f.name.clone(), mode: .Sync, pairs })
+    }
+    if write.links.is_empty() { return write }
+    visible(app, r, s).protect(move write)
+}
+
+priv fn pair_table(app: Application, r: Resource, s: Session, row: marrow.Record, target: Resource, f: Field, tabs: str)
+    -> str needs { sql.Db } fails { marrow.Error } {
+    let .Some(link) = f.relation else { fail .Invalid }
+    let path = "${r.base()}/${row.id}"
+    let edit = !f.locked && r.can(s, .Edit, row) && target.offers(s, .View)
+    let tools = if edit { "<a class=\"${btn("gray")}\" href=\"$path/attach/@${f.name}\">Attach</a>" } else { "" }
+    let pairs = visible(app, r, s).filter("id", "${row.id}").linked(f.name)?.get(row.id) ?? []
+    let name = if target.fields.find({ field => field.name == target.title }) is .Some(title) { title.label } else { target.singular.clone() }
+    let table = "<div class=\"fi-in-table-repeatable\"><table><thead><tr><th scope=\"col\">${esc(name)}</th>"
+    for item in link.extra { table.push("<th scope=\"col\">${esc(item.label)}</th>") }
+    if edit { table.push("<th scope=\"col\">Actions</th>") }
+    table.push("</tr></thead><tbody>")
+    for pair in pairs {
+        let other = pair.record
+        let title = esc(record_title(target, other))
+        let key = "@${f.name}.${other.id}"
+        table.push("<tr><td><a class=\"fi-link fi-size-sm\" href=\"${target.base()}/${other.id}\">$title</a></td>")
+        for item in link.extra {
+            table.push("<td>${entry(item.label, entry_text(item, pair.extra.get(item.name) ?? ""))}</td>")
+        }
+        if edit {
+            table.push("<td><div class=\"fi-ac fi-align-start\">")
+            if target.can(s, .View, other) {
+                if !link.extra.is_empty() {
+                    table.push("<a class=\"fi-link fi-size-sm\" href=\"$path/pair/$key\" data-modal>Edit link<span class=\"fi-sr-only\"> $title</span></a>")
+                }
+                table.push("<form method=\"post\" action=\"$path/detach/$key\">${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}${hidden("row_${other.id}","${other.revision}")}<button class=\"${table_colors("danger","link")}fi-link fi-size-sm\">Detach<span class=\"fi-sr-only\"> $title</span></button></form>")
+            }
+            table.push("</div></td>")
+        }
+        table.push("</tr>")
+    }
+    table.push("</tbody></table></div>")
+    if pairs.is_empty() { table = "<p class=\"fi-sc-text\">No linked records.</p>" }
+    "<div class=\"fi-resource-relation-manager\" id=\"relations\"><div class=\"fi-ta\" data-table>$tabs${page_section(f.label,"",tools,table)}</div></div>"
+}
+
+priv fn pair_page(mut app: Application, r: Resource, s: Session, row: marrow.Record, action: str,
+    key: str, params: Map<str,str>, post: bool) -> http.Response needs { sql.Db } fails { marrow.Error } {
+    let parts = key[1..].clone().split(".")
+    let attach = action == "attach"
+    if parts.len() != (if attach { 1 } else { 2 }) { return http.Response.status(404) }
+    let .Some(f) = r.fields.find({ field => field.name == parts[0] }) else { return http.Response.status(404) }
+    let .Some(link) = f.relation else { return http.Response.status(404) }
+    let .Some(target) = app.panel.resource(link.target) else { return http.Response.status(404) }
+    if f.locked || !r.can(s, .Edit, row) || !target.offers(s, .View) { return denied(app.panel, s) }
+    if post && sent_revision(params) != row.revision { return failed_write(app.panel, s, .Conflict) }
+    let path = "${r.base()}/${row.id}"
+    let back = "$path?relation=${target.slug}.@${f.name}#relations"
+    let ids = list_of(row.values.get(f.name) ?? "")
+    let query = visible(app, target, s)
+    let pairs: Vec<marrow.Pair> = []
+    let mode: marrow.LinkMode = .Attach
+    let event = "attached"
+    if attach {
+        if !post {
+            let excluded: Vec<sql.Query> = [sql"0"]
+            for id in ids { excluded.push(sql"$id") }
+            query = query.where_sql(sql"t.id not in (${sql.join_queries(excluded, ", ")})")
+            let columns = target.columns.clone()
+            for c in mut columns { c.can_edit = false }
+            let endpoint = "$path/attach/@${f.name}"
+            let bulk = "${hidden("revision","${row.revision}")}${bulk_item(endpoint,"Attach selected","primary","",false)}"
+            let access = TableAccess { bulk, singular: target.singular.clone(), plural: target.plural.clone() }
+            let table = render_table(query, columns, params, target.base(), s.csrf, access, schema(app, target, s)?)?
+            let tools = "<a class=\"${btn("gray")}\" href=\"$back\">Back to record</a>"
+            let heading = "Attach ${f.label} to ${record_title(r,row)}"
+            return page(200, shell(app.panel, s, r.slug, heading, tools, embed_table(table, target.base(), endpoint, "", "", [])))
+        }
+        for name in params.keys_view() {
+            if !name.starts_with("row_") { continue }
+            let id = std.num.parse_u64(name[4..]) ?? 0
+            let .Some(other) = query.find(id)? else { fail .Invalid }
+            if name != "row_$id" || ids.contains("$id") || !target.can(s, .View, other) { fail .Invalid }
+            if params.lookup(name) != .Some("${other.revision}") { fail .Conflict }
+            ids.push("$id")
+            pairs.push(marrow.Pair { id })
+        }
+        if pairs.is_empty() { return problem(app.panel, s, 422, "Select at least one record.") }
+    } else {
+        let id = std.num.parse_u64(parts[1]) ?? 0
+        if parts[1] != "$id" || !ids.contains("$id") { fail .Invalid }
+        let .Some(other) = query.find(id)? else { fail .Invalid }
+        if !target.can(s, .View, other) { fail .Invalid }
+        if post && params.lookup("row_$id") != .Some("${other.revision}") { fail .Conflict }
+        if action == "detach" {
+            if !post { return http.Response.status(405) }
+            ids.retain { value => value != "$id" }
+            mode = .Detach
+            event = "detached"
+            pairs.push(marrow.Pair { id })
+        } else {
+            if link.extra.is_empty() { return http.Response.status(404) }
+            let input = form_input(link.extra, params, "")
+            let errors: Map<str,str> = []
+            if post { errors = validate(link.extra, input) } else {
+                let current = visible(app, r, s).filter("id", "${row.id}").linked(f.name)?.get(row.id) ?? []
+                let .Some(pair) = current.find({ item => item.record.id == id }) else { fail .Invalid }
+                input = pair.extra.clone()
+            }
+            if !post || !errors.is_empty() {
+                let heading = "Edit link to ${record_title(target,other)}"
+                let form = modal(Modal {
+                    target: "$path/pair/@${f.name}.$id", cancel: back, heading: heading.clone(), submit: "Save changes",
+                    inputs: "${hidden("csrf",s.csrf)}${hidden("revision","${row.revision}")}${hidden("row_$id","${other.revision}")}",
+                    content: render_fields(link.extra, input, errors),
+                })
+                return page(if post { 422 } else { 200 }, shell(app.panel, s, r.slug, heading, "", form))
+            }
+            mode = .Edit
+            event = "saved"
+            pairs.push(marrow.Pair { id, extra: clean(link.extra, input) })
+        }
+    }
+    let value = if ids.is_empty() { "" } else { std.json.encode(ids) }
+    let fields = schema(app, r, s)?
+    let .Some(field) = fields.find({ field => field.name == f.name }) else { fail .Invalid }
+    let error = field_error(field, value)
+    if !error.is_empty() { return problem(app.panel, s, 422, error) }
+    let write = visible(app, r, s).protect(marrow.Write {
+        table: r.slug.clone(), id: row.id, revision: row.revision, values: row.values.clone(), actor: s.account.email.clone(), at: s.now.clone(),
+        links: [marrow.LinkEdit { name: f.name.clone(), mode, pairs }],
+    })
+    let _ = app.schema.save_all([write])?
+    finish(mut app, event, "${r.singular} #${row.id}", back)
+}

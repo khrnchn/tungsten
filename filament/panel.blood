@@ -89,9 +89,19 @@ pub fn Panel.schema(panel: Panel) -> marrow.Schema {
     let models: Vec<marrow.Model> = []
     for r in panel.resources {
         let columns: Vec<marrow.Column> = []
+        let many: Vec<marrow.Many> = []
         let withheld = r.history_excludes.clone()
         for f in r.fields {
             if !f.saved { continue }
+            if f.relation is .Some(link) {
+                let extra: Vec<marrow.Column> = []
+                for item in link.extra {
+                    let kind: marrow.Kind = if item.boolean() { .Boolean } else if item.kind is "number" | "range" { .Number } else { .Text }
+                    extra.push(marrow.column(item.name, kind))
+                }
+                many.push(marrow.Many { name: f.name.clone(), target: link.target.clone(), through: link.through.clone(), columns: extra })
+                continue
+            }
             if f.kind == "password" && !withheld.contains(f.name) { withheld.push(f.name.clone()) }
             let kind: marrow.Kind = .Text
             if f.multi() || f.kind == "tags" { kind = .List }
@@ -105,7 +115,7 @@ pub fn Panel.schema(panel: Panel) -> marrow.Schema {
             columns.push(marrow.Column { name: f.name.clone(), kind, distinct: f.distinct, labels })
         }
         models.push(marrow.Model {
-            table: r.slug.clone(), title: r.title.clone(), columns, history: true, withheld,
+            table: r.slug.clone(), title: r.title.clone(), columns, many, history: true, withheld,
         })
     }
     marrow.Schema { models }
@@ -117,6 +127,12 @@ priv fn visible(app: Application, r: Resource, session: Session) -> marrow.Query
     let q = app.schema.query(r.slug)
     let tables: Vec<str> = [r.slug.clone()]
     for key in r.parents.keys_view() { tables.push(r.parents.get(key) ?? "") }
+    for f in r.fields {
+        let .Some(link) = f.relation else { continue }
+        let .Some(target) = app.panel.resource(link.target) else { continue }
+        if !target.offers(session, .View) { q = q.guard(link.target, .Nothing) }
+        tables.push(link.target.clone())
+    }
     for table in tables {
         let .Some(target) = app.panel.resource(table) else { continue }
         q = target.rules().guard(q, session.account, table)
@@ -156,11 +172,16 @@ pub fn Panel.valid(panel: Panel) -> bool {
             if !identifier(f.name) || !names.insert(f.name.clone()) || f.name == "csrf" { return false }
         }
         for f in r.fields {
+            if f.relation is .Some(link) {
+                if !valid_many(panel, r, f, link) { return false }
+                continue
+            }
             let target = panel.resource(r.parents.get(f.name) ?? "")
             if f.creatable && target.is_none() { return false }
             if target is .Some(parent) && !f.depends.is_empty() && !parent.fields.any({ other => other.name == f.depends && other.saved }) { return false }
         }
         for c in r.columns {
+            if c.as_count && !r.fields.any({ f => f.name == c.name && f.relation.is_some() }) { return false }
             let ranged = c.filter_kind == .Number && !r.fields.any({ f => f.name == c.name && (f.kind == "number" || f.kind == "range") })
             for value in c.icons.keys_view() {
                 if icon_shape(c.icons.get(value) ?? "").is_empty() { return false }
@@ -260,12 +281,13 @@ priv fn schema(app: Application, r: Resource, session: Session, form: Option<Map
     needs { sql.Db } fails { marrow.Error } {
     let fields = r.fields.clone()
     for f in mut fields {
-        let .Some(slug) = r.parents.lookup(f.name) else { continue }
+        let slug = if f.relation is .Some(link) { link.target.clone() } else { r.parents.get(f.name) ?? { continue } }
         f.linked = true
         f.choices.clear()
         f.choice_labels.clear()
         f.choice_groups.clear()
         let .Some(parent) = app.panel.resource(slug) else { continue }
+        if f.relation.is_some() && !parent.offers(session, .View) { continue }
         let picked: Vec<str> = [parent.title.clone()]
         if !f.depends.is_empty() { picked.push(f.depends.clone()) }
         let records = visible(app, parent, session).pick(picked)

@@ -43,6 +43,7 @@ pub struct Field {
     pub initial: str = ""
     pub saved: bool = true
     pub many: bool = false
+    pub relation: Option<ManyLink> = .None
     pub children: Vec<Field> = []
     pub fewest: u64 = 0
     pub most: u64 = 0
@@ -340,7 +341,7 @@ priv fn form_input(fields: Vec<Field>, params: Map<str, str>, prefix: str) -> Ma
         out.insert(f.name.clone(), move value)
     }
     if !prefix.is_empty() { return out }
-    for key in ["@tab", "@step"] {
+    for key in ["@tab", "@step", "@replica"] {
         if params.lookup(key) is .Some(at) { out.insert(key.clone(), at) }
     }
     for f in fields {
